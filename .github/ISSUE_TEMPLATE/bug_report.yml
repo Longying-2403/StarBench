@@ -1,5 +1,5 @@
-name: 问题报告
-description: 出错、结果不对，或者和文档写的不一样
+name: 问题报告 / Bug report
+description: 出错、结果不对，或者和文档写的不一样 / An error, an incorrect result, or behavior that differs from the documentation
 labels: ["bug"]
 body:
   - type: markdown
@@ -7,13 +7,17 @@ body:
       value: |
         谢谢你来报告问题。下面几项填好了，能少来回问几次。
 
+        Thank you for reporting a problem. The details below help reduce follow-up questions.
+
         **安全漏洞请不要在这里报告。** 请用[私密漏洞报告](https://github.com/Longying-2403/StarBench/security/advisories/new)，只有作者看得到。
+
+        **Please do not report security vulnerabilities here.** Use [private vulnerability reporting](https://github.com/Longying-2403/StarBench/security/advisories/new). Only the author can see your report.
 
   - type: input
     id: version
     attributes:
-      label: 版本
-      description: 在"设置 → 关于"里，例如 0.1.0-r.11。
+      label: 版本 / Version
+      description: 在"设置 → 关于"里，例如 0.1.0-r.11。 / Find the revision in Settings → About (设置 → 关于), for example 0.1.0-r.11.
       placeholder: 0.1.0-r.11
     validations:
       required: true
@@ -21,7 +25,8 @@ body:
   - type: dropdown
     id: install
     attributes:
-      label: 安装方式
+      label: 安装方式 / Installation method
+      description: 安装版 / Installer · 免安装版 / Portable build · 从源码运行 / Run from source
       options:
         - 安装版
         - 免安装版
@@ -32,7 +37,7 @@ body:
   - type: input
     id: os
     attributes:
-      label: 系统
+      label: 系统 / Operating system
       placeholder: Windows 11 24H2
     validations:
       required: true
@@ -40,8 +45,11 @@ body:
   - type: dropdown
     id: service
     attributes:
-      label: 模型服务
-      description: 问题和模型无关时，选最后一项。
+      label: 模型服务 / Model provider
+      description: |
+        问题和模型无关时，选最后一项。
+
+        Choose the last option if the problem is unrelated to the model provider. The Chinese choices include OpenAI with an API key (OpenAI（API Key）), ChatGPT plan sign-in (ChatGPT 套餐登录), Local model (本地模型), Other provider (其他服务), and Unrelated to the model provider (和模型服务无关).
       options:
         - DeepSeek
         - OpenAI（API Key）
@@ -58,22 +66,22 @@ body:
   - type: input
     id: model
     attributes:
-      label: 接口类型和模型
-      description: 接口类型在"设置 → 模型"里这个服务的编辑页上。有关的话，也写上思考强度，以及有没有开联网搜索或 Fast Mode。
-      placeholder: Gemini API，gemini-3.5-flash-lite，思考强度 Medium，开了联网搜索
+      label: 接口类型和模型 / API format and model
+      description: 接口类型在"设置 → 模型"里这个服务的编辑页上。有关的话，也写上思考强度，以及有没有开联网搜索或 Fast Mode。 / Find the API format on the provider’s edit page under Settings → Models (设置 → 模型). If relevant, include the reasoning level and whether web search or Fast Mode was enabled.
+      placeholder: Gemini API，gemini-3.5-flash-lite，思考强度 Medium，开了联网搜索 / Gemini API, gemini-3.5-flash-lite, Medium reasoning, web search on
 
   - type: textarea
     id: what
     attributes:
-      label: 发生了什么
-      description: 你看到了什么，原本以为会怎样。
+      label: 发生了什么 / What happened?
+      description: 你看到了什么，原本以为会怎样。 / What did you see, and what did you expect?
     validations:
       required: true
 
   - type: textarea
     id: steps
     attributes:
-      label: 怎么重现
+      label: 怎么重现 / Steps to reproduce
       placeholder: |
         1.
         2.
@@ -82,14 +90,17 @@ body:
   - type: textarea
     id: logs
     attributes:
-      label: 报错和记录
-      description: 报错原文、截图，或者调试面板里的请求和回应。长的记录请放在两行 ``` 之间。
+      label: 报错和记录 / Errors and logs
+      description: 报错原文、截图，或者调试面板里的请求和回应。长的记录请放在两行 ``` 之间。 / Include the exact error, screenshots, or requests and replies from the Debug Panel (调试面板). Put long logs between two lines of three backticks.
 
   - type: checkboxes
     id: privacy
     attributes:
-      label: 发出之前
-      description: issue 是公开的，谁都看得到。
+      label: 发出之前 / Before submitting
+      description: |
+        issue 是公开的，谁都看得到。
+
+        This issue is public and anyone can see it. By checking the box below, I confirm that I have removed API keys, tokens, ChatGPT sign-in information, and any conversation or file content I do not want to make public.
       options:
         - label: 我已经删掉了 API Key、令牌、ChatGPT 登录信息，以及不想公开的对话和文件内容
           required: true

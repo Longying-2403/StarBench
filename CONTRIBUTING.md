@@ -1,3 +1,5 @@
+**简体中文** · [English](CONTRIBUTING.en.md)
+
 # 参与 StarBench
 
 StarBench 还在 Beta 阶段，主要由作者自己使用和维护。欢迎提 issue 和建议。想改代码的话，请先开一个 issue 说明想改什么、为什么改，谈好了再提 PR，免得白做。
@@ -31,7 +33,7 @@ npm run dev
 
 ## 写代码
 
-- 界面文字和文档用简体中文。
+- 界面文字用简体中文。文档有中文和英文两份（英文文件名带 `.en`），改的时候两份一起改。
 - `src/main` 里除了 `index.ts` 和 `store.ts`，其他模块都不依赖 Electron，可以单独在 Node 里运行和测试；新写的模块也尽量这样。
 - 插件接口的类型在 `types/`，说明在 `docs/plugins.md` 和 `docs/plugin-ui.md`。改接口时一起改，`examples/` 里的示例也要还能用。
 
