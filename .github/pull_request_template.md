@@ -1,8 +1,8 @@
 <!--
 想改代码的话，请先开 issue 谈好再提 PR（见 CONTRIBUTING.md）。
-Before changing code, open an issue and agree on the change before opening a PR (see CONTRIBUTING.en.md).
+Before changing code, open an issue and agree on the change before opening a PR (see the English section of CONTRIBUTING.md).
 安全问题请走私密漏洞报告，不要在 PR 里写出细节（见 SECURITY.md）。
-Use private vulnerability reporting for security issues. Please do not put the details in a PR (see SECURITY.en.md).
+Use private vulnerability reporting for security issues. Please do not put the details in a PR (see the English section of SECURITY.md).
 -->
 
 ## 改了什么 / What changed?

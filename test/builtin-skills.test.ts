@@ -61,7 +61,23 @@ test("what the skills that come with the app carry is the repository's own docum
   ]
   for (const [copy, own] of copies) {
     const [carried, original] = await Promise.all([readFile(path.join(BUILTIN, copy), 'utf8'), readFile(path.resolve(own), 'utf8')])
-    assert.equal(carried.replace(/\r\n/g, '\n'), original.replace(/\r\n/g, '\n'), `copy ${own} to skills/${copy} after changing it`)
+    let expected = original.replace(/\r\n/g, '\n')
+    let hint = `copy ${own} to skills/${copy} after changing it`
+    if (own === 'docs/plugins.md' || own === 'docs/plugin-ui.md') {
+      const begin = '<!-- create-plugin reference: begin -->'
+      const end = '<!-- create-plugin reference: end -->'
+      const lines = expected.split('\n')
+      for (const marker of [begin, end]) {
+        assert.equal(expected.split(marker).length - 1, 1, `${own} must contain ${marker} exactly once`)
+        assert.ok(lines.includes(marker), `${own} must put ${marker} on its own line`)
+      }
+      const start = expected.indexOf(begin)
+      const stop = expected.indexOf(end)
+      assert.ok(start < stop, `${own}: the begin marker must precede the end marker`)
+      expected = expected.slice(start + begin.length + 1, stop)
+      hint = `after editing the Chinese text between the two markers in ${own}, copy it exactly to skills/${copy}`
+    }
+    assert.equal(carried.replace(/\r\n/g, '\n'), expected, hint)
   }
 })
 
