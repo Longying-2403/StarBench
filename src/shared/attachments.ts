@@ -183,6 +183,17 @@ export function readsPdfs(provider: Pick<ProviderInfo, 'kind' | 'baseURL' | 'aut
   return provider.auth === 'chatgpt' || host === 'api.openai.com'
 }
 
+/**
+ * Whether only the place of a file put with a message reaches the model of `provider`, and nothing
+ * of what it holds: so for every file that is not a text, a picture or a PDF, and for a PDF where the
+ * service is sent none (`readsPdfs`). The person is told so as the file is put with the message, and
+ * again where another model is picked before it goes (Composer.tsx).
+ */
+export function onlyPlaceReaches(file: Attachment, provider: Pick<ProviderInfo, 'kind' | 'baseURL' | 'auth'> | undefined): boolean {
+  if (file.kind === 'file') return true
+  return file.kind === 'pdf' && provider !== undefined && !readsPdfs(provider)
+}
+
 const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/
 /** Whether base64 is that of a PDF: the mark of one in its first 1,024 bytes (1,368 letters of base64, a whole number of groups of four). */
 const looksLikePdf = (data: string): boolean => atob(data.slice(0, 1368)).includes('%PDF-')

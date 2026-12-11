@@ -6,14 +6,24 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import { originRepo } from '../shared/github.ts'
 import type { GitHubRepo } from '../shared/github.ts'
+import { worktreeOfFolder } from '../shared/worktree.ts'
+import { foldersTo, linkAmong } from './git.ts'
+import { realPlace } from './real-path.ts'
 
 /** A clone's settings are a few lines; a file larger than this is not read. */
 const CONFIG_MAX = 256 * 1024
 
-async function readSmall(file: string): Promise<string | null> {
-  const stat = await fs.stat(file)
+/**
+ * A small file, or null. It is looked for without going to another computer than `home` is on
+ * (real-path.ts): an unpacked folder can hold a `.git` that leads to one, and this is asked of
+ * the folder of a conversation without anybody pressing anything.
+ */
+async function readSmall(file: string, home: string): Promise<string | null> {
+  const real = await realPlace(file, home)
+  if (real === null) return null
+  const stat = await fs.stat(real)
   if (!stat.isFile() || stat.size > CONFIG_MAX) return null
-  return fs.readFile(file, 'utf8')
+  return fs.readFile(real, 'utf8')
 }
 
 /**
@@ -26,15 +36,19 @@ async function readSmall(file: string): Promise<string | null> {
  */
 export async function githubRepoOf(folder: string): Promise<GitHubRepo | null> {
   try {
-    let dir = path.join(folder, '.git')
+    // A worktree that has come to lie behind a link is somewhere else by now, and not looked into.
+    if (worktreeOfFolder(folder, process.platform === 'win32') && (await linkAmong(foldersTo(folder)))) return null
+    const home = await fs.realpath(folder)
+    let dir = await realPlace(path.join(home, '.git'), home)
+    if (dir === null) return null
     if ((await fs.stat(dir)).isFile()) {
-      const named = /^gitdir:\s*(.+)$/m.exec((await readSmall(dir)) ?? '')
+      const named = /^gitdir:\s*(.+)$/m.exec((await readSmall(dir, home)) ?? '')
       if (!named) return null
-      dir = path.resolve(folder, named[1].trim())
-      const common = await readSmall(path.join(dir, 'commondir')).catch(() => null)
+      dir = path.resolve(home, named[1].trim())
+      const common = await readSmall(path.join(dir, 'commondir'), home).catch(() => null)
       if (common?.trim()) dir = path.resolve(dir, common.trim())
     }
-    const config = await readSmall(path.join(dir, 'config'))
+    const config = await readSmall(path.join(dir, 'config'), home)
     return config === null ? null : originRepo(config)
   } catch {
     return null

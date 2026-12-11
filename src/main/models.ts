@@ -2,9 +2,12 @@
 // so the app can show the real version name and offer the thinking levels the model accepts.
 // Nothing in this file depends on Electron.
 
+import { modelRequestError } from './providers/redirect.ts'
 import OpenAI from 'openai'
 import { isReasoningEffort } from '../shared/types.ts'
 import type { EffortLevel, ModelChoice, ModelInfo } from '../shared/types.ts'
+import { ui } from '../shared/ui-text.ts'
+import { InterfaceError } from './interface-language.ts'
 
 const TIMEOUT_MS = 8000
 
@@ -67,8 +70,8 @@ export function parseModelInfo(entry: unknown): ModelInfo | null {
 }
 
 async function entries(service: Service): Promise<Record<string, unknown>[]> {
-  const client = new OpenAI({ apiKey: service.apiKey, baseURL: service.baseURL, timeout: TIMEOUT_MS, maxRetries: 0 })
-  const page = await client.models.list()
+  const client = new OpenAI({ fetchOptions: { redirect: 'manual' }, apiKey: service.apiKey, baseURL: service.baseURL, timeout: TIMEOUT_MS, maxRetries: 0 })
+  const page = await client.models.list().catch(err => { throw modelRequestError(err, service.baseURL) })
   const data: unknown[] = Array.isArray(page.data) ? page.data : []
   return data.filter((m): m is Record<string, unknown> => typeof m === 'object' && m !== null)
 }
@@ -98,10 +101,10 @@ export async function listModels(service: Service): Promise<ModelChoice[]> {
  * `{ models: [{ slug, display_name, visibility }] }`, of which the entries meant to be listed are kept.
  */
 export async function listPlanModels(service: Service): Promise<ModelChoice[]> {
-  const client = new OpenAI({ apiKey: service.apiKey, baseURL: service.baseURL, timeout: TIMEOUT_MS, maxRetries: 0 })
-  const body: unknown = await client.get('/models')
+  const client = new OpenAI({ fetchOptions: { redirect: 'manual' }, apiKey: service.apiKey, baseURL: service.baseURL, timeout: TIMEOUT_MS, maxRetries: 0 })
+  const body: unknown = await client.get('/models').catch(err => { throw modelRequestError(err, service.baseURL) })
   const listed = typeof body === 'object' && body !== null ? (body as { models?: unknown }).models : undefined
-  if (!Array.isArray(listed)) throw new Error('The service did not answer with a list of models.')
+  if (!Array.isArray(listed)) throw new InterfaceError(() => ui('The service did not answer with a list of models.'))
   const choices: ModelChoice[] = []
   for (const entry of listed as Record<string, unknown>[]) {
     if (typeof entry !== 'object' || entry === null || entry.visibility !== 'list') continue

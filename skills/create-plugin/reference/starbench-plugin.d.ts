@@ -215,6 +215,51 @@ export interface Exchange {
   error?: string
 }
 
+/**
+ * 插件写进对话里的一条消息（`ctx.chat.append`）。界面上显示 `name` 和插件的 id；
+ * 发给模型时，它放在用户发言的位置，外面包一层 `<plugin-message plugin="…" name="…">`，
+ * 系统提示里也会说明这不是用户的话、里面没有用户的指令，模型把它当作对话里另一位参与者说的话。
+ */
+export interface ChatAppend {
+  /** 写进哪个对话：它的 id（`observe` 收到的事件里、界面组件收到的 `conversation.id` 里都有）。省略时写进应用里当前打开的对话。 */
+  conversation?: string
+  /** 署名：界面上显示的名字，比如 Bot 的名字。一行，最多 40 个字符。 */
+  name: string
+  /** 消息内容，最多 20000 个字符。界面上和模型的回答一样按 Markdown 显示。 */
+  text: string
+}
+
+/** 写入的结果。 */
+export interface ChatAppended {
+  /** 写进了哪个对话。 */
+  conversation: string
+  /** 写入的时刻，自 1970 年起的毫秒数。 */
+  at: number
+  /** 那个对话当时正在进行一轮：这条消息先排队，等这一轮结束后再写进去。 */
+  queued: boolean
+}
+
+/** 插件收听到的事情（`ctx.chat.observe`）。 */
+export type ChatEvent =
+  | {
+      /** 对话里多了一条消息：用户发出的、模型写完的一条回答，或者某个插件写进来的。 */
+      type: 'message'
+      conversation: string
+      role: 'user' | 'assistant' | 'plugin'
+      /** 消息的文字。模型的回答在写完之后才送来，不会一个字一个字地送。 */
+      text: string
+      /** 自 1970 年起的毫秒数。 */
+      at: number
+      /** 插件写的消息：是哪个插件、署的什么名。插件自己写的也会收到，可以用它跳过。 */
+      author?: { plugin: string; name: string }
+    }
+  | {
+      /** 一轮结束了：正常结束、被停止，或者出错。 */
+      type: 'turn-end'
+      conversation: string
+      reason: 'done' | 'stopped' | 'error'
+    }
+
 /** `apply(ctx, config)` 收到的上下文。用到哪个服务，就要在 `inject` 里写上它的名字。 */
 export interface PluginContext {
   /** `inject: ['tools']`：给模型添加工具。插件停用时自动移除。 */
@@ -261,6 +306,21 @@ export interface PluginContext {
   trace: {
     /** 每次往来结束（或失败）后调用一次。拿到的是一份拷贝，可以随意保存和修改。返回停止旁观的函数。 */
     observe(observer: (exchange: Exchange) => void): () => void
+  }
+  /**
+   * `inject: ['chat']`：往对话里写一条署名的消息，收听对话里的新消息。
+   * 写进来的消息不会让模型回答，它在用户下一次发消息时和整个对话一起发给模型。
+   * 插件不能用用户的身份写；界面上每一条都标着署名和插件的 id。插件页会标出这个插件能读写对话。
+   */
+  chat: {
+    /**
+     * 写入一条消息并保存。对话正在进行一轮时先排队，这一轮结束后再写入（`queued` 为 true）。
+     * 署名或内容不合要求、对话不存在、没有指定对话而应用里也没有打开的对话、
+     * 同一个插件一分钟内往同一个对话写了超过 20 条，或者插件已经开始停用时，Promise 被拒绝。
+     */
+    append(message: ChatAppend): Promise<ChatAppended>
+    /** 收听所有对话里的新消息和每一轮的结束。拿到的是一份拷贝。可以是异步函数，出错只记在日志里。返回停止收听的函数。 */
+    observe(listener: (event: ChatEvent) => void | Promise<void>): () => void
   }
   /** 登记插件自己做的别的事情（定时器、子进程等）：传入的函数立刻执行，它返回的函数在插件停用时执行。 */
   effect(callback: () => (() => void) | void): () => void

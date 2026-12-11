@@ -5,11 +5,13 @@
 import { useEffect, useState } from 'react'
 import type { ReactNode } from 'react'
 import { formatTokens } from '../../shared/stats.ts'
+import { ui } from '../../shared/ui-text.ts'
 import { DEEPSEEK_TOP_UP_URL, balanceTone, formatMoney, otherBalances } from '../../shared/usage.ts'
 import type { BalanceProblem, BalanceState } from '../../shared/usage.ts'
 import { whenExact, whenText } from '../../shared/when.ts'
 import { WarningIcon, line } from './icons.tsx'
 import { notify } from './Toasts.tsx'
+import { uiNodes } from './ui-nodes.tsx'
 import { usageApi, useBalance, useUsageSettings } from './usage-api.ts'
 import './UsagePage.css'
 
@@ -44,18 +46,18 @@ export function ExternalIcon() {
 
 /** Why a look at the balance came to nothing, in the person's words. */
 export const BALANCE_PROBLEMS: Record<BalanceProblem, string> = {
-  key: 'DeepSeek 不认这个 API key，或者还没有填。到“模型”里检查一下。',
-  offline: '连不上 DeepSeek，稍后再试。',
-  refused: 'DeepSeek 这次没有给出余额，稍后再试。',
-  limited: '查得太频繁，DeepSeek 暂时不回答，稍后再试。',
-  unreadable: '看不懂 DeepSeek 的回答，它可能改了格式。',
-  unsupported: '这个服务不提供余额查询。',
-  off: '余额查询没有打开。'
+  get key() { return ui('DeepSeek 不认这个 API key，或者还没有填。到“模型”里检查一下。') },
+  get offline() { return ui('连不上 DeepSeek，稍后再试。') },
+  get refused() { return ui('DeepSeek 这次没有给出余额，稍后再试。') },
+  get limited() { return ui('查得太频繁，DeepSeek 暂时不回答，稍后再试。') },
+  get unreadable() { return ui('看不懂 DeepSeek 的回答，它可能改了格式。') },
+  get unsupported() { return ui('这个服务不提供余额查询。') },
+  get off() { return ui('余额查询没有打开。') }
 }
 
 /** When DeepSeek last answered, said as the list of conversations says it, with the moment in full on the tip. */
 export function UpdatedAt({ at, now }: { at: number; now: number }) {
-  return <span data-tip={whenExact(at)}>{whenText(at, now)}更新</span>
+  return <span data-tip={whenExact(at)}>{uiNodes('{0}更新', whenText(at, now))}</span>
 }
 
 function Line({ label, value }: { label: string; value: ReactNode }) {
@@ -96,33 +98,33 @@ function BalanceCard({ provider, name, state, onOpenUsage }: { provider: string;
   return (
     <>
       <div className="status-head">
-        <span>{name} 余额</span>
+        <span>{uiNodes('{0} 余额', name)}</span>
         <span className={tone ? `usage-tone-${tone}` : undefined}>{first ? formatMoney(first.total, first.currency) : '—'}</span>
       </div>
-      {first?.toppedUp !== undefined && <Line label="充值余额" value={formatMoney(first.toppedUp, first.currency)} />}
-      {first?.granted !== undefined && <Line label="赠送余额" value={formatMoney(first.granted, first.currency)} />}
+      {first?.toppedUp !== undefined && <Line label={ui('充值余额')} value={formatMoney(first.toppedUp, first.currency)} />}
+      {first?.granted !== undefined && <Line label={ui('赠送余额')} value={formatMoney(first.granted, first.currency)} />}
       {others.map((other) => (
-        <Line key={other.currency} label={`${other.currency} 余额`} value={formatMoney(other.total, other.currency)} />
+        <Line key={other.currency} label={ui('{0} 余额', other.currency)} value={formatMoney(other.total, other.currency)} />
       ))}
       {state?.available !== undefined && (
-        <Line label="状态" value={state.available ? '可以调用' : <span className="usage-tone-danger">余额不足，DeepSeek 已不接受调用</span>} />
+        <Line label={ui('状态')} value={state.available ? ui('可以调用') : <span className="usage-tone-danger">{ui('余额不足，DeepSeek 已不接受调用')}</span>} />
       )}
-      {state?.alert !== undefined && <Line label="提醒线" value={formatMoney(state.alert, first?.currency ?? 'CNY')} />}
-      <Line label="本月在 StarBench" value={month ? `输入 ${tokens(month.input)} · 输出 ${tokens(month.output)}` : '…'} />
+      {state?.alert !== undefined && <Line label={ui('提醒线')} value={formatMoney(state.alert, first?.currency ?? 'CNY')} />}
+      <Line label={ui('本月在 StarBench')} value={month ? ui('输入 {0} · 输出 {1}', tokens(month.input), tokens(month.output)) : '…'} />
       {state?.problem && (
         <p className="status-note status-problem" role="alert">
           {BALANCE_PROBLEMS[state.problem]}
         </p>
       )}
       <div className="status-compact">
-        <span>{state?.checking ? '正在查询…' : state?.at ? <UpdatedAt at={state.at} now={now} /> : '还没有查到'}</span>
+        <span>{state?.checking ? ui('正在查询…') : state?.at ? <UpdatedAt at={state.at} now={now} /> : ui('还没有查到')}</span>
         <span className="usage-card-buttons">
           <button type="button" className="btn btn-small" disabled={state?.checking} onClick={() => void usageApi.balance(provider, true).catch(() => {})}>
-            刷新
+            {ui('刷新')}
           </button>
           {onOpenUsage && (
             <button type="button" className="btn btn-small" onClick={onOpenUsage}>
-              打开用量页
+              {ui('打开用量页')}
             </button>
           )}
         </span>
@@ -154,13 +156,13 @@ export function useBalanceView(target: { provider: string; name: string } | unde
   const amount = first ? formatMoney(first.total, first.currency) : '—'
   const empty = state?.available === false
   return {
-    tip: empty ? `${target.name} 余额不足` : tone === 'warn' ? `${target.name} 余额低于提醒线` : `${target.name} 余额`,
-    label: `${target.name} 余额：${amount}${empty ? '，余额不足' : tone === 'warn' ? '，低于提醒线' : ''}`,
+    tip: empty ? ui('{0} 余额不足', target.name) : tone === 'warn' ? ui('{0} 余额低于提醒线', target.name) : ui('{0} 余额', target.name),
+    label: ui('{0} 余额：{1}{2}', target.name, amount, empty ? ui('，余额不足') : tone === 'warn' ? ui('，低于提醒线') : ''),
     ...(tone ? { tone } : {}),
     chip: (
       <>
         {tone === 'warn' ? <WarningIcon /> : <WalletIcon />}
-        {empty ? '余额不足' : `余额 ${amount}`}
+        {empty ? ui('余额不足') : ui('余额 {0}', amount)}
       </>
     ),
     card: <BalanceCard provider={target.provider} name={target.name} state={state} onOpenUsage={onOpenUsage} />
@@ -174,15 +176,15 @@ export function BalanceNotices() {
       usageApi.onEvent((event) => {
         if (event.type !== 'low') return
         const { balance } = event
-        notify({
+        notify(() => ({
           kind: 'warning',
           key: `balance:${event.provider}`,
-          title: `${event.name} 余额低于提醒线`,
-          text: `现在是 ${formatMoney(balance.total, balance.currency)}，提醒线是 ${formatMoney(event.alert, balance.currency)}。`,
-          link: { label: '去充值', href: DEEPSEEK_TOP_UP_URL },
+          title: ui('{0} 余额低于提醒线', event.name),
+          text: ui('现在是 {0}，提醒线是 {1}。', formatMoney(balance.total, balance.currency), formatMoney(event.alert, balance.currency)),
+          link: { label: ui('去充值'), href: DEEPSEEK_TOP_UP_URL },
           // Said once until the balance is above the line again: it must not go by unseen.
           sticky: true
-        })
+        }))
       }),
     []
   )

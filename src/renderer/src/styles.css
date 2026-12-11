@@ -14,18 +14,38 @@
   --accent-text: #ffffff;
   /* The highest thinking level gets its own colour. */
   --peak: #b197fc;
+  /* What a plugin wrote into a conversation (GitHub issue #3) is framed in a colour no one else speaks in. */
+  --plugin-message: #3fb8c4;
   /* A red that is red, not leaning to orange, and still light enough to read as small text on the dark panels. */
   --danger: #f2555a;
   --warn: #e0a93b;
   --ok: #4fb977;
-  --mono: 'Cascadia Code', Consolas, 'SF Mono', Menlo, monospace;
+  /* The fonts the app comes with, to write in and for code. A font chosen under 设置 → 外观 takes
+     the place of --ui-font or --mono below, with these behind it (TextLook.tsx); what the person
+     says yes or no to keeps these all the same (the rule after .msg-acts).
+     The app is written in Noto Sans (思源黑体), letters and digits too. Windows has had it since its
+     updates of spring 2025; a computer without it writes as the app did before, in Segoe UI and,
+     for Chinese, Microsoft YaHei. The fonts for code have no Chinese, and Windows would take NSimSun
+     (新宋体) for it: so the font the app is written in stands behind them. */
+  --app-font: 'Noto Sans SC', 'Noto Sans TC', 'Segoe UI', 'Microsoft YaHei', system-ui, sans-serif;
+  --app-mono: 'Cascadia Code', Consolas, 'SF Mono', Menlo, 'Noto Sans SC', 'Microsoft YaHei', monospace;
+  --mono: var(--app-mono);
   /* The sidebar's width: what was chosen by dragging its edge (Sidebar.tsx sets --sidebar-width),
      held to what the window has room for, so that the chat beside it keeps at least 420px. The
      room an open plugin panel takes on the other side is given up by the sidebar too. */
   --sidebar: clamp(180px, var(--sidebar-width, 240px), max(180px, 100vw - 420px - var(--plugin-panel, 0px)));
-  font-family: 'Segoe UI', 'Microsoft YaHei', system-ui, sans-serif;
+  --ui-font: var(--app-font);
+  font-family: var(--ui-font);
   font-size: 14px;
   line-height: 1.6;
+}
+
+/* With the interface in 繁體中文 (App.tsx puts the language on the root), the characters and the
+   punctuation are drawn as Taiwan writes them: Noto Sans TC first, and Microsoft JhengHei where
+   that is not there. A character only the other one has is still drawn in the same hand. */
+:root:lang(zh-Hant) {
+  --app-font: 'Noto Sans TC', 'Noto Sans SC', 'Segoe UI', 'Microsoft JhengHei UI', 'Microsoft JhengHei', 'Microsoft YaHei', system-ui, sans-serif;
+  --app-mono: 'Cascadia Code', Consolas, 'SF Mono', Menlo, 'Noto Sans TC', 'Noto Sans SC', 'Microsoft JhengHei UI', 'Microsoft JhengHei', 'Microsoft YaHei', monospace;
 }
 
 @media (prefers-color-scheme: light) {
@@ -39,6 +59,7 @@
     --muted: #626a77;
     --accent: #2f6be0;
     --peak: #7048e8;
+    --plugin-message: #0b7a84;
     --danger: #d1242f;
     --warn: #9a6a00;
     --ok: #1f7a43;
@@ -70,6 +91,17 @@ body,
 #root {
   height: 100%;
   margin: 0;
+}
+
+/* Every character as it is. A font such as Cascadia Code, the code font, would otherwise draw two
+   characters as one (<= as ≤, != as ≠, -> as an arrow), and a command to be allowed would not read
+   as it runs. Form controls do not take the page's font by themselves, so they are named too. */
+html,
+input,
+textarea,
+select,
+button {
+  font-variant-ligatures: none;
 }
 
 body {
@@ -224,12 +256,16 @@ body {
   height: 26px;
 }
 .sidebar-name {
-  flex: 1;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   font-weight: 600;
+}
+/* The mark of the app's stage, right after its name; the button that folds the sidebar stays at the end of the row. */
+.sidebar-stage {
+  flex-shrink: 0;
+  margin-right: auto;
 }
 /* Folds the sidebar away and, on the strip, opens it again. */
 .sidebar-fold {
@@ -425,6 +461,35 @@ body {
 .sidebar-error {
   font-size: 13px;
 }
+/* The heading of the workspaces, with the + that puts a folder in the list as one. */
+.sidebar-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-right: 2px;
+}
+.sidebar-label-add {
+  display: inline-grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--muted);
+  cursor: pointer;
+}
+.sidebar-label-add svg {
+  width: 14px;
+  height: 14px;
+}
+.sidebar-label-add:hover,
+.sidebar-label-add:focus-visible {
+  background: var(--raised);
+  color: var(--text);
+  outline: none;
+}
 
 /* A workspace and the sessions that ran in it */
 .group {
@@ -514,6 +579,42 @@ body {
   gap: 2px;
   /* Under the folder name, past the chevron and the folder icon. */
   padding-left: 22px;
+}
+/* The categories of the archived conversations (GitHub issue #6): a level under 已归档, each with a head of its own. */
+.category-list {
+  padding-left: 12px;
+}
+.category-head .group-toggle {
+  padding-top: 5px;
+  padding-bottom: 5px;
+  font-size: 13px;
+  font-weight: 500;
+}
+/* Those that stand in no category: no name of the person's, and said more quietly. */
+.category-rest .group-name {
+  color: var(--muted);
+}
+/* The button for more stands where the number is, and takes its place while it is on show. */
+.category-head .group-more {
+  margin-left: -24px;
+}
+.category-head:has(.group-more):hover .group-count,
+.category-head.group-menu-open .group-count,
+.category-head:has(.group-more:focus-visible) .group-count {
+  visibility: hidden;
+}
+/* A workspace with no conversation in it yet. */
+.group-empty {
+  margin: 0;
+  padding: 2px 8px 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+/* A workspace a dragged session would go into, were it let go now. */
+.group[data-drop] {
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  box-shadow: inset 0 0 0 1px var(--accent);
 }
 .group-add,
 .group-more,
@@ -720,6 +821,51 @@ body {
 .session-menu .menu-item {
   font-size: 13px;
 }
+/* 移到…: the workspaces, held to the height the menu has (MENU in Sidebar.tsx). */
+.move-list {
+  max-height: 200px;
+}
+/* 归档到…, 移到分类…: the categories, with the entry for a new one under them, held to the height
+   the menu has. Said with the menu's own name before it: `.menu-list`, further down this file,
+   gives every such list a height of its own, and said alone this rule would lose to it. */
+.session-menu .file-list {
+  max-height: 190px;
+}
+/* The mark of the category a conversation stands in, at the end of its entry. */
+.menu-item-check {
+  display: inline-flex;
+  margin-left: auto;
+  color: var(--accent);
+}
+/* The name of a new category, typed in the menu where its entry stood. */
+.menu-name {
+  box-sizing: border-box;
+  width: calc(100% - 4px);
+  margin: 2px;
+  padding: 4px 8px;
+  border: 1px solid var(--accent);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  outline: none;
+}
+.menu-name::placeholder {
+  color: var(--muted);
+}
+/* An entry that cannot be chosen here: it says why when asked, and the keyboard still passes through it. */
+.menu-item[aria-disabled='true'] {
+  color: var(--muted);
+  cursor: default;
+}
+.menu-item[aria-disabled='true']:hover {
+  background: none;
+}
+/* The row of a session being dragged to another workspace. */
+.session-dragging {
+  opacity: 0.5;
+}
 /* Said of an entry of a menu, whose own colours come further down this file: hence the two names. */
 .menu-item.menu-item-danger {
   color: var(--danger);
@@ -807,6 +953,43 @@ body {
   font-size: 12px;
   color: var(--muted);
 }
+/* The name of the conversation at the top of it (ChatTitle.tsx); pressed, a box to change it in.
+   Its margins keep the row as high as it was with the folder's path in it. */
+.chat-title,
+.chat-title-box {
+  min-width: 0;
+  margin: -3px 0 -3px -8px;
+  border-radius: 6px;
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+.chat-title {
+  flex: 0 1 auto;
+  padding: 2px 8px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  border: 0;
+  background: none;
+  text-align: left;
+  cursor: pointer;
+}
+.chat-title:hover:not([aria-disabled]) {
+  background: var(--raised);
+}
+.chat-title[aria-disabled] {
+  cursor: default;
+}
+.chat-title-box {
+  flex: 0 1 420px;
+  padding: 1px 7px;
+  border: 1px solid var(--accent);
+  background: var(--panel);
+  outline: none;
+}
 /* A new chat: the title and the message box sit together in the middle, a little above centre. */
 /* Placed from the top rather than centred, so the message box grows downwards as text is typed
    instead of pushing the title up. The offset puts the group slightly above the middle. */
@@ -871,6 +1054,14 @@ body {
   }
 }
 
+/* 文字大小 (设置 → 外观, TextLook.tsx): the conversation is written that much larger or smaller,
+   and what is smaller in it by the same share (`calc(Npx * var(--chat-scale, 1))`). Outside the
+   conversation `--chat-scale` is not set, and the same rules give N px as before. */
+.transcript,
+.text-look-preview {
+  --chat-scale: var(--chat-scale-chosen, 1);
+  font-size: calc(14px * var(--chat-scale));
+}
 .transcript {
   flex: 1;
   overflow-y: auto;
@@ -884,7 +1075,7 @@ body {
   align-items: center;
   gap: 8px;
   color: var(--muted);
-  font-size: 12px;
+  font-size: calc(12px * var(--chat-scale, 1));
 }
 /* Before the words: a slash that turns a quarter of the way at a time, as a terminal shows that
    it is busy, and the cursor behind it. Drawn as two bars, so both are as thick as each other. */
@@ -945,11 +1136,23 @@ body {
   background: var(--raised);
   white-space: pre-wrap;
 }
+/* A long message of the person's, folded to its first 8 lines (LongMessage.tsx), fading out where it is cut. */
+.msg-user-text.folded {
+  max-height: 8lh;
+  overflow: hidden;
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 2lh), transparent);
+}
+/* Under the text: opens it whole, and folds it again. */
+.msg-user .msg-fold {
+  display: block;
+  margin-top: 4px;
+  font-size: calc(12px * var(--chat-scale, 1));
+}
 /* When a message was sent, under it at the right; when the model had finished a turn, under the
    last thing of that turn at the left. Close to what it belongs to, and quiet. */
 .msg-time {
   margin-top: -8px;
-  font-size: 12px;
+  font-size: calc(12px * var(--chat-scale, 1));
   line-height: 1.4;
   color: var(--muted);
 }
@@ -959,6 +1162,164 @@ body {
 /* A message that went out as a plain chat says so in front of its time. */
 .msg-plain {
   margin-right: 8px;
+}
+/* Before the time of a message of the person's: 重新发送, 修改 and 复制 (MessageActions.tsx). They
+   always take their place, so that the time does not move, and are seen while the message or its
+   time is pointed at, or the keyboard is on them. The row of the time reaches up to the message, so
+   that the pointer on its way down to them is always on one of the two. */
+.msg-time-sent {
+  display: flex;
+  align-items: center;
+  margin-top: -14px;
+  padding-top: 6px;
+}
+.msg-acts {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin: -4px 6px -4px 0;
+  opacity: 0;
+  /* Unseen, they cannot be pressed either: a touch on the empty place before the time is no 重新发送. */
+  pointer-events: none;
+  transition: opacity 120ms ease;
+}
+.msg-user:hover + .msg-time-sent .msg-acts,
+.msg-time-sent:hover .msg-acts,
+.msg-time-sent:focus-within .msg-acts {
+  opacity: 1;
+  pointer-events: auto;
+}
+/* After the time where a turn ended: 复制 of what the model wrote in it (ReplyActions). Its row
+   reaches up to the last thing of the turn too, and it is seen while that, or the row, is pointed at. */
+.msg-time-done {
+  display: flex;
+  align-items: center;
+  margin-top: -14px;
+  padding-top: 6px;
+}
+.msg-time-done .msg-acts {
+  margin: -4px 0 -4px 6px;
+}
+.transcript > :hover + .msg-time-done .msg-acts,
+.msg-time-done:hover .msg-acts,
+.msg-time-done:focus-within .msg-acts {
+  opacity: 1;
+  pointer-events: auto;
+}
+.msg-act {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--muted);
+  cursor: pointer;
+}
+.msg-act svg {
+  width: 15px;
+  height: 15px;
+}
+.msg-act:hover {
+  background: var(--raised);
+  color: var(--text);
+}
+.msg-act-done {
+  color: var(--ok);
+}
+@media (prefers-reduced-motion: reduce) {
+  .msg-acts {
+    transition: none;
+  }
+}
+/* What the person says yes or no to, and what they have let in, is written in the fonts the app
+   comes with, whatever fonts were chosen for the rest (设置 → 外观): the command to be allowed, the
+   folder to be trusted, the address to be opened, the keys of an MCP server, the allowed sites;
+   and the tip of anything there, which is drawn outside (CONSENT in Tips.tsx). */
+.permission,
+.dialog[role='alertdialog'],
+.link-row,
+.mcp-secrets,
+.site-list,
+.tip-consent {
+  --ui-font: var(--app-font);
+  --mono: var(--app-mono);
+  font-family: var(--ui-font);
+}
+/* 修改: the message as a box to write in, where it stood, as wide as a message may be. */
+.msg-editing {
+  width: 85%;
+  padding: 8px 10px 8px 12px;
+  border: 1px solid var(--accent);
+  background: var(--panel);
+  white-space: normal;
+}
+.msg-edit-box {
+  display: block;
+  width: 100%;
+  field-sizing: content;
+  min-height: 2lh;
+  max-height: 12lh;
+  padding: 0;
+  border: 0;
+  resize: none;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  outline: none;
+}
+.msg-edit-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-top: 8px;
+}
+.msg-edit-note {
+  flex: 1 1 220px;
+  font-size: calc(12px * var(--chat-scale, 1));
+  line-height: 1.45;
+  color: var(--muted);
+}
+.msg-edit-buttons {
+  display: inline-flex;
+  gap: 6px;
+  margin-left: auto;
+}
+/* 重新发送 of a message with turns after it: what goes with them is said first, in the yellow of
+   what waits for the person, and the message goes on a yes. */
+.msg-ask {
+  align-self: flex-end;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  max-width: 85%;
+  margin-top: -4px;
+  padding: 6px 8px 6px 10px;
+  border: 1px solid color-mix(in srgb, var(--warn) 40%, transparent);
+  border-left: 4px solid var(--warn);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--warn) 10%, var(--panel));
+  font-size: calc(12px * var(--chat-scale, 1));
+  line-height: 1.45;
+}
+.msg-ask > svg {
+  flex-shrink: 0;
+  width: 15px;
+  height: 15px;
+  color: var(--warn);
+}
+.msg-ask-text {
+  flex: 1 1 200px;
+}
+.msg-ask-buttons {
+  display: inline-flex;
+  gap: 6px;
+  margin-left: auto;
 }
 /* Like a notice, in the colour of errors. */
 .msg-error {
@@ -972,10 +1333,38 @@ body {
   /* What a service or git said may hold a whole path, which has no place to break at. */
   overflow-wrap: anywhere;
 }
+/* What a plugin wrote into the conversation (GitHub issue #3): at the left, where the model's words
+   are, but framed and under its name and its plugin's, so that it is taken for neither the person's
+   words nor the model's. */
+.msg-plugin {
+  align-self: flex-start;
+  max-width: 85%;
+  padding: 8px 12px;
+  border: 1px solid color-mix(in srgb, var(--plugin-message) 40%, transparent);
+  border-left: 4px solid var(--plugin-message);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--plugin-message) 8%, transparent);
+}
+.msg-plugin-who {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+  margin-bottom: 4px;
+  font-size: calc(12.5px * var(--chat-scale, 1));
+  line-height: 1.4;
+}
+.msg-plugin-name {
+  font-weight: 600;
+  color: var(--plugin-message);
+}
+.msg-plugin-from {
+  color: var(--muted);
+}
 .reasoning {
   margin-bottom: 6px;
   color: var(--muted);
-  font-size: 13px;
+  font-size: calc(13px * var(--chat-scale, 1));
 }
 .reasoning summary {
   cursor: pointer;
@@ -1001,7 +1390,7 @@ body {
   background: var(--panel);
   border: 1px solid var(--border);
   font-family: var(--mono);
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--chat-scale, 1));
   overflow-x: auto;
 }
 .code {
@@ -1012,7 +1401,7 @@ body {
 }
 .markdown code {
   font-family: var(--mono);
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--chat-scale, 1));
 }
 .markdown :not(pre) > code {
   padding: 1px 5px;
@@ -1052,7 +1441,7 @@ body {
   border-radius: 999px;
   background: color-mix(in srgb, var(--accent) 13%, transparent);
   font-family: var(--mono);
-  font-size: 12px;
+  font-size: calc(12px * var(--chat-scale, 1));
   white-space: nowrap;
 }
 .markdown .github-commit .github-mark {
@@ -1083,7 +1472,7 @@ body {
   border-bottom: 1px solid var(--border);
   background: var(--raised);
   color: var(--muted);
-  font-size: 12px;
+  font-size: calc(12px * var(--chat-scale, 1));
 }
 .code-language {
   min-width: 0;
@@ -1196,7 +1585,7 @@ body {
   background: var(--panel);
   color: var(--text);
   font: inherit;
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--chat-scale, 1));
   text-align: left;
   vertical-align: middle;
   cursor: pointer;
@@ -1211,7 +1600,7 @@ body {
   overflow-wrap: anywhere;
   color: var(--muted);
   font-family: var(--mono);
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--chat-scale, 1));
 }
 /* What plugins have on the bar above the message box. It gives way when the bar is full: its
    parts go onto further lines of their own, each staying whole and on one line, and the app's
@@ -1414,7 +1803,7 @@ textarea.plugin-input {
   gap: 10px;
   padding: 6px 0;
   cursor: pointer;
-  font-size: 13px;
+  font-size: calc(13px * var(--chat-scale, 1));
 }
 .tool-name {
   font-weight: 600;
@@ -1427,12 +1816,12 @@ textarea.plugin-input {
   text-overflow: ellipsis;
   white-space: nowrap;
   font-family: var(--mono);
-  font-size: 12px;
+  font-size: calc(12px * var(--chat-scale, 1));
   color: var(--muted);
 }
 .tool-status {
   flex-shrink: 0;
-  font-size: 12px;
+  font-size: calc(12px * var(--chat-scale, 1));
   color: var(--muted);
 }
 .tool-failed .tool-status {
@@ -1466,11 +1855,70 @@ textarea.plugin-input {
   border: 1px solid var(--border);
   border-radius: 999px;
   color: var(--muted);
-  font-size: 11px;
+  font-size: calc(11px * var(--chat-scale, 1));
   line-height: 1.6;
 }
 .tool .arg .hint {
   margin-top: 4px;
+}
+/* Three or more calls next to each other, as one line (ToolGroup in App.tsx): it looks like the
+   line of a call, with an arrow that turns when it opens, and the calls it holds stand under it,
+   set in a little behind a line of their own. */
+.tool-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.tool-group-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel);
+  color: inherit;
+  font: inherit;
+  font-size: calc(13px * var(--chat-scale, 1));
+  text-align: left;
+  cursor: pointer;
+}
+.tool-group-head svg {
+  flex-shrink: 0;
+  color: var(--muted);
+  transition: transform 120ms ease;
+}
+.tool-group-head[aria-expanded='true'] svg {
+  transform: rotate(90deg);
+}
+@media (prefers-reduced-motion: reduce) {
+  .tool-group-head svg {
+    transition: none;
+  }
+}
+/* The calls of a run: as far apart as the items of the conversation while the run stands as it
+   is, closer and set in under the line of a group. */
+.tool-group-calls {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.tool-group-inside {
+  gap: 6px;
+  margin-left: 8px;
+  padding-left: 12px;
+  border-left: 2px solid var(--border);
+}
+/* A call opened in a run above a summary reads as plainly as one opened on its own did. */
+.transcript > .tool-group.faded:has(details[open]) {
+  opacity: 1;
+}
+.tool-group-failed {
+  color: var(--danger);
+}
+.tool-group-held {
+  color: var(--warn);
 }
 
 /* A place where the conversation was compacted (MarkLine in App.tsx): a line across the column,
@@ -1485,7 +1933,7 @@ textarea.plugin-input {
   align-items: center;
   gap: 10px;
   color: var(--muted);
-  font-size: 12px;
+  font-size: calc(12px * var(--chat-scale, 1));
   font-variant-numeric: tabular-nums;
 }
 .compact-line::before,
@@ -1512,12 +1960,12 @@ textarea.plugin-input {
   border: 1px solid var(--border);
   border-radius: 8px;
   background: var(--panel);
-  font-size: 13px;
+  font-size: calc(13px * var(--chat-scale, 1));
 }
 /* A model sets the parts of its summary off with headings: here they are labels in a small box, not the titles of an answer. */
 .compact-summary .markdown :is(h1, h2, h3, h4) {
   margin: 10px 0 2px;
-  font-size: 13px;
+  font-size: calc(13px * var(--chat-scale, 1));
   font-weight: 600;
 }
 .compact-summary .markdown > :first-child {
@@ -1549,7 +1997,7 @@ textarea.plugin-input {
 }
 .arg-name {
   margin-top: 6px;
-  font-size: 11px;
+  font-size: calc(11px * var(--chat-scale, 1));
   color: var(--muted);
 }
 
@@ -1568,6 +2016,12 @@ textarea.plugin-input {
 .permission-body {
   max-height: 220px;
   overflow-y: auto;
+}
+/* One box that scrolls: what is asked about scrolls as a whole, and a long command in it does not
+   scroll once more inside it. */
+.permission-body .code {
+  max-height: none;
+  overflow-y: visible;
 }
 .permission-actions {
   display: flex;
@@ -2057,7 +2511,7 @@ textarea.plugin-input {
 }
 /* The pages a search of the service's own found: a short list of links, a little smaller than an answer. */
 .web-sources .markdown {
-  font-size: 13px;
+  font-size: calc(13px * var(--chat-scale, 1));
   line-height: 1.6;
 }
 .web-sources .markdown ol {
@@ -2232,6 +2686,27 @@ textarea.plugin-input {
   flex-shrink: 0;
   width: 14px;
   height: 14px;
+}
+/* What the search found among the models without a tick (AvailableModels.tsx): apart from the
+   ones that show, below a line, each with the name of its service. */
+.model-group-others {
+  margin-top: 6px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+.model-option-other .model-option-name {
+  color: var(--muted);
+}
+/* A name of a service can be long: it gives way before the model's own name does. */
+.model-option-tag {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  color: var(--muted);
 }
 .icon-btn {
   display: inline-grid;
@@ -2547,7 +3022,7 @@ textarea.plugin-input {
   padding: 1px 8px;
   border: 1px solid var(--accent);
   border-radius: 999px;
-  font-size: 12px;
+  font-size: calc(12px * var(--chat-scale, 1));
   color: var(--accent);
 }
 /* On its own line above the message text. */
@@ -2623,6 +3098,9 @@ textarea.plugin-input {
   background: none;
   color: var(--text);
   font: inherit;
+  /* Written as large as the conversation (文字大小). */
+  --chat-scale: var(--chat-scale-chosen, 1);
+  font-size: calc(14px * var(--chat-scale));
 }
 /* The card's border shows the focus instead. */
 .composer textarea:focus-visible {
@@ -2731,7 +3209,7 @@ textarea.plugin-input {
   border-left: 5px solid var(--warn);
   border-radius: 6px;
   background: color-mix(in srgb, var(--warn) 12%, transparent);
-  font-size: 13px;
+  font-size: calc(13px * var(--chat-scale, 1));
 }
 .notice > svg {
   flex-shrink: 0;
@@ -2809,7 +3287,7 @@ textarea.plugin-input {
   padding: 0 8px;
   border-radius: 999px;
   border: 1px solid var(--border);
-  font-size: 11px;
+  font-size: calc(11px * var(--chat-scale, 1));
   font-weight: 400;
   color: var(--muted);
 }
@@ -2825,6 +3303,11 @@ textarea.plugin-input {
 .badge-error {
   border-color: var(--danger);
   color: var(--danger);
+}
+/* A model its service has added since the person last looked. */
+.badge-new {
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+  color: var(--accent);
 }
 .switch {
   appearance: none;
@@ -2855,7 +3338,8 @@ textarea.plugin-input {
 .switch:checked::before {
   transform: translateX(16px);
 }
-.switch:disabled {
+.switch:disabled,
+.switch[aria-disabled='true'] {
   opacity: 0.5;
   cursor: default;
 }
@@ -2959,8 +3443,18 @@ textarea.plugin-input {
   min-width: 0;
   overflow-wrap: anywhere;
 }
+/* A link of the About page: its mark (GitHub's, an issue's, a globe) in front of its name. */
 .about-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   color: var(--accent);
+}
+.about-link svg {
+  flex-shrink: 0;
+  width: 14px;
+  height: 14px;
+  margin: 0;
 }
 /* The version, the button that looks for a newer one beside it, and under both what the last look found. */
 .about-list dd.about-version {
@@ -2979,20 +3473,6 @@ textarea.plugin-input {
 }
 .update-failed {
   color: var(--danger);
-}
-/* The mark of something still being tried out: beside the button that looks for updates, and on the switch for it. */
-.badge.update-beta {
-  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
-  color: var(--accent);
-}
-.update-auto-name {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-}
-/* A line of its own under what the look found. */
-.update-note {
-  flex-basis: 100%;
 }
 /* The switch for looking unasked: apart from the list above it, as a setting among facts. */
 .settings-pane label.setting-row.update-auto {
@@ -3085,8 +3565,40 @@ textarea.plugin-input {
   font: inherit;
 }
 .hint {
-  font-size: 12px;
+  font-size: calc(12px * var(--chat-scale, 1));
   color: var(--muted);
+}
+/* 详细 at the end of the line in sight of a hint (FoldHint in Settings.tsx), which opens the rest of
+   it there: on that line, so that a folded hint takes one line and not one more. */
+.hint-more {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: 6px;
+  padding: 0 2px;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  vertical-align: baseline;
+  cursor: pointer;
+}
+.hint-more svg {
+  width: 12px;
+  height: 12px;
+  transition: transform 120ms ease;
+}
+.hint-more[aria-expanded='true'] svg {
+  transform: rotate(180deg);
+}
+.hint-more:hover {
+  text-decoration: underline;
+}
+@media (prefers-reduced-motion: reduce) {
+  .hint-more svg {
+    transition: none;
+  }
 }
 .dialog-actions {
   display: flex;
@@ -3324,7 +3836,7 @@ a.btn {
   gap: 8px;
 }
 .error-notice-detail {
-  font-size: 12px;
+  font-size: calc(12px * var(--chat-scale, 1));
   color: var(--muted);
   white-space: pre-wrap;
 }
@@ -3490,7 +4002,7 @@ a.btn {
   border-radius: 8px;
   background: var(--raised);
   color: var(--text);
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--chat-scale, 1));
   white-space: nowrap;
 }
 .attach-text {
@@ -3500,6 +4012,15 @@ a.btn {
 .attach-text svg {
   flex-shrink: 0;
   color: var(--muted);
+}
+/* In the message box, a file of which only where it is reaches the model (AttachmentRow): the
+   triangle and the yellow of a warning, while it waits to be sent. Its tip says why. */
+.attach-place {
+  border-color: color-mix(in srgb, var(--warn) 60%, var(--border));
+  background: color-mix(in srgb, var(--warn) 10%, var(--raised));
+}
+.attach-place.attach-text svg {
+  color: var(--warn);
 }
 .attach-name {
   max-width: 16em;
@@ -3570,6 +4091,71 @@ a.btn {
   max-width: 100%;
   max-height: 200px;
   object-fit: contain;
+}
+/* A file of a sent message that a press looks at or opens (AttachmentRow's onOpen). */
+.attach-row .attach-opens {
+  cursor: pointer;
+  transition: border-color 120ms ease;
+}
+.attach-row .attach-opens:hover {
+  border-color: var(--accent);
+}
+.attach-row .attach-opens:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .attach-row .attach-opens {
+    transition: none;
+  }
+}
+/* A picture or a text file of a message, looked at in the window (AttachmentViewer.tsx). */
+.viewer {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-width: calc(100% - 48px);
+  max-height: calc(100% - 48px);
+  padding: 10px 12px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel);
+}
+.viewer-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.viewer-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  color: var(--muted);
+}
+.viewer-image {
+  display: block;
+  max-width: min(1400px, calc(100vw - 72px));
+  max-height: calc(100vh - 110px);
+  margin: 0 auto;
+  border-radius: 6px;
+  object-fit: contain;
+}
+.viewer-text {
+  width: min(900px, calc(100vw - 72px));
+  max-height: calc(100vh - 110px);
+  margin: 0;
+  padding: 10px 12px;
+  overflow: auto;
+  border-radius: 6px;
+  background: var(--raised);
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 /* Files held over the box, about to be dropped on it. */
 .composer[data-dropping] {
@@ -3654,6 +4240,34 @@ a.btn {
   flex-shrink: 0;
   margin-top: 3px;
   color: var(--muted);
+}
+/* Where a folder that is asked about leads, under its name. A link can say as much as it likes
+   there: all of it is to be seen, and the buttons are to stay in view. */
+.trust-place {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+}
+.trust-place .trust-path {
+  max-height: 110px;
+  overflow-y: auto;
+}
+.trust-text {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.trust-text p {
+  margin: 0;
+}
+/* Its parts keep their height; what does not fit is scrolled to. */
+.dialog-body > .trust-path,
+.dialog-body > .trust-place,
+.dialog-body > .trust-text,
+.dialog-body > .notice,
+.dialog-body > .hint {
+  flex-shrink: 0;
 }
 
 /* The app's own tooltips (Tips.tsx): what an element says of itself (`data-tip`), beside it while
@@ -3876,6 +4490,78 @@ a.btn {
   white-space: nowrap;
 }
 
+/* A row of 设置 → 模型: its models and its form, at the right. */
+.row-actions {
+  display: flex;
+  flex-shrink: 0;
+  gap: 6px;
+}
+/* Why the list of a service cannot be had: on one line, with all of it in the tip. */
+.row-problem {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* What testing a provider found, in its form (ProviderTest.tsx). There only once there is something to say. */
+.provider-test {
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  gap: 4px;
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel);
+  font-size: 13px;
+  list-style: none;
+  /* Brought into view, it stays clear of the buttons, which lie over the lower end of the form. */
+  scroll-margin-bottom: 56px;
+}
+.provider-test:empty {
+  display: none;
+}
+.provider-test li {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+.provider-test li > :first-child {
+  flex-shrink: 0;
+  width: 14px;
+  height: 14px;
+  /* Level with the first line of the words. */
+  margin-top: 3px;
+}
+.provider-test-dot::before {
+  content: '';
+  display: block;
+  width: 6px;
+  height: 6px;
+  margin: 4px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.provider-test-words {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.provider-test-more {
+  font-size: 12px;
+  color: var(--muted);
+}
+.provider-test [data-how='good'] svg {
+  color: var(--ok);
+}
+.provider-test [data-how='bad'] {
+  color: var(--danger);
+}
+.provider-test [data-how='note'] {
+  color: var(--muted);
+}
+
 /* 设置 → 外观: the looks to choose from, side by side, each with a small picture of the app in
    it. The one in use has the accent's edge, twice as thick, and a tick after its name. */
 .theme-choices {
@@ -3964,6 +4650,33 @@ a.btn {
   height: 11px;
   border: 1px solid var(--border);
   background: var(--panel);
+}
+/* 设置 → 外观, the look of the text (TextLook.tsx): fonts have long names, so the choice is held to a
+   width. It is written in the app's own font, whatever font was chosen: a font of signs that no list
+   knows (shared/text-look.ts) cannot hide the way back to 默认. Each font offered shows itself. */
+.settings-pane .text-look-row select {
+  width: 220px;
+  max-width: 100%;
+  font-family: var(--app-font);
+}
+/* A piece of a conversation, drawn as the conversation is, so that it changes with the choice. */
+.text-look-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 6px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  line-height: 1.6;
+}
+.text-look-preview .msg-user {
+  align-self: flex-end;
+}
+.text-look-preview .markdown p,
+.text-look-preview .code {
+  margin: 0;
 }
 
 /* The folder of a conversation that is under way: said, and no longer chosen. */
@@ -4266,7 +4979,7 @@ a.btn {
   background: none;
   color: var(--accent);
   font: inherit;
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--chat-scale, 1));
   white-space: nowrap;
   cursor: pointer;
 }
@@ -4390,4 +5103,353 @@ a.btn {
 }
 .toast-action:hover {
   text-decoration: underline;
+}
+
+/* The tabs of the plugins page: the plugins, the MCP servers and the Skills, each with how many there are. */
+.page-tabs {
+  display: flex;
+  gap: 4px;
+  border-bottom: 1px solid var(--border);
+}
+.page-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  cursor: pointer;
+}
+.page-tab:hover {
+  color: var(--text);
+}
+.page-tab[aria-selected='true'] {
+  color: var(--text);
+  border-bottom-color: var(--accent);
+}
+.page-tab-count {
+  padding: 0 7px;
+  border-radius: 999px;
+  background: var(--raised);
+  font-size: 11px;
+  color: var(--muted);
+}
+.page-tab-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+/* Above the MCP servers and the Skills: a search, and beside it what can be added or opened. */
+.page-search-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.page-search {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel);
+}
+.page-search:focus-within {
+  border-color: var(--accent);
+}
+.page-search input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  outline: none;
+}
+.page-search svg {
+  flex-shrink: 0;
+  width: 15px;
+  height: 15px;
+  color: var(--muted);
+}
+/* What a search found nothing for, and an empty list. */
+.page-empty {
+  margin: 0;
+  padding: 14px;
+  border: 1px dashed var(--border);
+  border-radius: 8px;
+  color: var(--muted);
+  font-size: 13px;
+  text-align: center;
+}
+
+/* The MCP servers (McpPanel.tsx): a row each. */
+.mcp-summary {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+/* A row is a column: its line, then its tools or its form under it, as wide as the row. */
+.row.mcp-row {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0;
+  padding: 0;
+}
+.mcp-line {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 10px 12px;
+}
+.mcp-main {
+  flex: 1;
+  min-width: 0;
+  border-radius: 6px;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.mcp-caret {
+  display: inline-flex;
+  color: var(--muted);
+  transition: transform 0.15s;
+}
+.mcp-caret svg {
+  width: 12px;
+  height: 12px;
+}
+.mcp-main[aria-expanded='true'] .mcp-caret {
+  transform: rotate(90deg);
+}
+@media (prefers-reduced-motion: reduce) {
+  .mcp-caret {
+    transition: none;
+  }
+}
+.mcp-side {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.mcp-side .icon-btn svg {
+  width: 17px;
+  height: 17px;
+}
+.mcp-off .row-title,
+.mcp-off .row-meta {
+  opacity: 0.6;
+}
+/* The guess at what a server's tools cost: its tip says how it is made. */
+.mcp-tokens {
+  border-bottom: 1px dotted var(--muted);
+  cursor: help;
+}
+.mcp-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 0 12px 12px 32px;
+}
+.mcp-tools > .row-meta {
+  width: 100%;
+}
+.mcp-tools code {
+  font-family: var(--mono);
+}
+.mcp-chip {
+  padding: 1px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel);
+  font-family: var(--mono);
+  font-size: 12px;
+}
+.mcp-form,
+.mcp-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+}
+.mcp-row .mcp-form {
+  margin: 0 12px 12px;
+}
+.mcp-form h3,
+.mcp-panel h3 {
+  margin: 0;
+  font-size: 13px;
+}
+.mcp-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+}
+.mcp-field > span:first-child {
+  color: var(--muted);
+  font-size: 12px;
+}
+.mcp-form input:not([type='checkbox']),
+.mcp-form textarea,
+.mcp-panel textarea {
+  padding: 6px 9px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+}
+.mcp-form textarea,
+.mcp-panel textarea {
+  resize: vertical;
+}
+.mcp-form .mcp-mono,
+.mcp-panel .mcp-mono,
+.mcp-secret-key {
+  font-family: var(--mono);
+  font-size: 12.5px;
+}
+.mcp-kind {
+  display: inline-flex;
+  align-self: flex-start;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  overflow: hidden;
+}
+.mcp-kind button {
+  padding: 4px 12px;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  cursor: pointer;
+}
+.mcp-kind button[aria-pressed='true'] {
+  background: var(--raised);
+  color: var(--text);
+}
+.mcp-secrets {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.mcp-secret {
+  display: grid;
+  grid-template-columns: minmax(120px, 1fr) 2fr auto;
+  gap: 6px;
+  align-items: center;
+}
+.mcp-secret-key {
+  padding: 6px 9px;
+  overflow-wrap: anywhere;
+}
+/* A value saved before: never shown, only said to be there, and replaced by typing a new one. */
+.mcp-kept {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 3px 4px 3px 9px;
+  border: 1px dashed var(--border);
+  border-radius: 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.mcp-kept strong {
+  font-weight: 400;
+  color: var(--ok);
+}
+.mcp-kept .btn {
+  margin-left: auto;
+}
+.mcp-add-entry {
+  align-self: flex-start;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.mcp-add-entry:hover {
+  text-decoration: underline;
+}
+.mcp-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.mcp-confirm {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid color-mix(in srgb, var(--danger) 45%, transparent);
+  border-left: 4px solid var(--danger);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--danger) 10%, transparent);
+  font-size: 13px;
+}
+.mcp-confirm .btn-danger {
+  margin-right: 0;
+}
+.mcp-found {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+}
+.mcp-found label {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+/* What a pasted server runs, or where it connects, on a line of its own under its name. */
+.mcp-found-run {
+  flex-basis: 100%;
+  margin: 0 0 6px 21px;
+  padding: 3px 8px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--bg);
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+/* The address of a remote server leads elsewhere now: its saved headers are typed again. */
+.mcp-moved {
+  font-size: 12px;
+  color: var(--warn);
+}
+.mcp-raw-link {
+  align-self: flex-start;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  text-decoration: underline;
+  cursor: pointer;
+}
+.mcp-raw-link:hover {
+  color: var(--text);
 }

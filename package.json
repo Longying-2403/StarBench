@@ -22,12 +22,12 @@
     "build": "electron-vite build",
     "start": "electron-vite preview",
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
-    "test": "node --test \"test/*.test.ts\"",
+    "test": "node --test --test-concurrency=6 \"test/*.test.ts\"",
     "dist": "electron-vite build && electron-builder --publish never"
   },
   "overrides": {
-    "minimatch@^9.0.0": "^11.0.9",
-    "minimatch@^10.0.0": "^11.0.9"
+    "minimatch@^9.0.0": "^11.0.10",
+    "minimatch@^10.0.0": "^11.0.10"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.12.0",

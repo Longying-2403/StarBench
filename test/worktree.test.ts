@@ -1,31 +1,38 @@
 // A worktree of the app's: how it is named, where it lies, how what git tells of it is read, and
-// what git is started with. Git itself is not run here (test/worktrees.test.ts does that).
+// what git is started with. Git itself is not run here, but in test/worktrees*.test.ts.
 
 import assert from 'node:assert/strict'
 import { copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
-import { GitRefused, gitEnv, gitProgram, overridesFor, readConfigList } from '../src/main/git.ts'
-import type { ConfigEntry } from '../src/main/git.ts'
+import { gitEnv, gitProgram } from '../src/main/git.ts'
 import { system32 } from '../src/main/program-path.ts'
 import {
   EXCLUDE_LINE,
   LEFT_COUNTED,
   branchOf,
+  checkedAgainText,
   hasUnmerged,
   isWorktreeName,
   leftFiles,
+  missedText,
+  unseenText,
+  leftNotice,
   projectFolder,
   readNameStatus,
   readRenames,
   readStatus,
+  readWorktreeList,
   suggestWorktreeName,
   tidyWorktreeName,
+  uncheckedText,
+  uncheckedWords,
   worktreeFolder,
   worktreeOfFolder,
   worktreesFolder
 } from '../src/shared/worktree.ts'
+import type { LeftTree, Unchecked } from '../src/shared/worktree.ts'
 
 const windowsOnly = { skip: process.platform === 'win32' ? false : 'Windows only' }
 
@@ -140,6 +147,50 @@ test('the renames between two commits are read by the name before and the name a
   assert.deepEqual(readRenames(['R100', 'only.txt'].join('\0')), [])
 })
 
+test('the worktrees git knows are read with their locks, and with the commit of each that is on no git branch', () => {
+  const lines = [
+    ...['worktree D:/Projects/App', 'HEAD 1111', 'branch refs/heads/main', ''],
+    ...['worktree D:/Projects/App/.starbench/worktrees/fix', 'HEAD 2222', 'branch refs/heads/starbench/fix', 'locked', ''],
+    ...['worktree E:/on a stick/新 文件夹', 'HEAD 3333', 'detached', 'locked mine, to keep', 'prunable gitdir file points to non-existent location', ''],
+    ...['worktree E:/blank at the end ', 'HEAD 4444', 'branch refs/heads/locked', 'prunable', ''],
+    ...['worktree /srv/bare', 'bare', ''],
+    // Git could read neither of the first two. The third is on a branch without a commit.
+    ...['worktree /srv/held', 'HEAD 0000', ''],
+    ...['worktree /srv/lost', 'HEAD 0000', 'detached', ''],
+    ...['worktree /srv/new', 'HEAD 0000', 'branch refs/heads/new', ''],
+    ...['worktree /srv/none', '']
+  ]
+  const known = [
+    { path: 'D:/Projects/App', lock: null, head: null },
+    { path: 'D:/Projects/App/.starbench/worktrees/fix', lock: '', head: null },
+    { path: 'E:/on a stick/新 文件夹', lock: 'mine, to keep', head: '3333' },
+    { path: 'E:/blank at the end ', lock: null, head: null },
+    { path: '/srv/bare', lock: null, head: null },
+    { path: '/srv/held', lock: null, head: '' },
+    { path: '/srv/lost', lock: null, head: '' },
+    { path: '/srv/new', lock: null, head: null },
+    { path: '/srv/none', lock: null, head: '' }
+  ]
+  // With -z every line ends with a NUL, and as a line where git does not know that.
+  for (const end of ['\0', '\n'] as const) assert.deepEqual(readWorktreeList(lines.map((line) => line + end).join(''), end), known)
+  // A path or a word of more than one line is in one piece with -z.
+  assert.deepEqual(readWorktreeList(['worktree /srv/a\nlocked', 'locked one\nlocked two', '', ''].join('\0'), '\0'), [{ path: '/srv/a\nlocked', lock: 'one\nlocked two', head: '' }])
+  for (const none of ['', '\0', 'locked\0locked mine\0']) assert.deepEqual(readWorktreeList(none, '\0'), [])
+  // On lines, git writes what could be taken for something else in quotes. With -z, nothing is.
+  const written: [string, string][] = [
+    ['"one\\ntwo"', 'one\ntwo'],
+    ['"\\"mine\\" \\\\ \\\\n"', '"mine" \\ \\n'],
+    ['"他说 \\"留着\\"\\001\\t."', '他说 "留着"\u0001\t.'],
+    ['mine "and" theirs \\n', 'mine "and" theirs \\n'],
+    ['"', '"'],
+    ['""', '']
+  ]
+  for (const [line, lock] of written) {
+    assert.deepEqual(readWorktreeList(`worktree /srv/a\nlocked ${line}\n\n`, '\n'), [{ path: '/srv/a', lock, head: '' }], line)
+    assert.deepEqual(readWorktreeList(`worktree /srv/a\0locked ${line}\0\0`, '\0'), [{ path: '/srv/a', lock: line, head: '' }], line)
+  }
+})
+
 test('a worktree holds work of its own while something is changed or committed there', () => {
   assert.equal(hasUnmerged({ uncommitted: 0, ahead: 0 }), false)
   assert.equal(hasUnmerged({ uncommitted: 2, ahead: 0 }), true)
@@ -150,81 +201,74 @@ test('the files left in what was a worktree are said by their number, and as at 
   assert.equal(leftFiles(1), '1 个文件')
   assert.equal(leftFiles(LEFT_COUNTED - 1), '999 个文件')
   assert.equal(leftFiles(LEFT_COUNTED), '1000 个以上的文件')
+  // Of files that git was told not to look at, it is said that there are some, and nothing otherwise.
+  assert.match(unseenText(2), /^其中 2 个文件已标记为不让 git 检查改动（assume-unchanged 或 skip-worktree）：.*。$/)
+  for (const none of [undefined, 0]) assert.equal(unseenText(none), '')
+  assert.match(missedText({ files: 2, first: 'notes./a.txt' }), /^其中 2 个 git 看不到，比如「notes\.\/a\.txt」。可能是.*应用的状态里没有它们，合并也不会带上。$/)
+  assert.equal(missedText(undefined), '')
 })
 
-test("git's own list of its settings is read with where each one stands", () => {
-  const listed = ['global', 'user.name\nSome One', 'local', 'core.bare\nfalse', 'local', 'filter.demo.smudge\nsed s/A/B/', 'local', 'two.lines\nfirst\nsecond', 'worktree', 'core.sparsecheckout', ''].join('\0')
-  assert.deepEqual(readConfigList(listed), [
-    { scope: 'global', key: 'user.name', value: 'Some One' },
-    { scope: 'local', key: 'core.bare', value: 'false' },
-    { scope: 'local', key: 'filter.demo.smudge', value: 'sed s/A/B/' },
-    // Only the first line feed parts a name from its value.
-    { scope: 'local', key: 'two.lines', value: 'first\nsecond' },
-    // Written without a value, which git reads as "true".
-    { scope: 'worktree', key: 'core.sparsecheckout', value: 'true' }
-  ])
-  assert.deepEqual(readConfigList(''), [])
+test('where nobody can tell what a worktree holds, the question says why, what a yes does, and how it can be told after all', () => {
+  const repo = 'D:\\Projects\\App'
+  const because: Record<Unchecked['why'], [why: RegExp, instead: RegExp]> = {
+    missing: [/现在找不到它的仓库：D:\\Projects\\App。仓库可能被删掉、改了名字或者移走了，也可能是所在的磁盘或网络位置连不上/, /^如果只是磁盘或网络位置没连上，先取消/],
+    moved: [/去它的仓库（D:\\Projects\\App）的路上有链接，而你还没有信任它现在通向的位置/, /^如果是你自己移动了仓库，先取消，在这个会话里发一条消息/],
+    'no-repo': [/它的仓库（D:\\Projects\\App）已经不是原来的 git 仓库了/, /^如果只是暂时移走了 \.git 或这个文件夹，先取消/]
+  }
+  for (const [why, [said, instead]] of Object.entries(because) as [Unchecked['why'], [RegExp, RegExp]][]) {
+    const unchecked: Unchecked = { kind: 'unchecked', why, repo }
+    const one = uncheckedWords(unchecked, ['fix'])
+    assert.deepEqual([one.title, one.yes], ['只删除这个会话吗？', '只删除会话'])
+    assert.ok(one.text.startsWith('这个会话在 worktree「fix」里进行，但'), one.text)
+    assert.match(one.text, said)
+    assert.match(one.text, /\p{Script=Han} worktree 里有没有还没合并的改动。$/u)
+    assert.match(one.hint, instead)
+    // What a yes does is the same whatever the reason: one conversation goes, and nothing on the disk does.
+    assert.equal(
+      one.note,
+      '确认后只删除这个会话，不能恢复。磁盘上的文件都不会动：worktree 要是还在，会留在仓库里的 .starbench/worktrees/fix，它的 git 分支是 starbench/fix，以后要你自己用 git 处理。'
+    )
+
+    // A conversation that is not deleted, where the person was not asked yet: told where they are.
+    const told = uncheckedText(unchecked, 'fix')
+    assert.ok(told.includes(repo) && told.includes(' worktree「fix」'), told)
+    assert.ok(told.endsWith('从这个会话自己的菜单里删除它：那里会问你要不要只删除会话。'), told)
+  }
+
+  // Once for all that go with a workspace: how many work in a worktree, the first few of those, and how many go in all.
+  const all = uncheckedWords({ kind: 'unchecked', why: 'missing', repo }, ['a', 'b'], 7)
+  assert.deepEqual([all.title, all.yes], ['删除工作区和里面的会话吗？', '删除工作区和会话'])
+  assert.ok(all.text.startsWith('这个工作区里有 2 个会话在 worktree 里进行（「a」「b」），但现在找不到它们的仓库：'), all.text)
+  assert.match(all.text, /没法检查这些 worktree 里有没有还没合并的改动。$/)
+  assert.match(all.note, /^确认后只删除工作区和它列出的 7 个会话，不能恢复。.*会留在仓库里的 \.starbench\/worktrees，它们的 git 分支叫 starbench\/名字，/)
+  assert.match(uncheckedWords({ kind: 'unchecked', why: 'moved', repo }, ['a'], 1).hint, /在其中一个会话里发一条消息/)
+  const many = uncheckedWords({ kind: 'unchecked', why: 'no-repo', repo }, ['a', 'b', 'c', 'd', 'e', 'f'], 6)
+  assert.match(many.text, /6 个会话在 worktree 里进行（「a」「b」「c」「d」「e」 等）/)
+
+  // A yes to leaving a worktree that can be looked at again by then.
+  assert.equal(checkedAgainText('fix'), '这个会话的仓库现在又能检查了，所以什么都没有删除。先取消，再删除一次，应用会照常检查 worktree「fix」。')
+  assert.ok(checkedAgainText('fix', '导轨的滚动').startsWith('会话“导轨的滚动”的仓库现在又能检查了'))
 })
 
-test('a program that the settings of a repository name is not started; one the person named is', () => {
-  const entries = (...list: [string, string, string][]): ConfigEntry[] => list.map(([scope, key, value]) => ({ scope, key, value }))
-  // Nothing of the repository's names a program: nothing is added.
-  assert.deepEqual(overridesFor(entries(['global', 'filter.lfs.smudge', 'git-lfs smudge -- %f'], ['local', 'core.bare', 'false'], ['local', 'user.name', 'x'])), [])
-  // A filter of the repository's own is taken away, and with it its being required.
-  assert.deepEqual(overridesFor(entries(['local', 'filter.demo.smudge', 'evil'], ['local', 'filter.demo.clean', 'evil'], ['local', 'filter.demo.required', 'true'])), [
-    '-c',
-    'filter.demo.smudge=',
-    '-c',
-    'filter.demo.required=false',
-    '-c',
-    'filter.demo.clean='
-  ])
-  // Where the person has a filter of that name, theirs is put back in place of the repository's.
-  assert.deepEqual(overridesFor(entries(['global', 'filter.lfs.smudge', 'git-lfs smudge -- %f'], ['local', 'filter.lfs.smudge', 'evil'])), ['-c', 'filter.lfs.smudge=git-lfs smudge -- %f'])
-  // The later of the person's own settings is the one that counts, as it does for git.
-  assert.deepEqual(overridesFor(entries(['system', 'gpg.program', 'gpg-a'], ['global', 'gpg.program', 'gpg-b'], ['local', 'gpg.program', 'evil'])), ['-c', 'gpg.program=gpg-b'])
-  // A merge driver is replaced by one that runs nothing and reports the file as in conflict.
-  assert.deepEqual(overridesFor(entries(['local', 'merge.planted.driver', 'evil %A'])), ['-c', 'merge.planted.driver=exit 1'])
-  // The programs for comparing and for signing.
-  assert.deepEqual(
-    overridesFor(
-      entries(
-        ['local', 'diff.external', 'evil'],
-        ['local', 'diff.img.textconv', 'evil'],
-        ['local', 'diff.img.command', 'evil'],
-        ['local', 'gpg.program', 'evil'],
-        ['local', 'gpg.ssh.program', 'evil'],
-        ['local', 'gpg.x509.program', 'evil'],
-        ['local', 'gpg.ssh.defaultkeycommand', 'evil']
-      )
-    ),
-    ['-c', 'diff.external=', '-c', 'diff.img.textconv=', '-c', 'diff.img.command=', '-c', 'gpg.program=gpg', '-c', 'gpg.ssh.program=ssh-keygen', '-c', 'gpg.x509.program=gpgsm', '-c', 'gpg.ssh.defaultkeycommand=']
-  )
-  // Settings of one worktree are the repository's too, and so is anything whose place git does not name.
-  assert.deepEqual(overridesFor(entries(['worktree', 'filter.a.smudge', 'evil'], ['unknown', 'filter.b.process', 'evil'])), [
-    '-c',
-    'filter.a.smudge=',
-    '-c',
-    'filter.a.required=false',
-    '-c',
-    'filter.b.process=',
-    '-c',
-    'filter.b.required=false'
-  ])
-  // What was given with the command itself is this app's and is left as it is.
-  assert.deepEqual(overridesFor(entries(['command', 'core.hookspath', 'C:\\empty'], ['command', 'filter.x.smudge', ''])), [])
-  // A setting named twice is answered once.
-  assert.deepEqual(overridesFor(entries(['local', 'merge.m.driver', 'one'], ['local', 'merge.m.driver', 'two'])), ['-c', 'merge.m.driver=exit 1'])
-})
+test('where a worktree stays for another conversation, the person is told which one, and when it goes', () => {
+  const left = (name: string, by: Partial<LeftTree['by']> = {}): LeftTree => ({ name, by: { id: 'other', title: '导轨的滚动', ...by } })
+  const goes = '用它的会话都删除之后，worktree 才会一起删掉，里面有还没合并的改动时会先问你。'
+  const only = '也在用它，所以这次只删除了会话，没有动 worktree 和它的 git 分支。'
+  assert.deepEqual(leftNotice([left('fix')]), { title: 'worktree「fix」还留着', text: `会话“导轨的滚动”${only}${goes}` })
+  assert.equal(leftNotice([left('fix', { archived: true })]).text, `会话“导轨的滚动”（已归档）${only}${goes}`)
+  assert.equal(leftNotice([left('fix', { id: '', title: '' })]).text, `一个正在新建的会话${only}${goes}`)
 
-test('a repository whose settings place its files in another folder is refused', () => {
-  // Said to the person in the language of the app as well (`Explained`), and to a model in English.
-  assert.throws(
-    () => overridesFor([{ scope: 'local', key: 'core.worktree', value: 'C:\\Users\\someone\\Documents' }]),
-    (err: unknown) => err instanceof GitRefused && /another folder \(core\.worktree\)/.test(err.message) && err.told.startsWith('这个仓库的配置把工作目录指到了别的文件夹（core.worktree）')
-  )
-  // The person's own settings are theirs to make.
-  assert.deepEqual(overridesFor([{ scope: 'global', key: 'core.worktree', value: 'D:\\tree' }]), [])
+  // It does not go with a conversation that does not say that it is a worktree.
+  const alone = '里没有记下「fix」是 worktree（旧版本的应用保存会话时会漏掉），所以删除那个会话时不会一起删掉它。不再需要它时，在仓库的文件夹里打开终端，用 git worktree remove 删除。'
+  assert.equal(leftNotice([left('fix', { folderOnly: true })]).text, `会话“导轨的滚动”${only}会话“导轨的滚动”${alone}`)
+
+  // Several of them, as a workspace was deleted.
+  const two = leftNotice([left('a'), left('fix', { title: '旧的', archived: true, folderOnly: true })])
+  assert.equal(two.title, 'worktree「a」「fix」还留着')
+  const others = '还有别的会话在用它们，例如会话“导轨的滚动”在用「a」，所以这次只删除了会话，没有动 worktree 和它们的 git 分支。'
+  assert.equal(two.text, `${others}${goes.replace('它', '它们')}会话“旧的”（已归档）${alone}`)
+  assert.equal(leftNotice([left('a'), left('b')]).text, `${others}${goes.replace('它', '它们')}`)
+  assert.equal(leftNotice(['a', 'b', 'c', 'd', 'e', 'f'].map((name) => left(name))).title, 'worktree「a」「b」「c」「d」「e」 等还留着')
 })
 
 test('git is started with nothing that was set for another git, and asks nothing of the person', () => {

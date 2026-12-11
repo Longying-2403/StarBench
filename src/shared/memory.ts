@@ -6,6 +6,7 @@
 
 import { folderKey } from './folders.ts'
 import { estimateTokens } from './stats.ts'
+import { ui } from './ui-text.ts'
 import { cutAt } from './well-formed.ts'
 
 /**
@@ -17,7 +18,7 @@ export const MEMORY_KINDS = ['user', 'feedback', 'project', 'reference'] as cons
 export type MemoryKind = (typeof MEMORY_KINDS)[number]
 
 /** What the page calls each kind. */
-export const KIND_LABELS: Record<MemoryKind, string> = { user: '关于你', feedback: '反馈', project: '项目', reference: '参考' }
+export const KIND_LABELS: Record<MemoryKind, string> = { get user() { return ui('关于你') }, get feedback() { return ui('反馈') }, get project() { return ui('项目') }, get reference() { return ui('参考') } }
 
 /** Where a note counts: in every conversation, or in those of one workspace. */
 export type MemoryScope = 'global' | 'workspace'
@@ -149,18 +150,25 @@ const sameSnapshotEntry = (a: SnapshotEntry, b: SnapshotEntry): boolean => JSON.
  * conversation, and joins the instructions from the next conversation on, so that the start of
  * every request stays as it was and the services can go on reading it from their caches. What the
  * person does on the page counts at once: a note they wrote or changed since is taken in as it is
- * now. A note that is gone, whoever took it away, is gone from the next turn too.
+ * now. A note that is gone, whoever took it away, is gone from the next turn too. One that cannot
+ * be read for now (`unread`, by their ids) is not gone, and stays in the snapshot as it was. It may
+ * have been changed since, so it is for whoever shows the notes to leave it out.
  */
-export function refreshSnapshot(snapshot: MemorySnapshot | null, current: readonly MemoryEntry[], now: number): { snapshot: MemorySnapshot; changed: boolean } {
+export function refreshSnapshot(
+  snapshot: MemorySnapshot | null,
+  current: readonly MemoryEntry[],
+  now: number,
+  unread: readonly string[] = []
+): { snapshot: MemorySnapshot; changed: boolean } {
   if (!snapshot) return { snapshot: { takenAt: now, entries: current.map(toSnapshotEntry) }, changed: true }
   const byId = new Map(current.map((entry) => [entry.id, entry]))
   const kept = new Set<string>()
   const entries: SnapshotEntry[] = []
   for (const seen of snapshot.entries) {
     const now = byId.get(seen.id)
-    if (!now) continue
+    if (!now && !unread.includes(seen.id)) continue
     kept.add(seen.id)
-    entries.push(touchedByUser(now) > snapshot.takenAt ? toSnapshotEntry(now) : seen)
+    entries.push(now && touchedByUser(now) > snapshot.takenAt ? toSnapshotEntry(now) : seen)
   }
   for (const entry of current) {
     if (!kept.has(entry.id) && touchedByUser(entry) > snapshot.takenAt) entries.push(toSnapshotEntry(entry))
@@ -438,25 +446,25 @@ const LABELLED = /(?:(?<![A-Za-z])(?:api[ _-]?key|access[ _-]?key(?:[ _-]?id)?|s
 
 /** What is looked for, the most telling first: where two overlap, the earlier one is what the page names. */
 const PATTERNS: readonly Pattern[] = [
-  { kind: 'secret', label: '私钥', re: /-----BEGIN [A-Z ]*PRIVATE KEY-----/g },
+  { kind: 'secret', get label() { return ui('私钥') }, re: /-----BEGIN [A-Z ]*PRIVATE KEY-----/g },
   { kind: 'secret', label: 'API Key', re: /\b(?:sk-[A-Za-z0-9_-]{16,}|xai-[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_-]{30,}|(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{40,}|glpat-[A-Za-z0-9_-]{20,}|xox[abposr]-[A-Za-z0-9-]{10,}|hf_[A-Za-z0-9]{30,}|(?:AKIA|ASIA)[0-9A-Z]{16})/g },
   // Tencent Cloud, Alibaba Cloud, Volcengine, Baidu Qianfan, Stripe, Google OAuth, Groq.
   { kind: 'secret', label: 'API Key', re: /\b(?:AKID[A-Za-z0-9]{32}|LTAI[A-Za-z0-9]{12,24}|AKLT[A-Za-z0-9_-]{20,}|bce-v3\/ALTAK-[A-Za-z0-9]+\/[A-Za-z0-9]+|(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}|ya29\.[A-Za-z0-9_-]{20,}|gsk_[A-Za-z0-9]{20,})/g },
   // Zhipu: an id in hexadecimal and the secret, joined by a dot.
   { kind: 'secret', label: 'API Key', re: /\b[0-9a-f]{32}\.[A-Za-z0-9]{16}\b/g },
-  { kind: 'secret', label: '令牌', re: /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g },
-  { kind: 'secret', label: '密码', re: /(?:password|passwd|passcode|pwd|密码|密碼|口令)\s*(?:[:：=]|是|为|為)\s*\S{4,}/gi },
+  { kind: 'secret', get label() { return ui('令牌') }, re: /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g },
+  { kind: 'secret', get label() { return ui('密码') }, re: /(?:password|passwd|passcode|pwd|密码|密碼|口令)\s*(?:[:：=]|是|为|為)\s*\S{4,}/gi },
   // An address with a password in it: scheme://user:password@host.
-  { kind: 'secret', label: '密码', re: /\b[a-z][a-z0-9+.-]*:\/\/[^\s:/@]+:[^\s@/]+@[^\s/]+/gi },
-  { kind: 'secret', label: '密钥', re: LABELLED, check: labelledKeyHasDigit },
-  { kind: 'personal', label: '电子邮箱', re: /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/g },
-  { kind: 'personal', label: '身份证号', re: /\b[A-Z][12]\d{8}\b/g, check: taiwanIdValid },
-  { kind: 'personal', label: '身份证号', re: /\b\d{17}[\dXx]\b/g, check: mainlandIdValid },
-  { kind: 'personal', label: '信用卡号', re: /\b\d(?:[ -]?\d){12,18}\b/g, check: (found) => luhnValid(found.replace(/\D/g, '')) },
-  { kind: 'personal', label: '手机号', re: /(?:\+886[- ]?|\b0)9\d{2}[- ]?\d{3}[- ]?\d{3}\b/g },
-  { kind: 'personal', label: '手机号', re: /(?:\+86[- ]?|\b)1[3-9]\d{9}\b/g },
+  { kind: 'secret', get label() { return ui('密码') }, re: /\b[a-z][a-z0-9+.-]*:\/\/[^\s:/@]+:[^\s@/]+@[^\s/]+/gi },
+  { kind: 'secret', get label() { return ui('密钥') }, re: LABELLED, check: labelledKeyHasDigit },
+  { kind: 'personal', get label() { return ui('电子邮箱') }, re: /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/g },
+  { kind: 'personal', get label() { return ui('身份证号') }, re: /\b[A-Z][12]\d{8}\b/g, check: taiwanIdValid },
+  { kind: 'personal', get label() { return ui('身份证号') }, re: /\b\d{17}[\dXx]\b/g, check: mainlandIdValid },
+  { kind: 'personal', get label() { return ui('信用卡号') }, re: /\b\d(?:[ -]?\d){12,18}\b/g, check: (found) => luhnValid(found.replace(/\D/g, '')) },
+  { kind: 'personal', get label() { return ui('手机号') }, re: /(?:\+886[- ]?|\b0)9\d{2}[- ]?\d{3}[- ]?\d{3}\b/g },
+  { kind: 'personal', get label() { return ui('手机号') }, re: /(?:\+86[- ]?|\b)1[3-9]\d{9}\b/g },
   // Without "/" and "+": a path or an address strings words together into long runs as well.
-  { kind: 'secret', label: '长串随机字符', re: /[A-Za-z0-9_-]{32,}/g, check: looksRandom }
+  { kind: 'secret', get label() { return ui('长串随机字符') }, re: /[A-Za-z0-9_-]{32,}/g, check: looksRandom }
 ]
 
 /**
@@ -511,11 +519,18 @@ export interface MemorySettings {
   enabled: boolean
   /** What the list in the instructions may weigh, in tokens as guessed. */
   budget: number
-  /** What each model service may do with the memory, by its id in the settings. A service not in here may read and write. */
+  /** Recovering lost settings must not silently grant any service access to old notes or history. */
+  defaultProviderOff?: true
+  /** Explicit choices for individual services. */
   providers: Record<string, ProviderMemoryMode>
 }
 
 export const MEMORY_DEFAULTS: MemorySettings = Object.freeze({ enabled: true, budget: BUDGET_DEFAULT, providers: {} })
+
+/** The default is restricted only when the individual choices have been lost. */
+export function serviceMemoryMode(settings: Pick<MemorySettings, 'providers' | 'defaultProviderOff'>, id: string): ProviderMemoryMode {
+  return Object.hasOwn(settings.providers, id) ? settings.providers[id] : settings.defaultProviderOff ? 'off' : 'rw'
+}
 
 /** The settings as they are read: anything missing or wrong becomes what it is by default. */
 export function cleanMemorySettings(raw: unknown): MemorySettings {
@@ -523,9 +538,9 @@ export function cleanMemorySettings(raw: unknown): MemorySettings {
   const budget = typeof from.budget === 'number' && Number.isFinite(from.budget) ? Math.min(BUDGET_MAX, Math.max(BUDGET_MIN, Math.round(from.budget / BUDGET_STEP) * BUDGET_STEP)) : BUDGET_DEFAULT
   const providers: Record<string, ProviderMemoryMode> = {}
   if (typeof from.providers === 'object' && from.providers !== null) {
-    for (const [id, mode] of Object.entries(from.providers as Record<string, unknown>)) if (isProviderMode(mode) && mode !== 'rw') providers[id] = mode
+    for (const [id, mode] of Object.entries(from.providers as Record<string, unknown>)) if (isProviderMode(mode) && (from.defaultProviderOff === true || mode !== 'rw')) providers[id] = mode
   }
-  return { enabled: from.enabled !== false, budget, providers }
+  return { enabled: from.enabled !== false, budget, providers, ...(from.defaultProviderOff === true ? { defaultProviderOff: true } : {}) }
 }
 
 /** The tools the memory gives the model, and the commands it gives the person (memory-commands/). */
@@ -534,11 +549,14 @@ export const MEMORY_COMMANDS = ['memory', 'memory-add', 'memory-edit', 'memory-d
 export const isMemoryTool = (name: string): boolean => (MEMORY_TOOLS as readonly string[]).includes(name)
 
 export interface MemoryState {
+  defaultProviderOff?: true
   enabled: boolean
   budget: number
   providers: Record<string, ProviderMemoryMode>
   /** The folder the notes are kept in. */
   folder: string
+  /** The settings cannot be read for now. The memory is off until they can be, and the rest of this is not what the person chose. */
+  unread?: true
 }
 
 /** A change to the notes, as the notice above the message box tells of it. */
@@ -571,6 +589,8 @@ export interface MemoryListing {
   global: MemoryEntry[]
   /** Every workspace that has notes. `present`: it is still in the list of workspaces. */
   workspaces: { folder: string; present: boolean; entries: MemoryEntry[] }[]
+  /** Some notes are missing here, as their files cannot be read for now. */
+  unread?: true
   /** For the workspace asked about and the model in use, where there is one. */
   use?: MemoryUse
 }

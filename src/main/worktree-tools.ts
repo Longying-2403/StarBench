@@ -22,9 +22,10 @@ import type { ToolAccess } from '../shared/permissions.ts'
 import { branchOf } from '../shared/worktree.ts'
 import type { ChangedFile, ClashHistory, MergeOutcome, Merged, ResolveOutcome, UpdateOutcome, WorktreeInfo, WorktreeState } from '../shared/worktree.ts'
 import type { TurnOptions } from './agent.ts'
+import type { GitWork } from './git-work.ts'
 import { ToolRegistry } from './tools.ts'
 import type { ToolSpec } from './tools.ts'
-import { goneText } from './worktrees.ts'
+import { LINKED, goneText } from './worktrees.ts'
 import type { Worktrees } from './worktrees.ts'
 
 type TurnTools = TurnOptions['tools']
@@ -132,7 +133,9 @@ export function mergeText(outcome: MergeOutcome): string {
     case 'conflict':
       return `Not merged, and nothing was changed. The main folder has commits that clash with this worktree's in: ${named(outcome.files)}. Call worktree_update to bring them in, solve the conflicts in those files, commit with worktree_commit, then merge again.`
     case 'blocked':
-      return `Not merged, and nothing was changed. These files of the main folder are changed and not committed, or lie in the way, and the merge would write over them: ${named(outcome.files)}. They are the user's: tell them, and let them commit or put those changes away.`
+      return `Not merged, and nothing was changed. These files of the main folder are changed and not committed, or lie in the way, and the merge would write over them or delete them: ${named(outcome.files)}. One that ends with / is a whole folder. They are the user's: tell them, and let them commit or put those changes away.`
+    case 'linked':
+      return `Not merged, and nothing was changed. The merge would delete files in these folders of the main folder, and they are links: ${named(outcome.folders)}. ${LINKED} merge again. They are the user's: tell them, and let them do that.`
     case 'unfinished':
       return `Not merged. A merge is still open in this worktree and not solved. ${unsolvedText(outcome.files, outcome.undecided)} Then call worktree_commit, and merge again.`
     case 'detached':
@@ -189,9 +192,15 @@ export interface WorktreeToolsDeps {
   worktrees: Pick<Worktrees, 'state' | 'commit' | 'update' | 'resolve' | 'merge' | 'history'>
   /** Told of a merge that went through, before the model is: the conversation keeps a record of it, and the person is shown it. */
   merged(done: Merged): void | Promise<void>
+  /**
+   * What the app waits for before it quits (git-work.ts). A merge is one piece of work with the
+   * telling of it: the app does not quit between the two, which would leave a merge that nothing
+   * in the app takes back. Where none is given, nobody waits.
+   */
+  work?: Pick<GitWork, 'run'>
 }
 
-function specs({ info, worktrees, merged }: WorktreeToolsDeps): ToolSpec[] {
+function specs({ info, worktrees, merged, work }: WorktreeToolsDeps): ToolSpec[] {
   const message = (args: Record<string, unknown>): string => (typeof args.message === 'string' ? args.message.trim() : '')
   /** What is said of a clash, with what each side did to its files set under it. That part is left out where it cannot be had: the clash is told all the same. */
   const withHistory = async (said: string, files: readonly string[], signal: AbortSignal): Promise<string> => {
@@ -264,9 +273,12 @@ function specs({ info, worktrees, merged }: WorktreeToolsDeps): ToolSpec[] {
         if (!text && (await worktrees.state(info, ctx.signal)).uncommitted > 0) {
           return 'Not merged: the worktree has changes that are not committed. Commit them with worktree_commit, or give this call a `message` to commit them under.'
         }
-        const outcome = await worktrees.merge(info, text || `Work from ${branchOf(info.name)}`, ctx.signal)
-        if (outcome.kind === 'merged') await merged(outcome)
-        return mergeText(outcome)
+        const whole = async (): Promise<string> => {
+          const outcome = await worktrees.merge(info, text || `Work from ${branchOf(info.name)}`, ctx.signal)
+          if (outcome.kind === 'merged') await merged(outcome)
+          return mergeText(outcome)
+        }
+        return work ? work.run(whole) : whole()
       }
     }
   ]
@@ -284,10 +296,11 @@ export function worktreeTools(base: TurnTools, deps: WorktreeToolsDeps): TurnToo
   return {
     specs: () => [...base.specs().filter((tool) => !ours(tool.name)), ...own.specs()],
     needsPermission: (name) => (ours(name) ? WORKTREE_TOOLS[name] !== 'read' : base.needsPermission(name)),
+    permissionKey: (name) => (ours(name) ? own.permissionKey(name) : (base.permissionKey?.(name) ?? name)),
     execute: (name, rawArgs, ctx) => (ours(name) ? own.execute(name, rawArgs, ctx) : base.execute(name, rawArgs, ctx)),
     list: () => [...(base.list?.() ?? []).filter((tool) => !ours(tool.name)), ...own.list()],
     accessOf: (name) => (ours(name) ? WORKTREE_TOOLS[name] : elsewhere(name)),
-    accessFor: async (name, rawArgs, workspace) => (ours(name) ? WORKTREE_TOOLS[name] : ((await base.accessFor?.(name, rawArgs, workspace)) ?? elsewhere(name))),
+    accessFor: async (name, rawArgs, folder) => (ours(name) ? WORKTREE_TOOLS[name] : ((await base.accessFor?.(name, rawArgs, folder)) ?? elsewhere(name))),
     ...(base.mustAsk ? { mustAsk: (name: string, rawArgs: string) => (ours(name) ? false : base.mustAsk!(name, rawArgs)) } : {})
   }
 }

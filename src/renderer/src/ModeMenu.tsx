@@ -2,17 +2,21 @@ import { useEffect, useRef, useState } from 'react'
 import type { KeyboardEvent, ReactNode } from 'react'
 import { PERMISSION_MODES } from '../../shared/permissions.ts'
 import type { PermissionMode } from '../../shared/permissions.ts'
+import { ui } from '../../shared/ui-text.ts'
 import { CheckIcon, ChevronDownIcon, EyeIcon, HandIcon, PencilIcon, UnlockIcon } from './icons.tsx'
 import { menuItems, moveInMenu } from './menu.ts'
 import { roomStyle, useOutsidePress, usePopupPlace } from './util.ts'
 
 /** What each mode is called, what it lets the model do, and the drawing it goes by. */
 const MODES: Record<PermissionMode, { name: string; about: string; icon: () => ReactNode }> = {
-  view: { name: '仅可查看', about: '只读取和搜索文件，不修改、不执行', icon: EyeIcon },
-  ask: { name: '每次询问', about: '修改文件、执行命令前都先问你', icon: HandIcon },
-  edit: { name: '工作区内修改', about: '改工作文件夹里的文件不再问（.git、.vscode、.idea 里的除外），命令仍然先问', icon: PencilIcon },
-  full: { name: '完全权限', about: '全部直接执行，不再询问；命令不限于工作文件夹', icon: UnlockIcon }
+  view: { get name() { return ui('仅可查看') }, get about() { return ui('只读取和搜索文件，不修改、不执行') }, icon: EyeIcon },
+  ask: { get name() { return ui('每次询问') }, get about() { return ui('修改文件、执行命令前都先问你') }, icon: HandIcon },
+  edit: { get name() { return ui('工作区内修改') }, get about() { return ui('改工作文件夹里的文件不再问（.git、.vscode、.idea 里的除外），命令仍然先问') }, icon: PencilIcon },
+  full: { get name() { return ui('完全权限') }, get about() { return ui('全部直接执行，不再询问；命令不限于工作文件夹') }, icon: UnlockIcon }
 }
+
+/** What a mode is called. */
+export const modeName = (mode: PermissionMode): string => MODES[mode].name
 
 /**
  * What the model may do in the conversation without asking: a button at the lower left of the
@@ -61,8 +65,8 @@ export function ModeMenu({ mode, onChange }: { mode: PermissionMode; onChange: (
         data-mode={mode}
         aria-haspopup="menu"
         aria-expanded={open}
-        aria-label={`权限：${current.name}`}
-        data-tip={`权限：${current.name}。${current.about}`}
+        aria-label={ui('权限：{0}', current.name)}
+        data-tip={ui('权限：{0}。{1}', current.name, current.about)}
         onClick={() => setOpen((now) => !now)}
       >
         <Current />
@@ -70,8 +74,8 @@ export function ModeMenu({ mode, onChange }: { mode: PermissionMode; onChange: (
         <ChevronDownIcon />
       </button>
       {open && (
-        <div ref={menuRef} className="menu mode-menu" role="menu" aria-label="模型可以做什么" data-side={place.side} style={roomStyle(place)} onKeyDown={onKeyDown}>
-          <div className="menu-label">模型可以做什么</div>
+        <div ref={menuRef} className="menu mode-menu" role="menu" aria-label={ui('模型可以做什么')} data-side={place.side} style={roomStyle(place)} onKeyDown={onKeyDown}>
+          <div className="menu-label">{ui('模型可以做什么')}</div>
           {PERMISSION_MODES.map((id) => {
             const { name, about, icon: Icon } = MODES[id]
             return (

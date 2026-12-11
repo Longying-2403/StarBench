@@ -4,15 +4,17 @@
 import OpenAI from 'openai'
 import { isGemini, isLocalAddress, routesByConversation } from '../../shared/types.ts'
 import type { ToolCall } from '../../shared/types.ts'
+import { cutAt } from '../../shared/well-formed.ts'
 import { fetchModelInfo, listModels } from '../models.ts'
 import { DocumentsRefused, ImagesRefused, carriesDocuments, carriesImages, imageUrl, pdfUrl, refusesDocuments, refusesImages, userDocuments, userImages } from './attachments.ts'
 import { refusesEffort } from './effort.ts'
 import { newReply, replayOf, userText, withSearchNote, withToolResults } from './history.ts'
+import { hiding, tellable } from './secrets.ts'
 import { ThinkTags } from './think-tags.ts'
 import type { Split } from './think-tags.ts'
 import { WrittenCalls, callText, newCallId, resultText, textBeforeCalls, toolsPrompt, trailingCalls } from './tool-text.ts'
 import type { WrittenCall } from './tool-text.ts'
-import { ToolsRefused } from './types.ts'
+import { NoReply, stopReason, ToolsRefused } from './types.ts'
 import type { AssistantMessage, Connection, ModelReply, ModelRequest, ProviderAdapter } from './types.ts'
 import { WebLog, deepSeekActivities } from './web-search.ts'
 
@@ -173,6 +175,77 @@ async function readableErrors(input: string | URL | Request, init?: RequestInit)
   return new Response(body, { status: response.status, statusText: response.statusText, headers })
 }
 
+/** The most that is read of an answer in one piece, in bytes. No reply is that long. */
+const WHOLE_MAX = 4_000_000
+/** The most that is told of what a service says in the place of a reply, in characters: its answer can be as long as that. */
+const SAID_MAX = 1000
+
+/**
+ * The JSON an answer holds, for a request for a stream that was answered in one piece. Read from a
+ * copy of the answer, next to the client, which reads the answer itself as the stream it was asked
+ * for. Undefined where it is something else, such as a page, or a stream that does not say it is
+ * one: its first character shows that. Never rejects.
+ */
+async function jsonOf(copy: Response): Promise<unknown> {
+  const reader = copy.body?.getReader()
+  if (!reader) return undefined
+  const decoder = new TextDecoder()
+  let text = ''
+  try {
+    for (let read = 0; read < WHOLE_MAX; ) {
+      const { value, done } = await reader.read()
+      if (done) return JSON.parse(text)
+      read += value.byteLength
+      const piece = decoder.decode(value, { stream: true })
+      // What white space comes first is dropped, so that it is not gone through again with each piece.
+      text += text ? piece : piece.trimStart()
+      if (text && !text.startsWith('{')) return undefined
+    }
+  } catch {
+    // It broke off, or is no JSON.
+  } finally {
+    // Nothing more is wanted of the copy. The client reads on.
+    void reader.cancel().catch(() => {})
+  }
+  return undefined
+}
+
+/**
+ * The pieces of a stream as they came, which need not be what their type says. On its own way
+ * through them the client adds a `finish_reason` to each choice that has none, and fails at a
+ * choice that is null (openai 7.62.0).
+ */
+function piecesOf(stream: AsyncIterable<OpenAI.Chat.ChatCompletionChunk>): AsyncIterable<Partial<OpenAI.Chat.ChatCompletionChunk> | null> {
+  const { [Symbol.asyncIterator]: read } = Object.getPrototypeOf(stream) as Partial<typeof stream>
+  return read ? { [Symbol.asyncIterator]: () => read.call(stream) } : stream
+}
+
+/**
+ * The first choice of a piece of a reply, or of a whole one. Undefined where there is none, and so
+ * nothing of a reply: what it cost can come in a piece of its own, some services send signs of life
+ * in between, and what another kind of service answers with has no choices at all.
+ */
+function choiceIn<Choice extends object>(body: { choices?: readonly Choice[] | null } | null | undefined): Choice | undefined {
+  const first: unknown = body?.choices?.[0]
+  return typeof first === 'object' && first !== null ? (first as Choice) : undefined
+}
+
+/** The names services give what they say where there is no reply: `{"code":1,"msg":…}`, or one object further down, as in `{"error":{"message":…}}`. */
+const WORDS = ['message', 'msg', 'detail', 'error', 'error_msg', 'status_msg']
+
+/** What a service says in an answer, or in a piece of one, that holds nothing of a reply. */
+function saidIn(body: unknown): string | undefined {
+  if (typeof body !== 'object' || body === null) return undefined
+  for (const part of [body, ...Object.values(body)] as unknown[]) {
+    if (typeof part !== 'object' || part === null) continue
+    for (const name of WORDS) {
+      const words = (part as Record<string, unknown>)[name]
+      if (typeof words === 'string' && words.trim()) return words.trim()
+    }
+  }
+  return undefined
+}
+
 /** Put between tool results and a user message that follows them directly, for a server that takes strict turns. */
 const NO_REPLY = '(No reply: the turn was stopped here.)'
 
@@ -278,7 +351,25 @@ export function chatMessages(
 export const chatAdapter: ProviderAdapter = {
   async complete(request: ModelRequest): Promise<ModelReply> {
     const { connection, signal, probe } = request
-    const client = new OpenAI({ apiKey: connection.apiKey, baseURL: connection.baseURL, fetch: readableErrors })
+    /** Set while the reply is asked for as a stream. */
+    let streaming = false
+    /** What a request for a stream was answered with, where that does not say it is one (`jsonOf`). */
+    let inOnePiece: Promise<unknown> | undefined
+    const client = new OpenAI({
+      fetchOptions: { redirect: 'manual' },
+      apiKey: connection.apiKey,
+      baseURL: connection.baseURL,
+      fetch: async (input, init) => {
+        const response = await readableErrors(input, init)
+        inOnePiece = undefined
+        if (!streaming || !response.ok) return response
+        // No body at all (204) is as little of a reply as an empty one, but the client only takes an empty one for a stream.
+        if (!response.body) return new Response('', { headers: response.headers })
+        if (!/event-stream/i.test(response.headers.get('content-type') ?? '')) inOnePiece = jsonOf(response.clone())
+        return response
+      },
+      ...(request.once ? { maxRetries: 0 } : {})
+    })
     const message = newReply(connection)
     const calls: ToolCall[] = []
     /** The signatures Gemini put on the calls, by call (see `ChatReplay`). */
@@ -404,8 +495,11 @@ export const chatAdapter: ProviderAdapter = {
       if (carriesImages(request) && refusesImages(err)) return new ImagesRefused((err as Error).message)
       // A model server on one's own machine that does not answer is, as a rule, one that was not started.
       if (err instanceof OpenAI.APIConnectionError && isLocalAddress(connection.baseURL)) {
-        return new Error(`Could not reach the model server at ${connection.baseURL}. Is it running?`)
+        const address = tellable(connection.baseURL)
+        return new Error(`Could not reach the model server${address ? ` at ${address}` : ''}. Is it running?`, { cause: err })
       }
+      // What cannot be read is no reply. A provider that is tried out is told what could not be read.
+      if (err instanceof SyntaxError && !request.once) return new NoReply(undefined, { cause: err })
       return err
     }
     /**
@@ -445,12 +539,38 @@ export const chatAdapter: ProviderAdapter = {
       return { message }
     }
 
+    /**
+     * Whether the reply is asked for in one piece where the server turns out not to stream it.
+     * Known of servers that are offered tools. A provider that is tried out (`once`) offers none,
+     * and has to come to what a conversation, which offers some, would come to.
+     */
+    const mayBeWhole = wired || Boolean(request.once)
+    /** Whether anything arrived that is a reply, or a piece of one. */
+    let replied = false
+    /** What the service said where a reply should have been. */
+    let instead: string | undefined
+    /** What broke the stream off before anything of the reply arrived, where the reply was asked for in one piece after it. */
+    let brokeOff: unknown
+    /** Takes in a reply that came in one piece. `first` is called before anything of it is shown, and only where it is a reply. */
+    const absorbWhole = (completion: Partial<OpenAI.Chat.ChatCompletion> | null | undefined, first?: () => void): void => {
+      const choice = choiceIn(completion)
+      if (!choice) {
+        instead ??= saidIn(completion)
+        return
+      }
+      replied = true
+      first?.()
+      if (completion?.usage) probe?.usage(completion.usage)
+      if (choice.finish_reason) probe?.finished(choice.finish_reason)
+      if (choice.finish_reason === 'length') cutShort = true
+      if (choice.message) absorb(choice.message)
+    }
     /** The reply is asked for in one piece: the server is known not to stream it, or turns out not to. */
     let whole = Boolean(connection.wholeReplies) && wired
     try {
       if (!whole) {
+        streaming = true
         let opened = false
-        let pieces = 0
         // What a streamed reply cost is told only when asked for, in a last piece of its own. It
         // is asked for while the app keeps count or a plugin watches, and not otherwise: a server
         // may not know the field.
@@ -462,10 +582,11 @@ export const chatAdapter: ProviderAdapter = {
             const stream = await client.chat.completions.create(wire, { signal, ...routed })
             opened = true
             accepted()
-            for await (const chunk of stream) {
-              pieces++
-              const choice = chunk.choices[0]
-              if (chunk.usage) probe?.usage(chunk.usage)
+            for await (const chunk of piecesOf(stream)) {
+              const choice = choiceIn(chunk)
+              if (choice) replied = true
+              else instead ??= saidIn(chunk)
+              if (chunk?.usage) probe?.usage(chunk.usage)
               if (choice?.finish_reason) probe?.finished(choice.finish_reason)
               if (choice?.finish_reason === 'length') cutShort = true
               if (choice?.delta) {
@@ -473,10 +594,10 @@ export const chatAdapter: ProviderAdapter = {
                 absorb(choice.delta)
               }
             }
-            // A stream that ends without a single piece is the same failure, taken more quietly.
-            if (pieces === 0 && !signal.aborted && wired && isLocalAddress(connection.baseURL)) whole = true
+            // A stream that ends without anything of a reply is the same failure, taken more quietly.
+            if (!replied && !signal.aborted && mayBeWhole && isLocalAddress(connection.baseURL)) whole = true
           } catch (err) {
-            if (pieces > 0) throw err
+            if (replied) throw err
             // Watching must not be what breaks the conversation: a server that turns the field
             // down is asked again without it, and the record goes without the cost.
             if (askCost && !signal.aborted && refusesStreamOptions(err)) {
@@ -486,11 +607,16 @@ export const chatAdapter: ProviderAdapter = {
             }
             // Neither must a level of thinking the model does not take: asked again without one.
             if (dropsLevel(err)) continue
-            if (signal.aborted || !wired || !cannotStream(err, opened, connection)) throw explained(err)
+            if (signal.aborted || !mayBeWhole || !cannotStream(err, opened, connection)) throw explained(err)
+            // Where the server only said that it cannot stream, nothing broke off.
+            if (opened) brokeOff = err
             whole = true
           }
           break
         }
+        streaming = false
+        // Asked for a stream, a service may answer in one piece all the same, be it with the reply or with why there is none.
+        if (!whole && !replied && !signal.aborted) absorbWhole((await inOnePiece) as Partial<OpenAI.Chat.ChatCompletion> | undefined)
       }
       if (whole) {
         const asked = async (): Promise<OpenAI.Chat.ChatCompletion> => {
@@ -507,13 +633,11 @@ export const chatAdapter: ProviderAdapter = {
         }
         const completion = await asked()
         accepted()
-        // Found out with this very request: said before the reply, which now appears all at once.
-        if (!connection.wholeReplies) request.onStreamRefused?.()
-        const choice = completion.choices?.[0]
-        if (completion.usage) probe?.usage(completion.usage)
-        if (choice?.finish_reason) probe?.finished(choice.finish_reason)
-        if (choice?.finish_reason === 'length') cutShort = true
-        if (choice?.message) absorb(choice.message)
+        // Found out with this very request, if a reply came: said before the reply, which now
+        // appears all at once. Of an address that answers with something else it says nothing.
+        absorbWhole(completion, () => {
+          if (!connection.wholeReplies) request.onStreamRefused?.()
+        })
       }
     } catch (err) {
       // A stop before the reply began, or while it was awaited in one piece.
@@ -523,6 +647,10 @@ export const chatAdapter: ProviderAdapter = {
     // A stop in the middle of a streamed reply throws nothing: the client ends the stream
     // quietly, and the pieces just stop coming. What arrived is no finished reply either.
     if (signal.aborted) return halted()
+    // What broke the stream off says more than that nothing came in one piece either.
+    if (!replied && brokeOff !== undefined) throw explained(brokeOff)
+    // Without the key first, since half of one would not be known as the key any more.
+    if (!replied) throw new NoReply(instead && cutAt(hiding(connection)(instead), SAID_MAX))
     said(tags.end())
     if (tags.bare) thinksUnopened.add(thinker)
     if (tags.assumed && tags.open && !cutShort && !request.unattended) {
@@ -581,11 +709,11 @@ export const chatAdapter: ProviderAdapter = {
     // Cut off in the middle of a tool call, its arguments are incomplete: running it would act on half an input.
     if (cutShort && (complete.length || tail?.unfinished)) {
       delete message.tool_calls
-      return { message, stopped: 'The model ran out of output space in the middle of a tool call, so the call was not run.' }
+      return { message, ...stopReason('The model ran out of output space in the middle of a tool call, so the call was not run.') }
     }
     // A reply the app puts to use as it stands is no use cut short: it is half of what was asked
     // for, or the thinking before it. The words are the ones the other formats say this in.
-    if (cutShort && request.unattended) return { message, stopped: 'The model ran out of output space before it finished.' }
+    if (cutShort && request.unattended) return { message, ...stopReason('The model ran out of output space before it finished.') }
     return { message }
   },
 

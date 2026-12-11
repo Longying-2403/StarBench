@@ -234,7 +234,7 @@ const stop = backend.on('changed', (params) => { /* 更新界面 */ })
 ## 目前的限制
 
 - 能放组件的位置只有上面两个。
-- 界面只能读到上面列出的信息，只能和自己的后台部分通信。发消息、改设置这类操作还没有开放给插件。
+- 界面只能读到上面列出的信息，只能和自己的后台部分通信。要往对话里写消息，交给后台部分用 `ctx.chat.append`（见 [编写插件](plugins.md) 里的"对话"）；替用户发消息、改设置这类操作还没有开放给插件。
 - 窗口里有一个 `window.harness` 对象，那是应用内部自用的接口，没有任何兼容保证。不要用它。
 <!-- create-plugin reference: end -->
 
@@ -471,5 +471,5 @@ The bundled Debug Panel (调试面板, [`plugins/debug`](../plugins/debug)) uses
 ## Current limitations
 
 - Only the two locations above accept components.
-- The UI can read only the information listed above and communicate only with its own backend. Operations such as sending messages or changing app settings are not yet exposed to plugins.
+- The UI can read only the information listed above and communicate only with its own backend. To write a message into a conversation, have the backend use `ctx.chat.append` (see “Conversations” in [Writing plugins](plugins.md#conversations)). Operations such as sending messages for the user or changing app settings are not yet exposed to plugins.
 - The window contains `window.harness`, an internal API for the app's own use. It has no compatibility guarantees. Do not use it.

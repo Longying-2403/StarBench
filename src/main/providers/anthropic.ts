@@ -5,6 +5,7 @@ import type { ModelChoice, ModelInfo, ToolCall } from '../../shared/types.ts'
 import type { WebActivity } from '../../shared/types.ts'
 import { DocumentsRefused, ImagesRefused, carriesDocuments, carriesImages, refusesDocuments, refusesImages, userDocuments, userImages } from './attachments.ts'
 import { isErrorResult, newReply, replayOf, searchNote, userText, withSearchNote, withToolResults } from './history.ts'
+import { stopReason } from './types.ts'
 import type { AssistantMessage, Connection, ModelReply, ModelRequest, ProviderAdapter } from './types.ts'
 import { CLAUDE_SEARCH_BLOCKS, WebLog, claudeCall, claudeResult } from './web-search.ts'
 
@@ -56,13 +57,17 @@ const baseURLOf = (connection: Connection): string => connection.baseURL.trim().
 /** A gateway in front of the API may not know the newer request fields, so those go to the real API only. */
 const isOfficial = (connection: Connection): boolean => baseURLOf(connection) === OFFICIAL_API
 
-function clientFor(connection: Connection, timeout?: number): Anthropic {
+function clientFor(connection: Connection, timeout?: number, once = false): Anthropic {
   return new Anthropic({
+    fetchOptions: { redirect: 'manual' },
     apiKey: connection.apiKey,
     // Both given explicitly, so nothing set in the environment of whoever starts the app is used instead.
     authToken: null,
     baseURL: baseURLOf(connection),
-    ...(timeout ? { timeout, maxRetries: 0 } : {})
+    // It would write a piece of a reply that it cannot read to the console, and the key with it where the service said it back.
+    logLevel: 'off',
+    ...(timeout ? { timeout } : {}),
+    ...(timeout || once ? { maxRetries: 0 } : {})
   })
 }
 
@@ -244,7 +249,7 @@ async function attempt(request: ModelRequest, message: AssistantMessage): Promis
   const { connection, signal } = request
   // Not knowing the model is no reason to fail.
   const facts = await factsFor(connection).catch(() => null)
-  const stream = clientFor(connection).beta.messages.stream(anthropicParams(request, facts), { signal })
+  const stream = clientFor(connection, undefined, request.once).beta.messages.stream(anthropicParams(request, facts), { signal })
   const web = new WebLog(message, request.onWebActivity)
   /** The searches and page reads being written, by the index of their block, with their input as far as it came. */
   const writing = new Map<number, { block: unknown; input: string }>()
@@ -302,10 +307,10 @@ async function attempt(request: ModelRequest, message: AssistantMessage): Promis
 
   if (final.stop_reason === 'refusal') {
     const category = final.stop_details?.category
-    return { message, stopped: `The model declined this request${category ? ` (${category})` : ''}.` }
+    return { message, ...(category ? stopReason('The model declined this request ({0}).', category) : stopReason('The model declined this request.')) }
   }
   if (final.stop_reason === 'model_context_window_exceeded') {
-    return { message, stopped: "The conversation no longer fits in the model's context window.", tooLong: true }
+    return { message, ...stopReason("The conversation no longer fits in the model's context window."), tooLong: true }
   }
   const calls: ToolCall[] = []
   for (const block of final.content) {
@@ -315,9 +320,9 @@ async function attempt(request: ModelRequest, message: AssistantMessage): Promis
     // A tool input cut off here usually still parses, as a shorter input. It must not run.
     return {
       message,
-      stopped: calls.length
+      ...stopReason(calls.length
         ? 'The model ran out of output space in the middle of a tool call, so the call was not run.'
-        : 'The model ran out of output space before it finished.'
+        : 'The model ran out of output space before it finished.')
     }
   }
   if (calls.length) message.tool_calls = calls
@@ -352,7 +357,7 @@ export const anthropicAdapter: ProviderAdapter = {
         if (err instanceof Anthropic.APIError) throw err
         // What is left is a dropped connection, or a tool input the SDK could not read at all.
         // Asking again is safe only while nothing of this reply has been shown.
-        if (message.content || message.reasoning_content || tries >= 2) throw err
+        if (message.content || message.reasoning_content || tries >= 2 || request.once) throw err
       }
     }
   },

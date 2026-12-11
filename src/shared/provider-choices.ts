@@ -5,6 +5,7 @@
 
 import { PROVIDER_PRESETS, serviceHost } from './types.ts'
 import type { ProviderInfo } from './types.ts'
+import { ui } from './ui-text.ts'
 
 /** A service the app knows by name, as the menu offers it. */
 export interface PresetOffer {
@@ -50,5 +51,5 @@ export function signInOffer(providers: readonly ProviderInfo[]): { signedIn: num
  */
 export function providerLabel(provider: ProviderInfo, providers: readonly ProviderInfo[]): string {
   if (provider.auth !== 'chatgpt' || providers.filter((p) => p.auth === 'chatgpt').length < 2) return provider.name
-  return `${provider.name}（${provider.account?.email ?? (provider.account?.signedIn ? '已登录' : '未登录')}）`
+  return ui('{0}（{1}）', provider.name, provider.account?.email ?? (provider.account?.signedIn ? ui('已登录') : ui('未登录')))
 }

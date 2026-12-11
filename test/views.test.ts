@@ -116,7 +116,47 @@ test('work that is no turn, a message that could not be sent, and a conversation
   assert.equal(failed.a.running, false)
   assert.deepEqual(kinds(failed.a.items), ['user:q', 'error'])
 
+  // One the person took back, to say yes or no to its folder first, is gone as if it had not been sent.
+  const earlier = run(idle, user('a', 'before'), text('a', 'answer', true), said('a', { type: 'turn_end' }, true))
+  const sent = run(earlier, { type: 'user', key: 'a', text: 'q', at: 2 })
+  assert.deepEqual([kinds(sent.a.items), sent.a.running], [['user:before', 'assistant:answer', 'user:q'], true])
+  const back = run(sent, { type: 'unsent', key: 'a', at: 2 })
+  assert.deepEqual([kinds(back.a.items), back.a.running], [['user:before', 'assistant:answer'], false])
+  // A new chat is empty again, and a conversation the page no longer holds stays away.
+  const key = draftKey(1)
+  assert.deepEqual(run({}, { type: 'draft', key }, { type: 'user', key, text: 'q', at: 3 }, { type: 'unsent', key, at: 3 })[key], EMPTY_VIEW)
+  assert.deepEqual(run({}, { type: 'unsent', key: 'gone', at: 3 }), {})
+
   assert.deepEqual(run(idle, { type: 'dropped', key: 'a' }), {})
   assert.equal(run(idle, { type: 'dropped', key: 'nobody' }), idle)
   assert.equal(run(idle, { type: 'work', key: 'nobody', on: true }), idle)
+})
+
+test('what a plugin wrote goes to the view the page holds of its conversation, and is new there to a person who is elsewhere', () => {
+  const message = { role: 'plugin' as const, plugin: 'bot-guests', name: '小美', content: '大家好', at: 5 }
+  const views = run(
+    {},
+    { type: 'opened', id: 'a', items: [], stats: null, running: false },
+    { type: 'opened', id: 'b', items: [], stats: null, running: false },
+    said('a', { type: 'plugin_message', message }, true),
+    said('b', { type: 'plugin_message', message }, false),
+    // Of a conversation the page holds nothing of, a view is made only to say that it is new there:
+    // partial, so that it is read from its file when it is opened.
+    said('c', { type: 'plugin_message', message }, false),
+    // The one on show holds a view in any case; without one, nothing is made of it.
+    said('d', { type: 'plugin_message', message }, true)
+  )
+  assert.deepEqual(kinds(views.a.items), ['plugin'])
+  assert.equal(views.a.unseen, false)
+  assert.equal(views.b.unseen, true)
+  assert.equal(views.b.running, false, 'no turn is under way in it')
+  assert.deepEqual(views.c, { ...EMPTY_VIEW, partial: true, unseen: true })
+  assert.equal('d' in views, false)
+  assert.deepEqual(unseenIds(views).sort(), ['b', 'c'])
+  assert.deepEqual(workingIds(views), [])
+
+  // A turn of it begun elsewhere shows it at work, as it would for a conversation the page held nothing of.
+  const working = run(views, text('c', 'hi', false))
+  assert.deepEqual(workingIds(working), ['c'])
+  assert.equal(run(working, said('c', { type: 'turn_end' }, false)).c.running, false)
 })

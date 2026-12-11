@@ -107,6 +107,29 @@ export function addToLog(log: UsageLog, entry: UsageEntry): UsageLog {
   return { days, names }
 }
 
+/** Two records as one: what both count is added up, and where both name a service, the name in `later` is the one. */
+export function mergeLogs(earlier: UsageLog, later: UsageLog): UsageLog {
+  const merged = emptyLog()
+  for (const { days, names } of [earlier, later]) {
+    for (const [day, byService] of Object.entries(days)) {
+      const services = own(merged.days, day) ?? {}
+      for (const [provider, byModel] of Object.entries(byService)) {
+        const models = own(services, provider) ?? {}
+        for (const [model, count] of Object.entries(byModel)) {
+          const sum: UsageCount = { ...(own(models, model) ?? { requests: 0 }) }
+          sum.requests += count.requests
+          for (const key of [...USAGE_KEYS, 'untold'] as const) if (count[key] !== undefined) sum[key] = (sum[key] ?? 0) + count[key]
+          put(models, model, sum)
+        }
+        put(services, provider, models)
+      }
+      put(merged.days, day, services)
+    }
+    for (const [provider, name] of Object.entries(names)) put(merged.names, provider, name)
+  }
+  return merged
+}
+
 /** The record without the days that are no longer kept, and without the names of services none of the rest counts. */
 export function pruneLog(log: UsageLog, now: number): UsageLog {
   const from = firstKeptDay(now)
@@ -174,6 +197,155 @@ export interface UsageSummary {
   rows: UsageRow[]
   /** The first day anything was counted on, of all that is kept. */
   since?: string
+  /** Every day of all that is kept, oldest first, whatever the stretch of time: for the picture of the days (`daysOfUse`). */
+  days: DayUse[]
+}
+
+// ── The days of use ────────────────────────────────────────────────────────────────────────
+
+/** What was asked of one model, or of one service, on a day. */
+export interface UseCount {
+  /** All of the input (what was read from a cache and written to it as well) and the output. */
+  tokens: number
+  requests: number
+}
+
+/** One service on a day: what was asked of it, and of each of its models, the most tokens first. */
+export interface ServiceUse extends UseCount {
+  provider: string
+  /** Its name as it was last counted, or its id where none was kept. */
+  name: string
+  models: (UseCount & { model: string })[]
+}
+
+/** What was asked on one day, of all services and models together, and of each service: the most tokens first. */
+export interface DayUse extends UseCount {
+  day: string
+  services: ServiceUse[]
+}
+
+const tokensOf = (count: UsageCount): number => (count.input ?? 0) + (count.cacheRead ?? 0) + (count.cacheWrite ?? 0) + (count.output ?? 0)
+
+/** The most tokens first; then the most requests, then by name, so that the order never changes by itself. */
+const byUse = <T extends UseCount>(name: (item: T) => string) => (a: T, b: T): number => b.tokens - a.tokens || b.requests - a.requests || name(a).localeCompare(name(b))
+
+/** Every day the record has, oldest first, each added up. */
+export function daysOfUse(log: UsageLog): DayUse[] {
+  return Object.keys(log.days)
+    .sort()
+    .map((day) => {
+      const services = Object.entries(own(log.days, day) ?? {}).map(([provider, byModel]): ServiceUse => {
+        const models = Object.entries(byModel).map(([model, count]) => ({ model, tokens: tokensOf(count), requests: count.requests }))
+        models.sort(byUse((m) => m.model))
+        return {
+          provider,
+          name: own(log.names, provider) ?? provider,
+          tokens: models.reduce((sum, m) => sum + m.tokens, 0),
+          requests: models.reduce((sum, m) => sum + m.requests, 0),
+          models
+        }
+      })
+      services.sort(byUse((s) => s.name))
+      return { day, tokens: services.reduce((sum, s) => sum + s.tokens, 0), requests: services.reduce((sum, s) => sum + s.requests, 0), services }
+    })
+}
+
+/** The day `count` days after `day` (before it, for a count below nought), by the calendar. */
+export function dayAfter(day: string, count: number): string {
+  const d = new Date(`${day}T12:00:00`)
+  return dayKey(new Date(d.getFullYear(), d.getMonth(), d.getDate() + count, 12).getTime())
+}
+
+/** How many days lie from `from` to `to`, by the calendar: nought for the same day. */
+export function daysBetween(from: string, to: string): number {
+  const at = (day: string): number => {
+    const [y, m, d] = day.split('-').map(Number)
+    return Date.UTC(y, m - 1, d)
+  }
+  return Math.round((at(to) - at(from)) / 86_400_000)
+}
+
+/** What the usage page says of the days of use, beside the picture of them. */
+export interface DayStats {
+  /** The days anything was asked on, and the days from the first of them up to today. */
+  active: number
+  span: number
+  /** The tokens of an average day of those that anything was asked on. */
+  average: number
+  /** The day the most tokens were asked for: the earliest of them, where more than one were. */
+  busiest?: DayUse
+  /** The days in a row anything was asked on, up to today, or up to yesterday where nothing was asked today yet. */
+  streak: number
+  /** The most days in a row of all that is kept. */
+  longest: number
+}
+
+export function dayStats(days: readonly DayUse[], today: string): DayStats {
+  const used = days.filter((d) => d.requests > 0 && d.day <= today)
+  if (used.length === 0) return { active: 0, span: 0, average: 0, streak: 0, longest: 0 }
+  const on = new Set(used.map((d) => d.day))
+  let busiest = used[0]
+  for (const d of used) if (d.tokens > busiest.tokens) busiest = d
+  let longest = 0
+  let run = 0
+  let before = ''
+  for (const d of used) {
+    run = before && dayAfter(before, 1) === d.day ? run + 1 : 1
+    longest = Math.max(longest, run)
+    before = d.day
+  }
+  let streak = 0
+  for (let d = on.has(today) ? today : dayAfter(today, -1); on.has(d); d = dayAfter(d, -1)) streak++
+  return {
+    active: used.length,
+    span: daysBetween(used[0].day, today) + 1,
+    average: used.reduce((sum, d) => sum + d.tokens, 0) / used.length,
+    busiest,
+    streak,
+    longest
+  }
+}
+
+/** How dark a day is drawn: nought for a day nothing was asked on, then one to four, by where it stands among the days of use. */
+export type DayLevel = 0 | 1 | 2 | 3 | 4
+
+/**
+ * The levels of the days of use: by quarters of their tokens, so that each level holds about as
+ * many days whatever the scale, and a day with the most is always of the last. A day that was
+ * asked something, but whose tokens were not told, is of the first level.
+ */
+export function dayLevels(days: readonly DayUse[]): (use: DayUse | undefined) => DayLevel {
+  const sorted = days.filter((d) => d.requests > 0).map((d) => d.tokens).sort((a, b) => a - b)
+  const at = (share: number): number => sorted[Math.max(0, Math.ceil(share * sorted.length) - 1)] ?? 0
+  const [q1, q2, q3] = [at(0.25), at(0.5), at(0.75)]
+  const most = sorted.at(-1) ?? 0
+  return (use) => {
+    if (!use || use.requests === 0) return 0
+    if (most > 0 && use.tokens >= most) return 4
+    if (use.tokens <= q1) return 1
+    if (use.tokens <= q2) return 2
+    if (use.tokens <= q3) return 3
+    return 4
+  }
+}
+
+/**
+ * The days of the last `weeks` weeks up to today, a column for each week from Monday to Sunday,
+ * oldest first: the days still to come in this week are left out of the last column.
+ */
+export function weeksUpTo(today: string, weeks: number): string[][] {
+  const weekday = (new Date(`${today}T12:00:00`).getDay() + 6) % 7
+  const first = dayAfter(today, -weekday - (weeks - 1) * 7)
+  const columns: string[][] = []
+  for (let w = 0; w < weeks; w++) {
+    const column: string[] = []
+    for (let d = 0; d < 7; d++) {
+      const day = dayAfter(first, w * 7 + d)
+      if (day <= today) column.push(day)
+    }
+    columns.push(column)
+  }
+  return columns
 }
 
 /** Adds up what the record holds of a stretch of time. */
@@ -206,7 +378,7 @@ export function summarize(log: UsageLog, range: UsageRange, now: number): UsageS
       a.model.localeCompare(b.model)
   )
   const kept = Object.keys(log.days).sort()
-  return { range, from, to, rows: list, ...(kept.length ? { since: kept[0] } : {}) }
+  return { range, from, to, rows: list, ...(kept.length ? { since: kept[0] } : {}), days: daysOfUse(log) }
 }
 
 // ── The balance ────────────────────────────────────────────────────────────────────────────

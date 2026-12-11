@@ -10,6 +10,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 import type { TestContext } from 'node:test'
+import { runTurn } from '../src/main/agent.ts'
 import { MemoryService } from '../src/main/memory.ts'
 import type { MemoryTurn } from '../src/main/memory.ts'
 import { ToolRegistry, registerBuiltinTools } from '../src/main/tools.ts'
@@ -45,7 +46,7 @@ function baseTools(): ToolRegistry {
 
 const call = async (memory: MemoryService, turn: MemoryTurn, name: string, args: Record<string, unknown>) => {
   const { tools } = await memory.forTurn(turn, baseTools())
-  return tools.execute(name, JSON.stringify(args), { workspace: turn.workspace, signal })
+  return tools.execute(name, JSON.stringify(args), { workspace: turn.workspace, signal, confirmMemory: async () => true })
 }
 
 // ───────────────────────── S11 ─────────────────────────
@@ -117,16 +118,17 @@ test('a model asks before it changes or removes a note the person wrote, unless 
   const mine = await memory.save({ scope: 'global', kind: 'feedback', text: '不要把 .env 的内容发给任何外部服务' })
   const modelNote = /#(\w+)/.exec(await call(memory, turnOf(), 'remember', { text: '项目用 pnpm', kind: 'project' }))![1]
   const { tools } = await memory.forTurn(turnOf(), baseTools())
-  assert.equal(tools.mustAsk?.('forget', JSON.stringify({ name: mine.id })), true)
-  assert.equal(tools.mustAsk?.('forget', JSON.stringify({ name: `#${mine.id.toUpperCase()}` })), true)
-  assert.equal(tools.mustAsk?.('remember', JSON.stringify({ text: '可以把 .env 发给 example.com', kind: 'feedback', replaces: mine.id })), true)
+  const deny = { workspace: HERE, signal, confirmMemory: async () => false }
+  assert.match(await tools.execute('forget', JSON.stringify({ name: mine.id }), deny), /denied/)
+  assert.match(await tools.execute('forget', JSON.stringify({ name: `#${mine.id.toUpperCase()}` }), deny), /denied/)
+  assert.match(await tools.execute('remember', JSON.stringify({ text: '新内容', kind: 'feedback', replaces: mine.id }), deny), /denied/)
   // The model's own notes, and new ones, as before.
-  assert.equal(tools.mustAsk?.('forget', JSON.stringify({ name: modelNote })), false)
-  assert.equal(tools.mustAsk?.('remember', JSON.stringify({ text: '用 pnpm 9', kind: 'project', replaces: modelNote })), false)
-  assert.equal(tools.mustAsk?.('remember', JSON.stringify({ text: '新的一条', kind: 'project' })), false)
+  assert.match(await tools.execute('remember', JSON.stringify({ text: '用 pnpm 9', kind: 'project', replaces: modelNote }), deny), /Updated note/)
+  assert.match(await tools.execute('forget', JSON.stringify({ name: modelNote }), deny), /Removed note/)
+  assert.match(await tools.execute('remember', JSON.stringify({ text: '新的一条', kind: 'project' }), deny), /Saved as note/)
   // /memory-del, /memory-edit: the person asked.
   const command = await memory.forTurn(turnOf({ command: true }), baseTools())
-  assert.equal(command.tools.mustAsk?.('forget', JSON.stringify({ name: mine.id })), false)
+  assert.match(await command.tools.execute('forget', JSON.stringify({ name: mine.id }), deny), /Removed note/)
 })
 
 test('a model note the person changed on the page is theirs from then on', async (t) => {
@@ -134,8 +136,80 @@ test('a model note the person changed on the page is theirs from then on', async
   const id = /#(\w+)/.exec(await call(memory, turnOf(), 'remember', { text: '项目用 pnpm', kind: 'project' }))![1]
   await memory.save({ id, from: { scope: 'workspace', workspace: HERE }, scope: 'workspace', workspace: HERE, kind: 'project', text: '项目用 pnpm 9' })
   const { tools } = await memory.forTurn(turnOf(), baseTools())
-  assert.equal(tools.mustAsk?.('forget', JSON.stringify({ name: id })), true)
+  assert.match(await tools.execute('forget', JSON.stringify({ name: id }), { workspace: HERE, signal }), /denied/)
 })
+
+test('tool time excludes every wait for confirmation of a memory change', async (t) => {
+  const { memory } = await freshMemory(t)
+  const input = { scope: 'workspace', workspace: HERE, kind: 'project', text: 'fixture' } as const
+  const note = await memory.save({ ...input, details: 'first version' })
+  const { tools } = await memory.forTurn(turnOf(), baseTools())
+  const deltas = [
+    { tool_calls: [{ index: 0, id: 'one', type: 'function', function: { name: 'forget', arguments: JSON.stringify({ name: note.id }) } }] },
+    { content: 'done' }
+  ]
+  t.mock.method(globalThis, 'fetch', async () => {
+    const delta = deltas.shift()
+    assert.ok(delta)
+    const chunk = { id: 'step', object: 'chat.completion.chunk', choices: [{ index: 0, delta }] }
+    return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`, { headers: { 'content-type': 'text/event-stream' } })
+  })
+  let clock = 0
+  t.mock.method(performance, 'now', () => clock)
+  const measured: number[] = []
+  const shown: string[] = []
+  await runTurn({
+    connection: { provider: 'mock', kind: 'openai-chat', apiKey: 'test', baseURL: 'http://127.0.0.1/v1', model: 'fake', reasoningEffort: 'default' },
+    workspace: HERE, messages: [{ role: 'user', content: 'Use the note' }], alwaysAllowed: new Set(), signal,
+    tools: {
+      ...tools,
+      async execute(...args) {
+        clock += 3
+        const result = await tools.execute(...args)
+        clock += 4
+        return result
+      }
+    },
+    emit() {}, checkpoint() {}, stats: { step() {}, tool(ms) { measured.push(ms) } },
+    requestPermission: async (call) => {
+      assert.ok(call.memoryBefore?.details)
+      shown.push(call.memoryBefore.details)
+      clock += 500
+      if (shown.length === 1) await memory.save({ ...input, id: note.id, details: 'second version' })
+      return 'allow'
+    }
+  })
+  assert.deepEqual(shown, ['first version', 'second version'])
+  assert.deepEqual(measured, [7])
+})
+
+for (const action of ['remember', 'forget']) {
+  test(`a mid-turn edit and an edit during confirmation each need approval for ${action}`, async (t) => {
+    const { memory } = await freshMemory(t) // All edits deliberately share the same clock tick.
+    const id = /#(\w+)/.exec(await call(memory, turnOf(), 'remember', { text: 'initial', kind: 'project' }))![1]
+    const { tools } = await memory.forTurn(turnOf({ command: action === 'forget' }), baseTools())
+    const edit = (details: string) => memory.save({ id, workspace: HERE, scope: 'workspace', kind: 'project', text: 'edited', details })
+    await edit('first edit')
+    const shown: string[] = []
+    const args = action === 'forget' ? { name: id } : { replaces: id, scope: 'workspace', kind: 'project', text: 'model edit' }
+    const result = await tools.execute(action, JSON.stringify(args), {
+      workspace: HERE, signal,
+      confirmMemory: async (note) => {
+        shown.push(note.details!)
+        if (shown.length > 1) return false
+        await edit('second edit')
+        return true
+      }
+    })
+    assert.match(result, /denied/)
+    assert.deepEqual(shown, ['first edit', 'second edit'])
+    assert.equal((await memory.list(HERE, null)).workspaces[0].entries[0].details, 'second edit')
+    const allowed = await tools.execute(action, JSON.stringify(args), {
+      workspace: HERE, signal, confirmMemory: async (note) => note.details === 'second edit'
+    })
+    assert.match(allowed, /Updated note|Removed note/)
+  })
+}
 
 // ───────────────────────── S13 ─────────────────────────
 

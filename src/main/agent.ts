@@ -4,19 +4,23 @@
 
 import { COMPACTION_DEFAULTS, compactFrom } from '../shared/compaction.ts'
 import type { CompactionSettings } from '../shared/compaction.ts'
-import { DEFAULT_PERMISSION_MODE, VIEW_ONLY_RESULT, rulingFor } from '../shared/permissions.ts'
+import { DEFAULT_PERMISSION_MODE, TOOL_REGISTRATION_CHANGED, VIEW_ONLY_RESULT, rulingFor } from '../shared/permissions.ts'
 import type { PermissionMode, Ruling } from '../shared/permissions.ts'
-import type { AgentEvent, CompactionMark, CompactionReport, CustomPrompt, PermissionDecision, StoredMessage, ToolCall } from '../shared/types.ts'
+import type { AgentEvent, CompactionMark, CompactionReport, CustomPrompt, PermissionDecision, SessionMove, StoredMessage, ToolCall } from '../shared/types.ts'
+import { isLocalAddress } from '../shared/types.ts'
+import { ui } from '../shared/ui-text.ts'
 import { STEP_SHARE, TARGET_SHARE, carriedTokens, compact, fitTokens, saysTooLong, sendable, storedWeight, windowSaid } from './compaction.ts'
+import { forInterface, InterfaceError } from './interface-language.ts'
 import { languageOf } from './language.ts'
+import { movedSummaryNote, withMoveNotes } from './moves.ts'
 import { plainMessages, plainReply, plainWeight } from './plain.ts'
 import { DocumentsRefused, ImagesRefused, carriesDocuments, pdfWithheld } from './providers/attachments.ts'
 import { adapterFor } from './providers/index.ts'
 import type { Connection, ModelReply, ModelRequest, ProviderAdapter } from './providers/index.ts'
-import { ServiceError, ToolsRefused } from './providers/types.ts'
+import { NoReply, ProviderFailure, ServiceError, ToolsRefused } from './providers/types.ts'
 import { targetOf } from './sampling.ts'
 import type { SamplingRegistry } from './sampling.ts'
-import type { ToolRegistry } from './tools.ts'
+import type { CallContext, ToolRegistry } from './tools.ts'
 import { expected, fitParts, fitTo, halves, partsTotal, sentTokens } from '../shared/stats.ts'
 import type { CompactionDone, ContextParts, Fit, StepMeasure } from '../shared/stats.ts'
 import { whole, wholeText } from '../shared/well-formed.ts'
@@ -24,6 +28,9 @@ import { meterStep, weigh } from './meter.ts'
 import type { MeterHints } from './meter.ts'
 import { watchExchange } from './trace.ts'
 import type { ExchangeDraft } from './trace.ts'
+import { historyRange } from './memory-history.ts'
+import { memoryBoundaryNotice, memorySettingsUnreadText } from '../shared/memory-history.ts'
+import type { MemoryHistorySetting } from '../shared/memory-history.ts'
 
 const MAX_STEPS = 50
 /** The least a tool result is given room for, in tokens as guessed, however small the model's context. */
@@ -44,6 +51,11 @@ export interface TurnOptions {
   connection: Connection
   workspace: string
   /**
+   * Where that folder is to lead, for the whole turn (`HeldFolder` in tools.ts): what the tools do
+   * there is held to it. Left out, the folder is to lead to its own path.
+   */
+  place?: string | null
+  /**
    * Conversation so far as it is kept, ending with the new user message. Mutated in place as the
    * turn proceeds. What is sent of it is `sendable(messages)`: less, once it was compacted.
    */
@@ -51,11 +63,20 @@ export interface TurnOptions {
   /** Extra system prompt text, such as the list of available skills. */
   systemExtra?: string
   /**
+   * The conversation's moves to other workspaces (main/moves.ts). The model that writes a summary
+   * of it is told of them too (`movedSummaryNote`): the summary stands in the place of the record.
+   */
+  moves?: readonly SessionMove[]
+  /**
    * What the memory tells the model, which goes last in the instructions (main/memory.ts). The
    * same at every step of a turn, and at every turn of a conversation unless the notes it sees
    * changed: the start of the requests stays as it was, for the services' caches.
    */
   memory?: string
+  /** The destination's memory setting also applies to memory read in previous turns. */
+  memoryHistory?: MemoryHistorySetting
+  /** Current remote providers, for the origins of replies in unmarked, older conversations. */
+  remoteProviders?: ReadonlySet<string>
   /** A name for this conversation that tells nothing else about it; see `ModelRequest.conversation`. */
   conversation?: string
   /**
@@ -71,9 +92,16 @@ export interface TurnOptions {
    */
   plain?: boolean
   signal: AbortSignal
+  /**
+   * Whether the app is about to quit (git-work.ts). From then on the turn begins nothing: a tool
+   * call that is not running yet is not run, and is answered as after a stop, and once the calls
+   * of a step have their answers the model is asked nothing more. What runs by then is not broken
+   * off, as a stop would break it off: it goes on for as long as the app does.
+   */
+  quitting?(): boolean
   /** Read on every model request, so tools added mid-turn are picked up at the next step. */
   tools: Pick<ToolRegistry, 'specs' | 'needsPermission' | 'execute'> &
-    Partial<Pick<ToolRegistry, 'list' | 'accessOf' | 'accessFor'>> & {
+    Partial<Pick<ToolRegistry, 'list' | 'accessOf' | 'accessFor' | 'permissionKey'>> & {
       /**
        * Whether a call has to be asked about although the conversation would let it run: a note
        * the memory is to keep that looks as if it holds a secret or personal data. A call the
@@ -83,7 +111,7 @@ export interface TurnOptions {
     }
   /** Asked on every model request for the fields plugins add to it, so a changed setting counts from the next step. */
   sampling?: Pick<SamplingRegistry, 'paramsFor'>
-  /** Tool names the user chose to always allow; owned by the caller so it outlives one turn. */
+  /** Tool registrations the user chose to always allow; owned by the caller so it outlives one turn. */
   alwaysAllowed: Set<string>
   /**
    * What the model may do in this conversation without asking (shared/permissions.ts). Asked
@@ -93,7 +121,7 @@ export interface TurnOptions {
   permissionMode?(): PermissionMode
   emit(event: AgentEvent): void
   /** Asks the user whether a tool call may run. */
-  requestPermission(call: ToolCall): Promise<PermissionDecision>
+  requestPermission(call: Extract<AgentEvent, { type: 'permission_request' }>['call']): Promise<PermissionDecision>
   /** Called whenever `messages` reached a consistent state worth persisting. */
   checkpoint(): void
   /** Called when the service would not give this model the faster answers that were asked for, so the choice can be taken back. */
@@ -272,33 +300,59 @@ const CANCELLED = 'Cancelled by user'
 const DENIED = 'The user denied this tool call.'
 
 /** Produces the result of one tool call. Always resolves: every call needs a result, or the next request is rejected. */
-async function runToolCall(call: ToolCall, opts: TurnOptions): Promise<string> {
-  if (opts.signal.aborted) return CANCELLED
+async function runToolCall(call: ToolCall, opts: TurnOptions, resultTokens?: number): Promise<string> {
+  // Nor is anything begun, or asked about, once the app is about to quit.
+  if (opts.signal.aborted || opts.quitting?.()) return CANCELLED
   // What the conversation is set to says whether the call is run, asked about, or not run at all.
   // Judged by the call where the tools can (a write into `.git` is more than an edit), else by the tool.
+  const folder = { workspace: opts.workspace, place: opts.place === undefined ? opts.workspace : opts.place }
+  const keyOf = (): string => opts.tools.permissionKey?.(call.name) ?? call.name
+  const key = keyOf()
   const access =
-    (await opts.tools.accessFor?.(call.name, call.arguments, opts.workspace)) ??
+    (await opts.tools.accessFor?.(call.name, call.arguments, folder)) ??
     opts.tools.accessOf?.(call.name) ??
     (opts.tools.needsPermission(call.name) ? 'other' : 'read')
   const ruling: Ruling = rulingFor(opts.permissionMode?.() ?? DEFAULT_PERMISSION_MODE, access)
   if (ruling === 'refuse') return VIEW_ONLY_RESULT
   // Asked about whatever was allowed for the conversation: what the call holds is what it is asked about.
   const forced = opts.tools.mustAsk?.(call.name, call.arguments) === true
-  if (forced || (ruling === 'ask' && !opts.alwaysAllowed.has(call.name))) {
+  if (keyOf() !== key) return TOOL_REGISTRATION_CHANGED
+  if (forced || (ruling === 'ask' && !opts.alwaysAllowed.has(key))) {
     // The answer to a question that was asked stands, whatever the setting was changed to meanwhile.
     const decision = await opts.requestPermission(call)
     // A stop while the prompt was open ends the wait; that is a cancellation, not a refusal.
     if (opts.signal.aborted) return CANCELLED
     // Only a yes runs the call: an answer of any other kind is none.
     if (decision !== 'allow' && decision !== 'always') return DENIED
-    if (decision === 'always' && !forced) opts.alwaysAllowed.add(call.name)
+    if (keyOf() !== key) return TOOL_REGISTRATION_CHANGED
+    if (decision === 'always' && !forced) opts.alwaysAllowed.add(key)
   }
+  // Looked at once more right before the call would run: the app can have been told to quit while
+  // the folder was looked at, or while the person was asked. Their yes does not run it then.
+  if (opts.quitting?.()) return CANCELLED
   // The time the tool takes to run, which begins once it was allowed. Many tools take less than a millisecond.
   const started = performance.now()
+  let waitingForConfirmation = 0
   try {
-    return await opts.tools.execute(call.name, call.arguments, { workspace: opts.workspace, signal: opts.signal })
+    const context: CallContext = { ...folder, signal: opts.signal }
+    if (call.name === 'read_file' && resultTokens !== undefined) context.resultTokens = resultTokens
+    // What read_file says of a file that is no text suggests a command only where one can run.
+    if (call.name === 'read_file') context.commandsRun = rulingFor(opts.permissionMode?.() ?? DEFAULT_PERMISSION_MODE, 'other') !== 'refuse'
+    if (call.name === 'remember' || call.name === 'forget') {
+      context.confirmMemory = async (memoryBefore, memorySensitive) => {
+        if (opts.signal.aborted || opts.quitting?.()) return false
+        const askedAt = performance.now()
+        try {
+          const choice = await opts.requestPermission({ ...call, memoryBefore, memorySensitive })
+          return !opts.signal.aborted && !opts.quitting?.() && (choice === 'allow' || choice === 'always')
+        } finally {
+          waitingForConfirmation += performance.now() - askedAt
+        }
+      }
+    }
+    return await opts.tools.execute(call.name, call.arguments, context)
   } finally {
-    opts.stats?.tool(performance.now() - started)
+    opts.stats?.tool(Math.max(0, performance.now() - started - waitingForConfirmation))
   }
 }
 
@@ -357,12 +411,16 @@ async function ask(adapter: ProviderAdapter, asked: ModelRequest): Promise<Model
   }
 }
 
+/** There was a reply to what was asked aside, and it was cut short or the request declined: it is not to be used. The message says why. */
+export class ReplyStopped extends ProviderFailure {}
+
 /**
- * Asks a model one thing that is about a conversation and no part of it, and resolves with what
- * it wrote: the name the conversation is to go by (title.ts). The model is given no tools and no
+ * Asks a model one thing that is no part of a conversation, and resolves with what it wrote: the
+ * name a conversation is to go by (title.ts), or a word to show that the model can be reached at
+ * all (try-provider.ts, which wants `once`: see `ModelRequest`). The model is given no tools and no
  * search, and is not asked for faster answers at their price. Nobody reads the reply as it comes,
  * so it is taken whole or not at all (`ModelRequest.unattended`). Rejects when the service
- * refuses, or cut the reply short. `measured` hears what the request cost, where the app keeps
+ * refuses, and with `ReplyStopped` when it cut the reply short. `measured` hears what the request cost, where the app keeps
  * count of what the services were asked (main/usage.ts).
  */
 export async function askAside(job: {
@@ -370,6 +428,7 @@ export async function askAside(job: {
   system: string
   text: string
   signal: AbortSignal
+  once?: boolean
   trace?: TurnOptions['trace']
   measured?: (measure: StepMeasure) => void
 }): Promise<string> {
@@ -382,6 +441,7 @@ export async function askAside(job: {
     messages: [{ role: 'user', content: job.text }],
     tools: [],
     unattended: true,
+    ...(job.once ? { once: true } : {}),
     signal: job.signal,
     onText: () => {},
     onReasoning: () => {}
@@ -393,13 +453,15 @@ export async function askAside(job: {
   })
   if (watch) job.trace?.record(watch.done(reply))
   if (meter) job.measured?.(meter.done())
-  if (reply.stopped) throw new Error(reply.stopped)
+  if (reply.stopped) throw new ReplyStopped(reply.stopped, reply.pageReason)
   return reply.message.content
 }
 
 /** What a turn, or a compaction asked for by hand, knows of the conversation it works on, as it goes. */
 interface Talk {
   opts: TurnOptions
+  /** The first transcript entry available to this model for this turn or manual compaction. */
+  contextStart: number
   adapter: ProviderAdapter
   /** The connection as it is now: a turn learns things about it on the way (see `requestOf` and `runTurn`). */
   connection: Connection
@@ -422,12 +484,17 @@ interface Talk {
   uncounted?: CompactionMark
 }
 
-function talkOf(opts: TurnOptions): Talk {
+function historyOf(talk: Talk): StoredMessage[] {
+  return talk.contextStart ? talk.opts.messages.slice(talk.contextStart) : talk.opts.messages
+}
+
+function talkOf(opts: TurnOptions, start: number): Talk {
   return {
     opts,
+    contextStart: start,
     adapter: adapterFor(opts.connection.kind),
     connection: opts.connection,
-    language: languageOf(opts.messages),
+    language: languageOf(start ? opts.messages.slice(start) : opts.messages),
     window: opts.room?.window,
     fit: opts.room?.fit
   }
@@ -486,8 +553,11 @@ function requestOf(talk: Talk): ModelRequest {
   // A plain chat offers no search of the service's and writes no tools into the instructions,
   // whatever the connection was set to or has learned: the adapters go by these two.
   const connection: Connection = plain ? { ...talk.connection, webSearch: false, textTools: false } : talk.connection
-  // What is kept, less what was compacted away.
-  const kept = sendable(opts.messages)
+  // What is kept, less what was compacted away. A conversation moved to another folder has a word of
+  // the app in front of the first message after each move (main/moves.ts), put in before what was
+  // compacted is taken away; a plain chat has nothing of the app's.
+  const context = historyOf(talk)
+  const kept = sendable(plain ? context : withMoveNotes(context, opts.moves))
   return {
     connection,
     // In a plain chat the person's own instructions, as they wrote them, or none.
@@ -578,7 +648,7 @@ function weigher(talk: Talk, parts: ContextParts, weight: { tokens: number; scal
     !plain && message.role === 'assistant' && message.origin?.tokens && message.origin.provider === talk.connection.provider ? Math.max(0, message.origin.tokens - text(message)) : 0
   let visible = 0
   let hidden = 0
-  for (const message of sendable(talk.opts.messages)) {
+  for (const message of sendable(historyOf(talk))) {
     visible += text(message)
     hidden += beyond(message)
   }
@@ -602,6 +672,8 @@ type Why = 'full' | 'asked' | 'refused'
 async function makeRoom(talk: Talk, why: Why, refusal?: unknown): Promise<CompactionReport> {
   const { opts } = talk
   if (!opts.room || (why === 'full' && talk.summaryFailed)) return { done: false }
+  const history = historyOf(talk)
+  if (!history.length) return { done: false }
   // An error that says how much the model takes is the best word there is on it.
   if (why === 'refused') talk.window ??= windowSaid(refusal)
   const parts = weigh(requestOf(talk), hintsOf(talk))
@@ -628,7 +700,7 @@ async function makeRoom(talk: Talk, why: Why, refusal?: unknown): Promise<Compac
   let summarizing = false
   const weights = weigher(talk, parts, weight)
   const result = await compact({
-    messages: opts.messages,
+    messages: history,
     base: weights.base,
     scale: weight.scale,
     weigh: weights.weigh,
@@ -648,9 +720,11 @@ async function makeRoom(talk: Talk, why: Why, refusal?: unknown): Promise<Compac
       const meter = opts.stats ? meterStep(connection) : undefined
       // Without the name of the conversation: this is a request about it, not one of it, and
       // nothing a server has kept of the conversation is at the start of this one.
+      // A conversation moved from folder to folder says so: the summary must not give a file of an earlier folder as one of the folder it works in now.
+      const moved = movedSummaryNote(opts.moves)
       const bare: ModelRequest = {
         connection,
-        system,
+        system: moved ? `${system}\n\n${moved}` : system,
         messages: [{ role: 'user', content: record }],
         tools: [],
         sampling: samplingOf(opts, connection),
@@ -668,12 +742,14 @@ async function makeRoom(talk: Talk, why: Why, refusal?: unknown): Promise<Compac
       })
       if (watch) opts.trace?.record(watch.done(reply))
       cost = meter?.done()
-      if (reply.stopped) throw new Error(reply.stopped)
+      if (reply.stopped) throw new Error(reply.pageReason ?? reply.stopped)
       return reply.message.content
     }
   })
   if (summarizing) opts.emit({ type: 'compacting', on: false })
   if (result.mark) {
+    // The slice shares its message objects (including cleared results). Only the mark is new.
+    if (talk.contextStart) opts.messages.splice(talk.contextStart + history.indexOf(result.mark), 0, result.mark)
     // The next request is not the last one grown: what it weighs says nothing of what was added since.
     if (talk.fit?.last) {
       const { last: _gone, ...kept } = talk.fit
@@ -729,14 +805,53 @@ function resultBudget(talk: Talk, calls: number): number | undefined {
  * Compacts a conversation because the person asked for it, whatever room its model still has.
  * Takes what a turn takes, of which it uses what a request is made from; `room` has to be there.
  */
-export function compactConversation(opts: TurnOptions): Promise<CompactionReport> {
-  return makeRoom(fitPdfs(talkOf(opts)), 'asked')
+export async function compactConversation(opts: TurnOptions): Promise<CompactionReport> {
+  const range = historyRange(opts.messages, opts.connection.baseURL, opts.memoryHistory, opts.remoteProviders)
+  if (range.reason) return { done: false, withheldFor: opts.connection.model }
+  const report = await makeRoom(fitPdfs(talkOf(opts, range.start)), 'asked')
+  return !report.done && !report.problem && range.start ? { ...report, withheldFor: opts.connection.model } : report
+}
+
+/** An error that ends a turn, as the person is told of it: in the words of whoever said so, but where nothing that came was a reply. */
+function wordsFor(err: unknown): string {
+  if (err instanceof InterfaceError) return err.describe()
+  if (err instanceof ProviderFailure && err.pageMessage !== undefined) return err.pageMessage
+  if (err instanceof NoReply) return err.said ? ui('模型服务返回的不是回答，而是：{0}', err.said) : ui('模型服务返回的不是回答，接口地址或接口类型可能不对。')
+  return err instanceof Error ? err.message : String(err)
 }
 
 export async function runTurn(asked: TurnOptions): Promise<void> {
   // A plain chat has no tools from here on, whatever the caller handed over: none to offer, none to run.
   const opts = asked.plain === true ? plainTurn(asked) : asked
-  const talk = fitPdfs(talkOf(opts))
+  const current = opts.messages.at(-1)
+  const setting = opts.memoryHistory ?? 'allowed'
+  const local = isLocalAddress(opts.connection.baseURL)
+  const range = historyRange(opts.messages, opts.connection.baseURL, setting, opts.remoteProviders, current)
+  let start = range.start
+  if (current?.role === 'user') {
+    if (range.reason === 'unknown' || (!range.reason && setting === 'unknown' && local && start > 0)) {
+      current.memoryContext = 'none'
+      opts.emit({ type: 'error', message: forInterface(() => memorySettingsUnreadText(opts.connection.model)) })
+      opts.checkpoint()
+      opts.emit({ type: 'turn_end' })
+      return
+    }
+    if (range.reason) {
+      const boundary = { model: opts.connection.model, reason: range.reason }
+      current.memoryContextStart = boundary
+      start = opts.messages.length - 1
+      opts.checkpoint()
+      opts.emit({ type: 'notice', code: 'memory-context-restarted', message: forInterface(() => memoryBoundaryNotice(boundary)), boundary })
+    } else if (local && setting === 'allowed') {
+      const boundary = opts.messages[start]
+      if (boundary !== current && boundary?.role === 'user' && boundary.memoryContextStart) {
+        current.memoryContext = 'local'
+        start = 0
+        opts.checkpoint()
+      }
+    }
+  }
+  const talk = fitPdfs(talkOf(opts, start))
   const stored = opts.messages
   // A PDF of the message just sent that is longer than the model's context holds goes as a note
   // from the start (`pdfWithheld`), instead of after a compaction that could not make room for it.
@@ -891,7 +1006,7 @@ export async function runTurn(asked: TurnOptions): Promise<void> {
       opts.checkpoint()
       // The service declined, or cut the reply short: what came is kept, nothing in it is run.
       if (stopped) {
-        opts.emit({ type: 'error', message: stopped })
+        opts.emit({ type: 'error', message: reply.pageReason ?? stopped })
         return
       }
       if (dropped.length) {
@@ -908,19 +1023,21 @@ export async function runTurn(asked: TurnOptions): Promise<void> {
       const each = resultBudget(talk, assistant.tool_calls.length)
       for (const call of assistant.tool_calls) {
         opts.emit({ type: 'tool_start', call })
-        const result = await runToolCall(call, opts)
+        const result = await runToolCall(call, opts, each)
         const output = each === undefined ? result : fitTokens(result, each)
         stored.push({ role: 'tool', tool_call_id: call.id, content: output })
         opts.emit({ type: 'tool_result', id: call.id, output })
       }
       opts.checkpoint()
-      if (opts.signal.aborted) return
+      // After a stop the model is asked nothing more, and neither once the app is about to quit:
+      // no call it makes then would be run, and it would only go on making them.
+      if (opts.signal.aborted || opts.quitting?.()) return
     }
-    opts.emit({ type: 'error', message: `Stopped after ${MAX_STEPS} steps without finishing.` })
+    opts.emit({ type: 'error', message: forInterface(() => ui('Stopped after {0} steps without finishing.', MAX_STEPS)) })
   } catch (err) {
     opts.emit({
       type: 'error',
-      message: err instanceof Error ? err.message : String(err),
+      message: forInterface(() => wordsFor(err)),
       // With whose request it was: several ChatGPT accounts can be signed in, and the way out is that account's.
       ...(err instanceof ServiceError ? { hint: err.hint, provider: talk.connection.provider } : {})
     })

@@ -1,0 +1,198 @@
+import { randomUUID } from 'node:crypto'
+import fs from 'node:fs/promises'
+import type { FileHandle } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import { oneByOne } from './session-queue.ts'
+
+const missing = (err: unknown): boolean => (err as NodeJS.ErrnoException).code === 'ENOENT'
+const unchanged = 'The file changed while the write was being prepared. Read it again before writing.'
+const statOf = (file: string) => fs.lstat(file, { bigint: true })
+type Identity = Awaited<ReturnType<typeof statOf>>
+// Some network drives report no distinguishing inode or birth time. Identity then rests on the checked path, as it did for direct writes.
+const sameFile = (a: Identity, b: Identity): boolean => a.dev === b.dev && a.ino === b.ino && a.birthtimeNs === b.birthtimeNs
+
+/** Use explicit positions: a handle read for the backup is also the handle used to change or restore the file. */
+async function copy(source: FileHandle, target: FileHandle): Promise<void> {
+  const buffer = Buffer.allocUnsafe(128 * 1024)
+  let offset = 0
+  const { size } = await source.stat()
+  while (offset < size) {
+    const { bytesRead } = await source.read(buffer, 0, Math.min(buffer.length, size - offset), offset)
+    if (!bytesRead) throw new Error(unchanged)
+    let done = 0
+    while (done < bytesRead) {
+      const { bytesWritten } = await target.write(buffer, done, bytesRead - done, offset + done)
+      if (!bytesWritten) throw new Error('File write made no progress.')
+      done += bytesWritten
+    }
+    offset += bytesRead
+  }
+  await target.truncate(offset)
+  await target.sync()
+}
+
+async function durable(file: string, content: string): Promise<void> {
+  const handle = await fs.open(file, 'wx', 0o600)
+  try {
+    await handle.writeFile(content, 'utf8')
+    await handle.sync()
+  } finally {
+    await handle.close()
+  }
+}
+
+async function syncDir(dir: string): Promise<void> {
+  // Windows flushes the individual file handles. Node cannot open a directory for FlushFileBuffers.
+  if (process.platform === 'win32') return
+  const directory = await fs.open(dir, 'r')
+  try { await directory.sync() } finally { await directory.close() }
+}
+
+async function clean(dir: string): Promise<void> {
+  // Only these app-created names are removed, even if a recovery folder contains something unexpected.
+  try {
+    for (const name of ['ready', 'destination.txt', 'original', 'new-content']) {
+      await fs.unlink(path.join(dir, name)).catch(err => { if (!missing(err)) throw err })
+    }
+    await fs.rmdir(dir)
+  } catch (err) {
+    console.warn('Could not remove the workspace write recovery record', dir, err)
+  }
+}
+
+export class WorkspaceWrites {
+  private active = new Set<string>()
+
+  readonly folder: string
+  private readonly tell: () => void
+
+  constructor(folder: string, tell: () => void = () => {}) {
+    this.folder = folder
+    this.tell = tell
+  }
+
+  /** Completed recovery records contain a full copy and destination. Never write to a recorded workspace path on startup. */
+  async hasRecovery(): Promise<boolean> {
+    const entries = await fs.readdir(this.folder, { withFileTypes: true }).catch(err => {
+      if (missing(err)) return []
+      throw err
+    })
+    let found = false
+    for (const entry of entries) {
+      if (!entry.isDirectory() || !/^write-[a-f0-9-]{36}$/.test(entry.name)) continue
+      const dir = path.join(this.folder, entry.name)
+      if (this.active.has(dir)) continue
+      const ready = await fs.lstat(path.join(dir, 'ready')).catch(err => {
+        if (missing(err)) return null
+        throw err
+      })
+      if (ready) found = true
+      else await clean(dir)
+    }
+    return found
+  }
+
+  async write(file: string, content: string, checked: () => Promise<string>, expected?: string): Promise<void> {
+    const before = await statOf(file).catch(err => {
+      if (missing(err)) return null
+      throw err
+    })
+    const key = before?.ino ? before.dev + '/' + before.ino : file
+    await oneByOne('workspace write ' + key, () => this.change(file, content, before, checked, expected))
+  }
+
+  private async change(file: string, content: string, before: Identity | null, checked: () => Promise<string>, expected?: string): Promise<void> {
+    if (await checked() !== file) throw new Error(unchanged)
+    if (before && !before.isFile()) throw new Error('Only regular files can be changed.')
+    let target: FileHandle | undefined
+    let backup: FileHandle | undefined
+    let ready = false
+    let altered = false
+    let keep = false
+    let created = false
+    const dir = path.join(this.folder, 'write-' + randomUUID())
+    this.active.add(dir)
+    try {
+      if (before) target = await fs.open(file, 'r+')
+      const initial = await target?.stat({ bigint: true })
+      if (before && (!initial || !sameFile(before, initial))) throw new Error(unchanged)
+      if (!before && expected !== undefined) throw new Error(unchanged)
+      await fs.mkdir(this.folder, { recursive: true, mode: 0o700 })
+      await fs.mkdir(dir, { mode: 0o700 })
+      created = true
+      const copyFile = path.join(dir, before ? 'original' : 'new-content')
+      backup = await fs.open(copyFile, 'wx+', 0o600)
+      if (target) {
+        await copy(target, backup)
+        if (expected !== undefined && !(await fs.readFile(copyFile)).equals(Buffer.from(expected, 'utf8'))) throw new Error(unchanged)
+      } else {
+        await backup.writeFile(content, 'utf8')
+        await backup.sync()
+      }
+      await durable(path.join(dir, 'destination.txt'), file)
+      await durable(path.join(dir, 'ready'), '')
+      ready = true
+      await syncDir(dir)
+      await syncDir(this.folder)
+      await syncDir(path.dirname(this.folder))
+      if (await checked() !== file) throw new Error(unchanged)
+      if (target && initial) {
+        const now = await statOf(file)
+        if (!sameFile(initial, now) || now.size !== initial.size || now.ctimeNs !== initial.ctimeNs || now.mtimeNs !== initial.mtimeNs) throw new Error(unchanged)
+      } else {
+        // A link or a regular file appearing during preparation must never be followed or overwritten.
+        target = await fs.open(file, 'wx+')
+        altered = true
+      }
+      if (!sameFile(await target.stat({ bigint: true }), await statOf(file)) || await checked() !== file) throw new Error(unchanged)
+      altered = true
+      if (before) {
+        // All reads from the target used explicit positions, so this starts at zero. Preserve the inode, links and named streams.
+        await target.writeFile(content, 'utf8')
+        await target.truncate(Buffer.byteLength(content))
+        await target.sync()
+      } else {
+        await copy(backup, target)
+        await syncDir(path.dirname(file))
+      }
+    } catch (err) {
+      if (altered && target && backup) {
+        try {
+          if (before) await copy(backup, target)
+          else {
+            const identity = await target.stat({ bigint: true })
+            await target.close()
+            target = undefined
+            if (await checked() !== file || !sameFile(identity, await statOf(file))) throw new Error(unchanged)
+            await fs.unlink(file)
+            await syncDir(path.dirname(file))
+          }
+        } catch {
+          keep = true
+          this.tell()
+          throw new Error('The file write could not finish. A complete recovery copy was kept and the user has been notified.', { cause: err })
+        }
+      }
+      throw err
+    } finally {
+      try {
+        const [fileClose, backupClose] = await Promise.allSettled([target?.close(), backup?.close()])
+        if (backupClose.status === 'rejected') console.warn('Could not close the workspace write recovery copy', dir, backupClose.reason)
+        if (fileClose.status === 'rejected') {
+          if (ready) this.tell()
+          throw fileClose.reason
+        }
+        if (created && !keep) await clean(dir)
+      } finally {
+        this.active.delete(dir)
+      }
+    }
+  }
+}
+
+let writes = new WorkspaceWrites(path.join(os.tmpdir(), 'starbench-write-' + randomUUID()))
+export function useWorkspaceWrites(store: WorkspaceWrites): void { writes = store }
+export function writeWorkspaceFile(file: string, text: string, checked: () => Promise<string>, expected?: string): Promise<void> {
+  return writes.write(file, text, checked, expected)
+}

@@ -14,11 +14,14 @@
 import OpenAI from 'openai'
 import { routesByConversation } from '../../shared/types.ts'
 import type { ToolCall } from '../../shared/types.ts'
+import { ui } from '../../shared/ui-text.ts'
+import type { UiKey } from '../../shared/ui-text.ts'
+import { forInterface, forModel, InterfaceError } from '../interface-language.ts'
 import { fetchModelInfo, fetchPlanModelInfo, listModels, listPlanModels } from '../models.ts'
 import { DocumentsRefused, ImagesRefused, carriesDocuments, carriesImages, imageUrl, pdfUrl, refusesDocuments, refusesImages, userDocuments, userImages } from './attachments.ts'
 import { refusesEffort } from './effort.ts'
 import { newReply, replayOf, userText, withSearchNote, withToolResults } from './history.ts'
-import { ServiceError } from './types.ts'
+import { ProviderFailure, ServiceError, stopReason } from './types.ts'
 import type { Connection, ModelReply, ModelRequest, ProviderAdapter } from './types.ts'
 import { WebLog, responsesActivity } from './web-search.ts'
 
@@ -117,7 +120,7 @@ function summaryRefused(err: unknown): boolean {
 }
 
 /** What the error codes of ChatGPT plan usage mean. */
-const PLAN_ERRORS: Record<string, string> = {
+const PLAN_ERRORS: Record<string, UiKey> = {
   subscription_sharing_usage_limit_exceeded: 'The usage limit of your ChatGPT plan, or the limit set for this app, has been reached.',
   subscription_sharing_usage_unavailable: 'ChatGPT could not check the usage of your plan just now. Try again in a little while.',
   subscription_sharing_user_unavailable: 'ChatGPT plan usage is not available at the moment. Try again in a little while.',
@@ -129,7 +132,7 @@ const PLAN_ERRORS: Record<string, string> = {
   chatpass_v2_invalid_authorization_context: 'The sign-in does not include the permission this request needs.'
 }
 /** Refusals that come before a request is looked at, with no code to go by. */
-const PLAN_STATUS: Record<number, string> = {
+const PLAN_STATUS: Record<number, UiKey> = {
   401: 'ChatGPT did not accept the sign-in for this request.',
   403: 'ChatGPT does not allow plan usage for this request.',
   503: 'ChatGPT plan usage is not available at the moment. Try again in a little while.'
@@ -148,18 +151,22 @@ interface Failure {
  * of paying: the error is shown, with what the service said (code, request id) kept for looking it up.
  */
 function planFailure(failure: Failure): Error {
-  const known = (failure.code && PLAN_ERRORS[failure.code]) || (failure.status && PLAN_STATUS[failure.status])
-  const said = [
-    failure.code,
-    failure.param ? `in ${failure.param}` : '',
-    failure.status ? `HTTP ${failure.status}` : '',
-    failure.requestID ? `request ${failure.requestID}` : ''
-  ].filter(Boolean)
-  const detail = said.length ? ` (${said.join(', ')})` : ''
-  const text = `${known || (failure.message ?? 'The service reported that the request failed.')}${detail}`
-  if (failure.code === 'subscription_sharing_usage_limit_exceeded') return new ServiceError(text, 'chatgpt-usage', failure.status)
+  const known = (failure.code && Object.hasOwn(PLAN_ERRORS, failure.code) && PLAN_ERRORS[failure.code]) || (failure.status && PLAN_STATUS[failure.status])
+  const describe = (): string => {
+    const said = [
+      failure.code,
+      failure.param ? ui('in {0}', failure.param) : '',
+      failure.status ? `HTTP ${failure.status}` : '',
+      failure.requestID ? ui('request {0}', failure.requestID) : ''
+    ].filter(Boolean)
+    const detail = said.length ? ` (${said.join(', ')})` : ''
+    return (known ? ui(known) : failure.message ?? ui('The service reported that the request failed.')) + detail
+  }
+  const text = forModel(describe)
+  const page = forInterface(describe)
+  if (failure.code === 'subscription_sharing_usage_limit_exceeded') return new ServiceError(text, 'chatgpt-usage', failure.status, page)
   // The status stays readable: a 401 is what makes the caller try a newer token.
-  return Object.assign(new Error(text), failure.status ? { status: failure.status } : {})
+  return Object.assign(new ProviderFailure(text, page), failure.status ? { status: failure.status } : {})
 }
 
 /**
@@ -171,12 +178,13 @@ function tierRefused(err: unknown): boolean {
   return err instanceof OpenAI.APIError && err.status === 400 && /service_tier/i.test(`${err.param ?? ''} ${err.message}`)
 }
 
-function clientFor(connection: Connection): OpenAI {
+function clientFor({ connection, once }: Pick<ModelRequest, 'connection' | 'once'>): OpenAI {
   return new OpenAI({
+    fetchOptions: { redirect: 'manual' },
     apiKey: connection.apiKey,
     baseURL: connection.baseURL,
     // An error of plan usage means stop; trying again by itself is exactly what must not happen.
-    ...(connection.plan ? { maxRetries: 0 } : {})
+    ...(connection.plan || once ? { maxRetries: 0 } : {})
   })
 }
 
@@ -186,7 +194,7 @@ function clientFor(connection: Connection): OpenAI {
  */
 async function run(request: ModelRequest, withSummary: boolean, levelRefused?: string): Promise<ModelReply> {
   const { connection, signal } = request
-  const client = clientFor(connection)
+  const client = clientFor(request)
   const message = newReply(connection)
   const effort = connection.reasoningEffort
   const tools = responsesTools(request)
@@ -194,7 +202,7 @@ async function run(request: ModelRequest, withSummary: boolean, levelRefused?: s
   const web = new WebLog(message, request.onWebActivity)
   let streamed = false
   let ended = false
-  let stopped: string | undefined
+  let stopped: ReturnType<typeof stopReason> | undefined
 
   try {
     const wire = {
@@ -282,14 +290,14 @@ async function run(request: ModelRequest, withSummary: boolean, levelRefused?: s
           request.probe?.finished(reason ?? 'incomplete')
           stopped =
             reason === 'max_output_tokens'
-              ? 'The model ran out of output space before it finished.'
-              : `The service ended the reply early${reason ? ` (${reason})` : ''}.`
+              ? stopReason('The model ran out of output space before it finished.')
+              : reason ? stopReason('The service ended the reply early ({0}).', reason) : stopReason('The service ended the reply early.')
           break
         }
         case 'response.failed': {
           const error = event.response.error
           if (connection.plan) throw planFailure({ code: error?.code, message: error?.message })
-          throw new Error(error?.message ?? 'The service reported that the request failed.')
+          throw error?.message == null ? new InterfaceError(() => ui('The service reported that the request failed.')) : new Error(error.message)
         }
         case 'error':
           if (connection.plan) throw planFailure({ code: event.code, message: event.message, param: event.param })
@@ -297,7 +305,7 @@ async function run(request: ModelRequest, withSummary: boolean, levelRefused?: s
       }
     }
     // A reply counts only once the service has said it is complete; a stream that just stops is a lost connection.
-    if (!ended) throw new Error('The connection to the service ended before the reply was complete.')
+    if (!ended) throw new InterfaceError(() => ui('The connection to the service ended before the reply was complete.'))
   } catch (err) {
     // A stop request keeps whatever text arrived; unfinished tool calls are dropped.
     if (signal.aborted) return { message }
@@ -316,7 +324,7 @@ async function run(request: ModelRequest, withSummary: boolean, levelRefused?: s
     if (!streamed && carriesDocuments(request) && refusesDocuments(err)) throw new DocumentsRefused((err as Error).message)
     // The pictures were what the service turned down: the caller can send the message again with those told in words.
     if (!streamed && carriesImages(request) && refusesImages(err)) throw new ImagesRefused((err as Error).message)
-    if (connection.plan && err instanceof OpenAI.APIError) {
+    if (connection.plan && err instanceof OpenAI.APIError && !(err.status !== undefined && err.status >= 300 && err.status < 400)) {
       throw planFailure({ code: err.code, message: err.message, status: err.status, param: err.param, requestID: err.requestID })
     }
     throw err
@@ -327,7 +335,7 @@ async function run(request: ModelRequest, withSummary: boolean, levelRefused?: s
     if (item.type === 'function_call') calls.push({ id: item.call_id, name: item.name, arguments: item.arguments })
   }
   // Cut short, a tool call may be missing part of its arguments: it is kept out of the conversation.
-  if (stopped) return { message, stopped }
+  if (stopped) return { message, ...stopped }
   if (calls.length) message.tool_calls = calls
   if (message.origin && items.length) message.origin.replay = items
   return { message }

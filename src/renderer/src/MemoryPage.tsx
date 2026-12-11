@@ -21,18 +21,24 @@ import {
   findSensitive,
   lineOf,
   sensitiveLabels,
+  serviceMemoryMode,
   toSnapshotEntry
 } from '../../shared/memory.ts'
 import type { MemoryEntry, MemoryKind, MemoryListing, MemoryScope, MemoryState, ProviderMemoryMode } from '../../shared/memory.ts'
 import { estimateTokens, formatCount, formatTokens } from '../../shared/stats.ts'
 import { isLocalAddress } from '../../shared/types.ts'
 import type { ProviderInfo } from '../../shared/types.ts'
+import type { UiLanguage } from '../../shared/ui-language.ts'
+import { ui } from '../../shared/ui-text.ts'
 import { whenExact, whenText } from '../../shared/when.ts'
 import { ChevronLeftIcon, PlusIcon, WarningIcon, line } from './icons.tsx'
 import { memoryApi } from './memory-api.ts'
 import { Marked } from './MemoryNotice.tsx'
 import { Notice } from './Notice.tsx'
+import { sayFailure } from './OwnFiles.tsx'
 import { Slider } from './PluginControls.tsx'
+import { SETTINGS_TEXT } from './settings-text.ts'
+import { uiNodes } from './ui-nodes.tsx'
 import { errorText, isWindows, useNow } from './util.ts'
 import './MemoryPage.css'
 
@@ -82,7 +88,7 @@ export function MemoryNavButton({ pressed, onOpen }: { pressed: boolean; onOpen:
   return (
     <button type="button" className="sidebar-item" aria-pressed={pressed} onClick={onOpen}>
       <BrainIcon />
-      记忆
+      {ui('记忆')}
     </button>
   )
 }
@@ -105,21 +111,21 @@ export function MemoryFeatureRow({ onOpen }: { onOpen: () => void }) {
     <li className="row">
       <div className="row-main">
         <div className="row-title">
-          记忆
-          <span className="badge memory-kind-user" data-tip="应用自己的功能，不是插件">
-            内置功能
+          {ui('记忆')}
+          <span className="badge memory-kind-user" data-tip={ui('应用自己的功能，不是插件')}>
+            {ui('内置功能')}
           </span>
-          {state && <span className={`badge badge-${on ? 'active' : 'disabled'}`}>{on ? '运行中' : '未启用'}</span>}
+          {state && <span className={`badge badge-${state.unread ? 'waiting' : on ? 'active' : 'disabled'}`}>{state.unread ? ui('暂时读不到') : on ? ui('运行中') : ui('未启用')}</span>}
         </div>
-        <div className="row-desc">让模型跨对话记住关于你和项目的事，存在本机。</div>
-        <div className="row-meta">工具：{MEMORY_TOOLS.join('、')}</div>
-        <div className="row-meta">指令：{MEMORY_COMMANDS.join('、')}</div>
+        <div className="row-desc">{ui('让模型跨对话记住关于你和项目的事，存在本机。')}</div>
+        <div className="row-meta">{uiNodes('工具：{0}', MEMORY_TOOLS.join(ui('、')))}</div>
+        <div className="row-meta">{uiNodes('指令：{0}', MEMORY_COMMANDS.join(ui('、')))}</div>
         {error && <div className="row-error">{error}</div>}
       </div>
-      <button className="btn btn-small" onClick={onOpen} aria-label="打开记忆页">
-        打开
+      <button className="btn btn-small" onClick={onOpen} aria-label={ui('打开记忆页')}>
+        {ui('打开')}
       </button>
-      <input type="checkbox" role="switch" className="switch" checked={on} disabled={busy || !state} onChange={toggle} aria-label="启用记忆" />
+      <input type="checkbox" role="switch" className="switch" checked={on} disabled={busy || !state || state.unread} onChange={toggle} aria-label={ui('启用记忆')} />
     </li>
   )
 }
@@ -127,9 +133,9 @@ export function MemoryFeatureRow({ onOpen }: { onOpen: () => void }) {
 type View = 'global' | 'workspace' | 'all'
 
 const MODE_LABELS: Record<ProviderMemoryMode, { label: string; tip: string }> = {
-  rw: { label: '读写', tip: '模型看得到记忆，也能写入和删除' },
-  ro: { label: '只读', tip: '模型看得到记忆、能查细节，但不能写入或删除' },
-  off: { label: '不用', tip: '不把记忆发给这个服务，也不给它记忆的工具' }
+  rw: { get label() { return ui('读写') }, get tip() { return ui('模型看得到记忆，也能写入和删除') } },
+  ro: { get label() { return ui('只读') }, get tip() { return ui('模型看得到记忆、能查细节，但不能写入或删除') } },
+  off: { get label() { return ui('不用') }, get tip() { return ui('不把记忆发给这个服务，也不给它记忆的工具') } }
 }
 
 const keyOf = (entry: Pick<MemoryEntry, 'id' | 'scope' | 'workspace'>): string => `${entry.scope}:${entry.workspace ?? ''}:${entry.id}`
@@ -176,7 +182,7 @@ function MemoryForm({
   const place = entry?.workspace ?? workspace
   const sensitive = sensitiveLabels([...findSensitive(draft.text), ...findSensitive(draft.details)])
   const save = (): void => {
-    if (!draft.text.trim()) return setProblem('先写这条记忆的内容。')
+    if (!draft.text.trim()) return setProblem(ui('先写这条记忆的内容。'))
     setSaving(true)
     setProblem('')
     memoryApi
@@ -207,7 +213,7 @@ function MemoryForm({
     >
       <label className="memory-form-field">
         <span>
-          内容（一句话，尽量短）{' '}
+          {uiNodes('内容（一句话，尽量短）{0}', ' ')}
           <span className="memory-count" data-over={draft.text.length > TEXT_MAX ? '' : undefined}>
             {draft.text.length}/{TEXT_MAX}
           </span>
@@ -215,13 +221,13 @@ function MemoryForm({
         <input type="text" value={draft.text} maxLength={TEXT_MAX} autoFocus onChange={(e) => setDraft({ ...draft, text: e.target.value })} />
       </label>
       <label className="memory-form-field">
-        <span>细节（可选：为什么、怎么用）</span>
+        <span>{ui('细节（可选：为什么、怎么用）')}</span>
         <textarea rows={3} value={draft.details} maxLength={DETAILS_MAX} onChange={(e) => setDraft({ ...draft, details: e.target.value })} />
       </label>
-      {sensitive.length > 0 && <Notice>看起来有{sensitive.join('、')}：写入后，它会随每个请求发给模型服务。</Notice>}
+      {sensitive.length > 0 && <Notice>{uiNodes('看起来有{0}：写入后，它会随每个请求发给模型服务。', sensitive.join(ui('、')))}</Notice>}
       <div className="memory-form-row">
         <select
-          aria-label="类型"
+          aria-label={ui('类型')}
           value={draft.kind}
           onChange={(e) => {
             const kind = e.target.value as MemoryKind
@@ -236,28 +242,28 @@ function MemoryForm({
           ))}
         </select>
         <select
-          aria-label="范围"
+          aria-label={ui('范围')}
           value={draft.scope}
           onChange={(e) => {
             setScopeTouched(true)
             setDraft({ ...draft, scope: e.target.value as MemoryScope })
           }}
         >
-          <option value="global">全局</option>
+          <option value="global">{ui('全局')}</option>
           <option value="workspace" disabled={!place}>
-            {place ? `工作区：${workspaceName(place, names, isWindows)}` : '工作区（先选一个工作文件夹）'}
+            {place ? ui('工作区：{0}', workspaceName(place, names, isWindows)) : ui('工作区（先选一个工作文件夹）')}
           </option>
         </select>
-        <label data-tip="只发给本机或局域网里的模型">
+        <label data-tip={ui('只发给本机或局域网里的模型')}>
           <input type="checkbox" checked={draft.localOnly} onChange={(e) => setDraft({ ...draft, localOnly: e.target.checked })} />
-          只给本地模型用
+          {ui('只给本地模型用')}
         </label>
         <span className="memory-form-grow" />
         <button type="button" className="btn btn-small" onClick={onCancel}>
-          取消
+          {ui('取消')}
         </button>
         <button type="submit" className="btn btn-small btn-primary" disabled={saving}>
-          保存
+          {ui('保存')}
         </button>
       </div>
       {problem && (
@@ -274,6 +280,7 @@ export function MemoryPage({
   workspace,
   names,
   providers,
+  uiLanguage,
   focus,
   onBack
 }: {
@@ -281,6 +288,7 @@ export function MemoryPage({
   workspace: string
   names?: Readonly<Record<string, string>>
   providers: readonly ProviderInfo[]
+  uiLanguage: UiLanguage
   /** A note to show first: the one a notice was about. */
   focus: { id: string; scope: MemoryScope; workspace?: string } | null
   onBack: () => void
@@ -317,6 +325,14 @@ export function MemoryPage({
       if (event.type === 'changed') refresh()
     })
   }, [refresh])
+  /** It is not known what the person chose, so nothing else is shown in its place. */
+  const settingsUnread = state?.unread === true
+  // Notes that could not be read are asked for again, for as long as the page is open.
+  useEffect(() => {
+    if (!listing?.unread) return
+    const timer = setTimeout(refresh, 3000)
+    return () => clearTimeout(timer)
+  }, [listing, refresh])
   // The names of the conversations notes were written in.
   useEffect(() => {
     api.listSessions().then(
@@ -325,7 +341,7 @@ export function MemoryPage({
     )
   }, [])
   useEffect(() => {
-    if (state && budget === null) setBudget(state.budget)
+    if (state && !state.unread && budget === null) setBudget(state.budget)
   }, [state, budget])
   useEffect(
     () => () => {
@@ -369,9 +385,9 @@ export function MemoryPage({
       : view === 'workspace'
         ? [{ entries: own?.entries ?? [] }]
         : [
-            { title: '全局', entries: listing.global },
-            ...listing.workspaces.filter((w) => w.present).map((w) => ({ title: `工作区：${workspaceName(w.folder, names, isWindows)}`, entries: w.entries })),
-            ...listing.workspaces.filter((w) => !w.present).map((w) => ({ title: `已移除的工作区：${workspaceName(w.folder, names, isWindows)}`, entries: w.entries }))
+            { title: ui('全局'), entries: listing.global },
+            ...listing.workspaces.filter((w) => w.present).map((w) => ({ title: ui('工作区：{0}', workspaceName(w.folder, names, isWindows)), entries: w.entries })),
+            ...listing.workspaces.filter((w) => !w.present).map((w) => ({ title: ui('已移除的工作区：{0}', workspaceName(w.folder, names, isWindows)), entries: w.entries }))
           ]
   const shown = groups.map((group) => ({ ...group, entries: group.entries.filter(matches) })).filter((group) => group.entries.length > 0 || !group.title)
   const total = listing ? listing.global.length + listing.workspaces.reduce((sum, w) => sum + w.entries.length, 0) : 0
@@ -408,22 +424,22 @@ export function MemoryPage({
     memoryApi.undo(change).then(
       (did) => {
         setGone((now) => now.filter((g) => g.key !== key))
-        if (!did) setError('这条已经恢复不了了。')
+        if (!did) setError(ui('这条已经恢复不了了。'))
       },
-      (err) => setError(errorText(err))
+      (err) => setError(ui('这次没有恢复成，可以再试一次。{0}', errorText(err)))
     )
   }
 
   const sourceText = (entry: MemoryEntry): string => {
     const source = entry.source
     const parts: string[] = []
-    if (source?.user) parts.push('你自己写的')
+    if (source?.user) parts.push(ui('你自己写的'))
     else if (source?.conversation) {
-      parts.push(`来自「${titles.get(source.conversation) ?? '已删除的对话'}」`)
+      parts.push(ui('来自「{0}」', titles.get(source.conversation) ?? ui('已删除的对话')))
       const who = [source.providerName ?? source.provider, source.model].filter(Boolean).join(' · ')
-      if (who) parts.push(source.local ? `${who}（本地）` : who)
+      if (who) parts.push(source.local ? ui('{0}（本地）', who) : who)
     }
-    if (entry.byUser && !source?.user && entry.byUser > entry.created) parts.push('你改过')
+    if (entry.byUser && !source?.user && entry.byUser > entry.created) parts.push(ui('你改过'))
     return parts.join(' · ')
   }
 
@@ -431,26 +447,26 @@ export function MemoryPage({
   const lines = listing ? [...listing.global, ...listing.workspaces.flatMap((w) => w.entries)].map((entry) => estimateTokens(lineOf(toSnapshotEntry(entry)))) : []
   const lineWeight = lines.length >= 3 ? lines.reduce((sum, n) => sum + n, 0) / lines.length : USUAL_LINE
   const shownBudget = budget ?? state?.budget ?? 0
-  const budgetHint = `常见长度的记忆约 ${Math.floor((shownBudget - HEADS) / lineWeight)} 条；每条都写满 ${TEXT_MAX} 字时约 ${Math.floor((shownBudget - HEADS) / FULL_LINE)} 条。上下文小于 ${formatTokens(SMALL_CONTEXT)} 的模型按上下文的 ${Math.round(SMALL_SHARE * 100)}% 算。`
+  const budgetHint = ui('常见长度的记忆约 {0} 条；每条都写满 {1} 字时约 {2} 条。上下文小于 {3} 的模型按上下文的 {4}% 算。', Math.floor((shownBudget - HEADS) / lineWeight), TEXT_MAX, Math.floor((shownBudget - HEADS) / FULL_LINE), formatTokens(SMALL_CONTEXT), Math.round(SMALL_SHARE * 100))
   const changeBudget = (tokens: number): void => {
     setBudget(tokens)
     // Saved once the thumb rests, not at every step of the drag.
     if (saveBudget.current) clearTimeout(saveBudget.current)
     saveBudget.current = setTimeout(() => {
-      memoryApi.setBudget(tokens).catch((err) => setError(errorText(err)))
+      memoryApi.setBudget(tokens).catch((err) => sayFailure(err, setError))
     }, 400)
   }
   const setMode = (providerId: string, mode: ProviderMemoryMode): void => {
-    memoryApi.setProviderMode(providerId, mode).then(refresh, (err) => setError(errorText(err)))
+    memoryApi.setProviderMode(providerId, mode).then(refresh, (err) => sayFailure(err, setError))
   }
 
   const useText = (): string => {
     if (!use) return ''
     const name = use.provider.name
-    if (use.mode === 'off') return `${name} 设成了不用记忆，新对话不带记忆。`
-    const where = workspace ? '在这个工作区开新对话' : '开新对话'
-    const left = use.left ? `；另有 ${use.left} 条放不下，模型用 recall 仍查得到` : ''
-    return `${where}，${name} 会带上 ${use.listed.length} 条记忆，约 ${formatCount(use.tokens)} / ${formatCount(use.limit)} token${left}${use.mode === 'ro' ? '（只读）' : ''}。`
+    if (use.mode === 'off') return ui('{0} 设成了不用记忆，新对话不带记忆。', name)
+    const where = workspace ? ui('在这个工作区开新对话') : ui('开新对话')
+    const left = use.left ? ui('；另有 {0} 条放不下，模型用 recall 仍查得到', use.left) : ''
+    return ui('{0}，{1} 会带上 {2} 条记忆，约 {3} / {4} token{5}{6}。', where, name, use.listed.length, formatCount(use.tokens), formatCount(use.limit), left, use.mode === 'ro' ? ui('（只读）') : '')
   }
 
   const row = (entry: MemoryEntry) => {
@@ -479,24 +495,24 @@ export function MemoryPage({
               <Marked text={entry.text} matches={inText} />
             </span>
             {waiting && (
-              <span className="badge memory-pending" data-tip="模型写下的全局记忆。设为全局之前，只在写下它的工作区里用">
+              <span className="badge memory-pending" data-tip={ui('模型写下的全局记忆。设为全局之前，只在写下它的工作区里用')}>
                 <WarningIcon />
-                待确认
+                {ui('待确认')}
               </span>
             )}
             {risky.length > 0 && (
-              <span className="badge memory-risky" data-tip={`认出的：${sensitiveLabels(risky).join('、')}`}>
-                {secret ? '可能是密钥' : '可能有个人资料'}
+              <span className="badge memory-risky" data-tip={ui('认出的：{0}', sensitiveLabels(risky).join(ui('、')))}>
+                {secret ? ui('可能是密钥') : ui('可能有个人资料')}
               </span>
             )}
             {entry.localOnly && (
-              <span className="badge" data-tip="只发给本机或局域网里的模型">
-                仅本地
+              <span className="badge" data-tip={ui('只发给本机或局域网里的模型')}>
+                {ui('仅本地')}
               </span>
             )}
             {notListed(entry) && (
-              <span className="badge badge-waiting" data-tip="清单放不下：新对话的提示里没有它，模型用 recall 仍查得到">
-                未放入清单
+              <span className="badge badge-waiting" data-tip={ui('清单放不下：新对话的提示里没有它，模型用 recall 仍查得到')}>
+                {ui('未放入清单')}
               </span>
             )}
           </div>
@@ -504,7 +520,7 @@ export function MemoryPage({
             <div
               className="row-desc memory-details"
               data-open={open ? '' : undefined}
-              data-tip={open ? undefined : '点一下看全部'}
+              data-tip={open ? undefined : ui('点一下看全部')}
               onClick={() =>
                 setOpened((now) => {
                   const next = new Set(now)
@@ -519,30 +535,30 @@ export function MemoryPage({
           )}
           <div className="row-meta">
             {waiting
-              ? `全局（待确认，目前只在"${workspaceName(entry.origin ?? '', names, isWindows)}"里用）`
+              ? ui('全局（待确认，目前只在"{0}"里用）', workspaceName(entry.origin ?? '', names, isWindows))
               : entry.scope === 'global'
-                ? '全局'
-                : `工作区：${workspaceName(entry.workspace ?? '', names, isWindows)}`}{' '}
+                ? ui('全局')
+                : ui('工作区：{0}', workspaceName(entry.workspace ?? '', names, isWindows))}{' '}
             · <span data-tip={whenExact(entry.updated)}>{whenText(entry.updated, now)}</span>
             {sourceText(entry) && ` · ${sourceText(entry)}`}
-            {risky.length > 0 && ` · 记忆会随请求发给模型服务，${secret ? '建议删掉这条并更换 Key' : '建议删掉或改写这条'}`}
+            {risky.length > 0 && ui(' · 记忆会随请求发给模型服务，{0}', secret ? ui('建议删掉这条并更换 Key') : ui('建议删掉或改写这条'))}
           </div>
         </div>
         {waiting && (
           <button type="button" className="btn btn-small" onClick={() => confirm(entry)}>
-            设为全局
+            {ui('设为全局')}
           </button>
         )}
         {waiting && entry.origin && (
           <button type="button" className="btn btn-small" onClick={() => keepHere(entry)}>
-            只留在本工作区
+            {ui('只留在本工作区')}
           </button>
         )}
         <button type="button" className="btn btn-small" onClick={() => setEditing(key)}>
-          编辑
+          {ui('编辑')}
         </button>
         <button type="button" className="btn btn-small" onClick={() => remove(entry)}>
-          删除
+          {ui('删除')}
         </button>
       </li>
     )
@@ -556,46 +572,49 @@ export function MemoryPage({
   return (
     <>
       <header className="page-head">
-        <button className="btn btn-small page-back" onClick={onBack}>
+        <button className="btn btn-small page-back" lang={uiLanguage} onClick={onBack}>
           <ChevronLeftIcon />
-          返回对话
+          {SETTINGS_TEXT[uiLanguage].back}
         </button>
-        <h1 id="memory-title">记忆</h1>
+        <h1 id="memory-title">{ui('记忆')}</h1>
         {state && (
           <label className="memory-switch">
-            启用
+            {ui('启用')}
             <input
               type="checkbox"
               role="switch"
               className="switch"
               checked={state.enabled}
-              onChange={(e) => memoryApi.setEnabled(e.target.checked).catch((err) => setError(errorText(err)))}
-              aria-label="启用记忆"
+              disabled={settingsUnread}
+              onChange={(e) => memoryApi.setEnabled(e.target.checked).catch((err) => sayFailure(err, setError))}
+              aria-label={ui('启用记忆')}
             />
           </label>
         )}
       </header>
       <div className="page-body" ref={listRef}>
-        <Notice>记忆会随每个请求发给当前的模型服务。进行中的对话用的是它开始时的那一份，你在这里的改动从下一轮起生效。</Notice>
-        {state && !state.enabled && <Notice>记忆已关闭：不会发给模型，模型也不能写入或删除。已有的记忆还留在这里。</Notice>}
+        <Notice>{ui('记忆会随每个请求发给当前的模型服务。进行中的对话用的是它开始时的那一份，你在这里的改动从下一轮起生效。')}</Notice>
+        {settingsUnread && <Notice>{ui('记忆的设置现在读不到，所以先按关闭处理：不会发给模型，模型也不能写入或删除。读到后会自动恢复成你原来的设置，在那之前不能改。')}</Notice>}
+        {state && !state.enabled && !settingsUnread && <Notice>{ui('记忆已关闭：不会发给模型，模型也不能写入或删除。已有的记忆还留在这里。')}</Notice>}
+        {listing?.unread && <Notice>{ui('有些记忆的文件暂时打不开，所以下面没有列出来。它们还在，能打开后会自动显示。')}</Notice>}
         <div className="toolbar toolbar-wrap">
-          <div className="memory-views" role="tablist" aria-label="看哪些记忆">
+          <div className="memory-views" role="tablist" aria-label={ui('看哪些记忆')}>
             <button type="button" role="tab" aria-selected={view === 'global'} onClick={() => setView('global')}>
-              全局 {listing ? listing.global.length : ''}
+              {listing ? ui('全局 {0}', listing.global.length) : ui('全局 ')}
             </button>
             {workspace && (
               <button type="button" role="tab" aria-selected={view === 'workspace'} onClick={() => setView('workspace')}>
-                本工作区 · {workspaceName(workspace, names, isWindows)} {own ? own.entries.length : 0}
+                {uiNodes('本工作区 · {0} {1}', workspaceName(workspace, names, isWindows), own ? own.entries.length : 0)}
               </button>
             )}
             <button type="button" role="tab" aria-selected={view === 'all'} onClick={() => setView('all')}>
-              全部 {listing ? total : ''}
+              {listing ? ui('全部 {0}', total) : ui('全部 ')}
             </button>
           </div>
-          <input className="memory-search" type="search" placeholder="搜索记忆" value={query} onChange={(e) => setQuery(e.target.value)} aria-label="搜索记忆" />
+          <input className="memory-search" type="search" placeholder={ui('搜索记忆')} value={query} onChange={(e) => setQuery(e.target.value)} aria-label={ui('搜索记忆')} />
           <button type="button" className="btn btn-primary memory-add" onClick={() => setEditing('new')} disabled={editing === 'new'}>
             <PlusIcon />
-            添加记忆
+            {ui('添加记忆')}
           </button>
         </div>
         {error && (
@@ -614,16 +633,16 @@ export function MemoryPage({
           <ul className="rows">
             {goneHere.map((g) => (
               <li key={g.key} className="row memory-gone">
-                <span className="row-main">已删除「{g.entry.text}」</span>
+                <span className="row-main">{uiNodes('已删除「{0}」', g.entry.text)}</span>
                 <button type="button" className="btn btn-small" onClick={() => bringBack(g.key, g.change)}>
-                  撤销
+                  {ui('撤销')}
                 </button>
               </li>
             ))}
           </ul>
         )}
-        {listing && total === 0 && editing !== 'new' && <p className="hint">还没有记忆。模型会在对话里记下值得记住的事；你也可以点"添加记忆"自己写一条。</p>}
-        {listing && total > 0 && shown.every((group) => group.entries.length === 0) && <p className="hint">{query ? '没有找到包含这些字的记忆。' : '这里还没有记忆。'}</p>}
+        {listing && !listing.unread && total === 0 && editing !== 'new' && <p className="hint">{ui('还没有记忆。模型会在对话里记下值得记住的事；你也可以点"添加记忆"自己写一条。')}</p>}
+        {listing && total > 0 && (query || !listing.unread) && shown.every((group) => group.entries.length === 0) && <p className="hint">{query ? ui('没有找到包含这些字的记忆。') : ui('这里还没有记忆。')}</p>}
         {shown.map((group, i) => (
           <div key={group.title ?? i}>
             {group.title && <div className="memory-group-title">{group.title}</div>}
@@ -631,44 +650,49 @@ export function MemoryPage({
           </div>
         ))}
         <div className="memory-foot">
-          <span className="hint">{useText()}</span>
+          <span className="hint">{settingsUnread ? '' : useText()}</span>
           <button type="button" className="btn btn-small" onClick={() => memoryApi.openFolder().catch((err) => setError(errorText(err)))}>
-            打开记忆文件夹
+            {ui('打开记忆文件夹')}
           </button>
         </div>
 
-        <h2 className="page-group-title">设置</h2>
-        {state && (
-          <Slider label="清单上限（token）" hint={budgetHint} value={shownBudget} min={BUDGET_MIN} max={BUDGET_MAX} step={BUDGET_STEP} onChange={changeBudget} />
-        )}
-        <div className="setting-name">各模型服务</div>
-        {providers.map((provider) => {
-          const mode = state?.providers[provider.id] ?? 'rw'
-          const active = use?.provider.id === provider.id
-          const small = active && use!.limit < shownBudget
-          return (
-            <div key={provider.id} className="setting-row memory-provider">
-              <span className="setting-words">
-                <span className="setting-name">
-                  {provider.name}
-                  {isLocalAddress(provider.baseURL) && <span className="badge">本地</span>}
-                </span>
-                {small && (
-                  <span className="hint">
-                    {use!.window ? `上下文 ${formatTokens(use!.window)}：` : '不知道上下文多长：'}清单上限 {formatCount(use!.limit)} token，约 {Math.floor((use!.limit - HEADS) / lineWeight)} 条
+        {!settingsUnread && (
+          <>
+            <h2 className="page-group-title">{ui('设置')}</h2>
+            {state && (
+              <Slider label={ui('清单上限（token）')} hint={budgetHint} value={shownBudget} min={BUDGET_MIN} max={BUDGET_MAX} step={BUDGET_STEP} onChange={changeBudget} />
+            )}
+            <div className="setting-name">{ui('各模型服务')}</div>
+            {state?.defaultProviderOff && <p className="hint">{ui('原来的记忆设置文件找不到了。请逐个选择可以使用记忆的服务，其余服务会保持「不用」。')}</p>}
+            {providers.map((provider) => {
+              const mode = state ? serviceMemoryMode(state, provider.id) : 'rw'
+              const active = use?.provider.id === provider.id
+              const small = active && use!.limit < shownBudget
+              return (
+                <div key={provider.id} className="setting-row memory-provider">
+                  <span className="setting-words">
+                    <span className="setting-name">
+                      {provider.name}
+                      {isLocalAddress(provider.baseURL) && <span className="badge">{ui('本地')}</span>}
+                    </span>
+                    {small && (
+                      <span className="hint">
+                        {uiNodes('{0}清单上限 {1} token，约 {2} 条', use!.window ? ui('上下文 {0}：', formatTokens(use!.window)) : ui('不知道上下文多长：'), formatCount(use!.limit), Math.floor((use!.limit - HEADS) / lineWeight))}
+                      </span>
+                    )}
                   </span>
-                )}
-              </span>
-              <span className="memory-modes" role="group" aria-label={`${provider.name} 怎么用记忆`}>
-                {(['rw', 'ro', 'off'] as const).map((choice) => (
-                  <button key={choice} type="button" aria-pressed={mode === choice} data-tip={MODE_LABELS[choice].tip} disabled={!state} onClick={() => setMode(provider.id, choice)}>
-                    {MODE_LABELS[choice].label}
-                  </button>
-                ))}
-              </span>
-            </div>
-          )
-        })}
+                  <span className="memory-modes" role="group" aria-label={ui('{0} 怎么用记忆', provider.name)}>
+                    {(['rw', 'ro', 'off'] as const).map((choice) => (
+                      <button key={choice} type="button" aria-pressed={mode === choice} data-tip={MODE_LABELS[choice].tip} disabled={!state} onClick={() => setMode(provider.id, choice)}>
+                        {MODE_LABELS[choice].label}
+                      </button>
+                    ))}
+                  </span>
+                </div>
+              )
+            })}
+          </>
+        )}
       </div>
     </>
   )

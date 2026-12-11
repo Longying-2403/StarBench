@@ -29,3 +29,25 @@ export function sendsKeySafely(address: string): boolean {
   if (host.startsWith('[')) return /^\[(::1|f[cd][0-9a-f]{2}:.*|fe[89ab][0-9a-f]:.*)\]$/.test(host)
   return localIPv4(host)
 }
+
+/** Who answers an address: its scheme, host and port. None for what is no address of the web. */
+function originOf(address: unknown): string | undefined {
+  if (typeof address !== 'string') return undefined
+  try {
+    const origin = new URL(address).origin
+    return origin === 'null' ? undefined : origin
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Whether a token saved for the headers of one address may go to another: the same text, or one
+ * answered by the same place (scheme, host and port). A token is mostly that place's own, so it goes
+ * nowhere else unless it is given again.
+ */
+export function keyStaysWith(before: unknown, after: unknown): boolean {
+  if (typeof before === 'string' && before === after) return true
+  const from = originOf(before)
+  return from !== undefined && from === originOf(after)
+}

@@ -1,0 +1,99 @@
+/* 设置 → 模型 → 可用模型 (AvailableModels.tsx). The models take what the page has left and scroll
+   by themselves, so that the search above them and the box below them stay in view. styles.css
+   comes after this file and wins where two rules weigh the same: what has to hold against its
+   rules for the fields of the settings is weighted by the page it stands on. */
+.pick-page .pick-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.pick-page .pick-search {
+  flex: 1 1 200px;
+  min-width: 0;
+}
+.pick-page .pick-filter[aria-pressed='true'] {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.pick-page .pick-count {
+  flex: 1 1 160px;
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.pick-page .pick-error {
+  white-space: normal;
+}
+.pick-page .pick-list {
+  flex: 1 1 0;
+  /* In a low window the page scrolls as well, rather than leave the models no room. */
+  min-height: 180px;
+  margin: 0;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+  list-style: none;
+  overflow-y: auto;
+}
+.pick-page .pick-item {
+  display: flex;
+  align-items: center;
+  border-radius: 6px;
+}
+.pick-page .pick-item:hover {
+  background: var(--raised);
+}
+.pick-page .pick-row {
+  flex: 1;
+  flex-direction: row;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  min-height: 34px;
+  padding: 4px 8px;
+  cursor: pointer;
+}
+.pick-page .pick-row input {
+  flex-shrink: 0;
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: inherit;
+}
+.pick-page .pick-row:has(input:disabled) {
+  cursor: default;
+}
+.pick-page .pick-words {
+  flex: 1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 8px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+/* Without its tick a model does not show: it says so here. */
+.pick-page .pick-row input:not(:checked) ~ .pick-words .pick-name {
+  color: var(--muted);
+}
+.pick-page .pick-id {
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--muted);
+}
+.pick-page .pick-none {
+  padding: 8px;
+  font-size: 12px;
+  color: var(--muted);
+}
+/* On a line of its own, below the box it is about; none is kept for it while there is nothing to say. */
+.pick-page .pick-note {
+  flex: 1 1 100%;
+  margin: 0;
+}
+.pick-page .pick-note:empty {
+  display: none;
+}

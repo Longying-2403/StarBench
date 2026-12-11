@@ -7,6 +7,7 @@
 // Only Electron's types are used here, so that the menu is tested without it.
 
 import type { ContextMenuParams, MenuItemConstructorOptions } from 'electron'
+import { ui } from '../shared/ui-text.ts'
 
 /** Of a right-click, what its menu goes by. */
 export type MenuPlace = Pick<ContextMenuParams, 'isEditable' | 'selectionText' | 'editFlags' | 'misspelledWord' | 'dictionarySuggestions'>
@@ -30,8 +31,8 @@ export function contextMenu(place: MenuPlace, page: MenuPage, boxTakesPaste: boo
   const can = place.editFlags
   if (!place.isEditable) {
     return [
-      { role: 'copy', label: '复制', enabled: can.canCopy && place.selectionText.trim() !== '' },
-      { label: '粘贴到输入框', enabled: boxTakesPaste, click: () => page.pasteIntoBox() }
+      { role: 'copy', label: ui('复制'), enabled: can.canCopy && place.selectionText.trim() !== '' },
+      { label: ui('粘贴到输入框'), enabled: boxTakesPaste, click: () => page.pasteIntoBox() }
     ]
   }
   const suggestions: MenuItemConstructorOptions[] = place.misspelledWord
@@ -40,19 +41,19 @@ export function contextMenu(place: MenuPlace, page: MenuPage, boxTakesPaste: boo
   return [
     ...suggestions,
     ...(suggestions.length > 0 ? [{ type: 'separator' as const }] : []),
-    { role: 'undo', label: '撤销', enabled: can.canUndo },
-    { role: 'redo', label: '重做', enabled: can.canRedo },
+    { role: 'undo', label: ui('撤销'), enabled: can.canUndo },
+    { role: 'redo', label: ui('重做'), enabled: can.canRedo },
     { type: 'separator' },
-    { role: 'cut', label: '剪切', enabled: can.canCut },
-    { role: 'copy', label: '复制', enabled: can.canCopy },
-    { role: 'paste', label: '粘贴', enabled: can.canPaste },
+    { role: 'cut', label: ui('剪切'), enabled: can.canCut },
+    { role: 'copy', label: ui('复制'), enabled: can.canCopy },
+    { role: 'paste', label: ui('粘贴'), enabled: can.canPaste },
     { type: 'separator' },
-    { role: 'selectAll', label: '全选', enabled: can.canSelectAll }
+    { role: 'selectAll', label: ui('全选'), enabled: can.canSelectAll }
   ]
 }
 
 /** The message box, as the page draws it (Composer.tsx). */
-const BOX = '.composer textarea[aria-label="消息"]'
+const BOX = '.composer textarea[data-message-box]'
 
 /**
  * Run in the page: whether the message box can take a paste now. It is there, not greyed, and in

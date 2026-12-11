@@ -1,13 +1,16 @@
 import { useEffect, useRef, useState } from 'react'
 import type { KeyboardEvent } from 'react'
 import { startingEffort } from '../../shared/effort-defaults.ts'
+import { pickLists, showing } from '../../shared/model-picks.ts'
 import { providerLabel } from '../../shared/provider-choices.ts'
 import {
+  LOCAL_UNREACHED,
+  isLocalUnreachable,
+  serviceDisplayText,
   REASONING_EFFORTS,
   effortName,
   geminiSearchesWithTools,
   isGemini,
-  isLocalAddress,
   offersFastMode,
   routesByConversation,
   searchWorksAt,
@@ -15,17 +18,17 @@ import {
   webSearchService
 } from '../../shared/types.ts'
 import type { EffortLevel, ModelChoice, ModelInfo, ProviderInfo, ReasoningEffort, Settings, WebSearchService } from '../../shared/types.ts'
+import { ui } from '../../shared/ui-text.ts'
 import { BoltIcon, CheckIcon, ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, GlobeIcon, SettingsIcon } from './icons.tsx'
+import { useModelLists } from './model-lists.ts'
 import { Slider } from './Slider.tsx'
-import { errorText, roomStyle, useOutsidePress, usePopupPlace } from './util.ts'
-
-const api = window.harness
+import { roomStyle, useOutsidePress, usePopupPlace } from './util.ts'
 
 /**
  * What a stop of the slider is called. A level of thinking goes by the name its service gives
  * it (`effortName`); only "no thinking at all" is the app's own word.
  */
-const levelName = (level: EffortLevel, baseURL: string | undefined): string => (level === 'none' ? '关闭' : effortName(level, baseURL))
+const levelName = (level: EffortLevel, baseURL: string | undefined): string => (level === 'none' ? ui('关闭') : effortName(level, baseURL))
 
 /** The list gets a search field above this many models. */
 const SEARCH_THRESHOLD = 8
@@ -37,23 +40,23 @@ const SEARCH_BY: Record<WebSearchService, string> = { openai: 'OpenAI', xai: 'xA
  * Gemini 3 and later, billed for each search the model makes; its free tier has no search for them.
  */
 const SEARCH_COST: Record<WebSearchService, string> = {
-  openai: '每千次搜索 10 美元，另加 Token',
-  xai: '每千次搜索 5 美元，另加 Token',
-  anthropic: '每千次搜索 10 美元，读网页不另收费，都另加 Token',
-  deepseek: '搜索不按次收费，只算 Token',
-  google: '每月前 5,000 次搜索免费，之后每千次 14 美元，读网页不另收费，都另加 Token；免费层级的 API Key 不能用'
+  get openai() { return ui('每千次搜索 10 美元，另加 Token') },
+  get xai() { return ui('每千次搜索 5 美元，另加 Token') },
+  get anthropic() { return ui('每千次搜索 10 美元，读网页不另收费，都另加 Token') },
+  get deepseek() { return ui('搜索不按次收费，只算 Token') },
+  get google() { return ui('每月前 5,000 次搜索免费，之后每千次 14 美元，读网页不另收费，都另加 Token；免费层级的 API Key 不能用') }
 }
 
 /** Why the current model has no search to switch on, where there is more to say than that. */
 function noSearchReason(provider: ProviderInfo | undefined): string {
   if (provider && isGemini(provider.baseURL)) {
     // The search is on Gemini's own API, and there only with models that can have it together with the app's tools.
-    if (provider.kind !== 'gemini') return '要用 Gemini 原生接口连接，才能联网搜索'
-    if (provider.model && !geminiSearchesWithTools(provider.model)) return 'Gemini 2.5 及更早的模型不能一边联网搜索一边调用工具'
+    if (provider.kind !== 'gemini') return ui('要用 Gemini 原生接口连接，才能联网搜索')
+    if (provider.model && !geminiSearchesWithTools(provider.model)) return ui('Gemini 2.5 及更早的模型不能一边联网搜索一边调用工具')
   }
   // xAI has its search in the Responses format only.
-  if (provider && provider.kind === 'openai-chat' && routesByConversation(provider.baseURL)) return '要用 Responses 格式连接 xAI 才能联网搜索'
-  return '当前模型不支持联网搜索'
+  if (provider && provider.kind === 'openai-chat' && routesByConversation(provider.baseURL)) return ui('要用 Responses 格式连接 xAI 才能联网搜索')
+  return ui('当前模型不支持联网搜索')
 }
 
 /**
@@ -64,18 +67,6 @@ const PANE_HEIGHT = { effort: 130, models: 240 } as const
 
 /** The distance between the button and its card, at its largest: `.effort-panel` opens 16px below it or 8px above. */
 const PANEL_GAP = 16
-
-/** What is known about the models of one provider. */
-interface ModelList {
-  /** Null while the first answer is on its way. */
-  models: ModelChoice[] | null
-  error?: string
-}
-
-/** Model lists by provider, kept while the app runs so the list shows at once the next time. */
-const listCache = new Map<string, ModelChoice[]>()
-// The account is part of the key: what a ChatGPT plan offers differs from one account to the next.
-const cacheKey = (provider: ProviderInfo): string => `${provider.id}\n${provider.baseURL}\n${provider.account?.email ?? ''}`
 
 /**
  * The levels the slider offers for a model, lowest first. They follow the service when it says
@@ -117,7 +108,7 @@ export function ModelControl({
   const [pane, setPane] = useState<'effort' | 'models'>('effort')
   /** The stop under the pointer while the slider is dragged. */
   const [preview, setPreview] = useState<number | null>(null)
-  const [lists, setLists] = useState<Record<string, ModelList>>({})
+  const { lists, ask } = useModelLists()
   const [query, setQuery] = useState('')
   const rootRef = useRef<HTMLSpanElement>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
@@ -145,35 +136,35 @@ export function ModelControl({
   const displayed = stops[displayedAt]
   /** The levels are named as the service in use names them. */
   const named = (level: EffortLevel): string => levelName(level, active?.baseURL)
-  const stopName = (stop: EffortLevel | 'default'): string => (stop === 'default' ? '默认' : named(stop))
-  const levelText = displayed ? stopName(displayed) : '默认'
+  const stopName = (stop: EffortLevel | 'default'): string => (stop === 'default' ? ui('默认') : named(stop))
+  const levelText = displayed ? stopName(displayed) : ui('默认')
   // The top of the scale gets its own look, and the step below it a little of it.
   const fromTop = displayed && displayed !== 'default' && displayed !== 'none' && levels.length >= 3 ? stops.length - 1 - displayedAt : -1
 
-  const name = settings.model ? (modelInfo?.name ?? settings.model) : '选择模型'
+  const name = settings.model ? (modelInfo?.name ?? settings.model) : ui('选择模型')
   /** Faster answers for a higher price: a switch of the service's, there for some models only. */
   const fastOffered = active ? offersFastMode(active) : false
   const fastOn = fastOffered && settings.fastMode
-  const fastCost = active?.auth === 'chatgpt' ? '消耗的套餐用量约为 2 倍' : '价格约为 2 倍'
+  const fastCost = active?.auth === 'chatgpt' ? ui('消耗的套餐用量约为 2 倍') : ui('价格约为 2 倍')
   const fastText = !fastOffered
-    ? '当前模型不支持 Fast Mode'
+    ? ui('当前模型不支持 Fast Mode')
     : fastOn
-      ? `Fast Mode 已开启：回答更快，${fastCost}。点击关闭`
-      : `开启 Fast Mode：回答更快，${fastCost}`
+      ? ui('Fast Mode 已开启：回答更快，{0}。点击关闭', fastCost)
+      : ui('开启 Fast Mode：回答更快，{0}', fastCost)
   /** The service's own web search: a switch for the models whose service has one. */
   const searchService = active ? webSearchService(active) : undefined
   // DeepSeek's search cannot go out while thinking is off (`searchWorksAt`): the switch stays as it was, and the search waits.
   const searchHeld = Boolean(searchService) && !searchWorksAt(searchService, effort)
   const searchOn = Boolean(searchService) && settings.webSearch && !searchHeld
-  const searchCost = searchService === 'openai' && active?.auth === 'chatgpt' ? '算在 ChatGPT 套餐额度里' : searchService ? SEARCH_COST[searchService] : ''
-  const searchWhat = searchService ? `模型用 ${SEARCH_BY[searchService]} 自带的搜索查网页、读网页，${searchCost}` : ''
+  const searchCost = searchService === 'openai' && active?.auth === 'chatgpt' ? ui('算在 ChatGPT 套餐额度里') : searchService ? SEARCH_COST[searchService] : ''
+  const searchWhat = searchService ? ui('模型用 {0} 自带的搜索查网页、读网页，{1}', SEARCH_BY[searchService], searchCost) : ''
   const searchText = !searchService
     ? noSearchReason(active)
     : searchHeld
-      ? `${SEARCH_BY[searchService]} 关闭思考时不能联网搜索${settings.webSearch ? '，打开思考后会照常搜索' : ''}`
+      ? ui('{0} 关闭思考时不能联网搜索{1}', SEARCH_BY[searchService], settings.webSearch ? ui('，打开思考后会照常搜索') : '')
       : searchOn
-        ? `联网搜索已开启：${searchWhat}。点击关闭`
-        : `开启联网搜索：${searchWhat}`
+        ? ui('联网搜索已开启：{0}。点击关闭', searchWhat)
+        : ui('开启联网搜索：{0}', searchWhat)
   // Faster answers show as particles streaming through the slider, at every level. Without them,
   // only the top of the scale has particles, and those twinkle where they are.
   const sparks = displayedAt < 0 ? 'none' : fastOn ? 'stream' : fromTop === 0 ? 'still' : 'none'
@@ -187,26 +178,10 @@ export function ModelControl({
   }
   useOutsidePress(open, rootRef, () => close(false))
 
-  /** Asks every provider that can be used for its models; what was learned before shows meanwhile. */
-  const loadLists = (): void => {
-    for (const provider of settings.providers) {
-      if (!provider.ready) continue
-      const key = cacheKey(provider)
-      setLists((all) => ({ ...all, [provider.id]: { models: listCache.get(key) ?? null } }))
-      api.listModels(provider.id).then(
-        (models) => {
-          listCache.set(key, models)
-          setLists((all) => ({ ...all, [provider.id]: { models } }))
-        },
-        (err) => setLists((all) => ({ ...all, [provider.id]: { models: listCache.get(key) ?? [], error: errorText(err) } }))
-      )
-    }
-  }
-
   const showModels = (): void => {
     setQuery('')
     setPane('models')
-    loadLists()
+    ask(settings.providers)
   }
 
   // The keyboard starts where the pane's main control is.
@@ -235,15 +210,83 @@ export function ModelControl({
     target.scrollIntoView({ block: 'nearest' })
   }
 
-  /** The models to show for a provider: what the service lists, with the model in use always among them. */
-  const choicesOf = (provider: ProviderInfo): ModelChoice[] => {
-    const listed = lists[provider.id]?.models ?? []
-    const all = provider.model && !listed.some((m) => m.id === provider.model) ? [{ id: provider.model }, ...listed] : listed
-    const needle = query.trim().toLowerCase()
-    return needle ? all.filter((m) => m.id.toLowerCase().includes(needle) || m.name?.toLowerCase().includes(needle)) : all
+  const needle = query.trim().toLowerCase()
+  const matches = (model: ModelChoice): boolean => !needle || model.id.toLowerCase().includes(needle) || Boolean(model.name?.toLowerCase().includes(needle))
+  /** Each provider with the models that show, and those only the search finds (shared/model-picks.ts). */
+  const groups = settings.providers.map((provider) => ({
+    provider,
+    list: lists[provider.id],
+    label: providerLabel(provider, settings.providers),
+    ...(provider.ready
+      ? pickLists(provider, lists[provider.id]?.models ?? null, provider.id === settings.activeProviderId ? settings.model : undefined)
+      : { shown: [], rest: [] })
+  }))
+  const total = groups.reduce((sum, group) => sum + group.shown.length + group.rest.length, 0)
+  /** What the search finds among the models without a tick. They come last, each with the name of its service. */
+  const others = needle ? groups.flatMap(({ provider, label, rest }) => rest.filter(matches).map((choice) => ({ provider, label, choice }))) : []
+
+  const option = (provider: ProviderInfo, choice: ModelChoice, unticked?: string) => {
+    const current = provider.id === settings.activeProviderId && choice.id === settings.model
+    // The model in use stays where it is without a tick, and goes once another one is used.
+    const tag = unticked ?? (current && !showing(provider.picks)(choice.id) ? ui('没勾选') : '')
+    return (
+      <button
+        key={`${provider.id}\n${choice.id}`}
+        type="button"
+        className={unticked === undefined ? 'model-option' : 'model-option model-option-other'}
+        aria-current={current ? 'true' : undefined}
+        data-tip={choice.id}
+        onClick={() => {
+          // The one in use as well: it may only have come with the conversation, and new chats have it once it is picked.
+          onSelectModel(provider.id, choice.id)
+          setQuery('')
+          setPane('effort')
+        }}
+      >
+        <span className="model-option-name">{choice.name ?? choice.id}</span>
+        {tag && <span className="model-option-tag">{tag}</span>}
+        {current && <CheckIcon />}
+      </button>
+    )
   }
 
-  const total = settings.providers.reduce((sum, p) => sum + (lists[p.id]?.models?.length ?? 0), 0)
+  /** A provider's part of the list: its name, what there is to say, and its models. Null where there is nothing of it to show. */
+  const group = ({ provider, list, label, shown }: (typeof groups)[number]) => {
+    const choices = shown.filter(matches)
+    const notes: { text: string; error?: string }[] = []
+    if (needle) {
+      // A search shows what it found, and who it is of.
+      if (choices.length === 0) return null
+    } else if (!provider.ready) {
+      notes.push({ text: provider.auth !== 'chatgpt' ? ui('还没有填写 API Key') : provider.account?.signedIn ? ui('还没有启用套餐额度') : ui('还没有登录') })
+    } else {
+      // Nothing of it is ticked: it is not in the list, whatever there is to say of it.
+      if (provider.picks?.shown?.length === 0 && choices.length === 0) return null
+      if (list?.error) {
+        // Anything but a server of one's own that was not started is for the tip, and for 设置 → 模型.
+        notes.push({ text: isLocalUnreachable(list.error) ? ui(LOCAL_UNREACHED) : ui('无法获取模型列表'), error: serviceDisplayText(list.error) })
+      } else if (choices.length === 0 && list) {
+        notes.push({
+          text: !list.models ? ui('正在获取模型列表…') : provider.picks?.shown ? ui('服务不再列出勾过的模型，请在设置里重新勾选') : ui('服务没有列出模型，请在设置里填写模型名')
+        })
+      }
+    }
+    return (
+      <div key={provider.id} role="group" aria-label={label}>
+        {/* Several sign-ins with an OpenAI account come with the same name: each says whose it is. */}
+        <div className="model-group">{label}</div>
+        {notes.map((note) => (
+          <div key={note.text} className={note.error ? 'model-note model-note-error' : 'model-note'} data-tip={note.error}>
+            {note.text}
+          </div>
+        ))}
+        {choices.map((choice) => option(provider, choice))}
+      </div>
+    )
+  }
+  const listedGroups = groups.map(group).filter(Boolean)
+  /** A service has yet to say what it lists: that nothing was found is then not the last word. */
+  const awaited = groups.some(({ list }) => list && !list.models && !list.error)
 
   const effortPane = (
     <>
@@ -261,7 +304,7 @@ export function ModelControl({
         </button>
         <div className="effort-heading">
           <div className="effort-level-name">{levelText}</div>
-          <button type="button" className="effort-model-name" data-tip={`切换模型（当前：${settings.model}）`} onClick={showModels}>
+          <button type="button" className="effort-model-name" data-tip={ui('切换模型（当前：{0}）', settings.model)} onClick={showModels}>
             <span>{name}</span>
             <ChevronRightIcon />
           </button>
@@ -271,7 +314,7 @@ export function ModelControl({
           type="button"
           className="icon-btn web-toggle"
           disabled={!searchService || searchHeld}
-          aria-label="联网搜索"
+          aria-label={ui('联网搜索')}
           aria-pressed={searchService && !searchHeld ? searchOn : undefined}
           data-tip={searchText}
           onClick={() => onWebSearchChange(!searchOn)}
@@ -282,8 +325,8 @@ export function ModelControl({
       <Slider
         stops={stops.map(stopName)}
         index={index}
-        label="思考强度"
-        emptyText="默认"
+        label={ui('思考强度')}
+        emptyText={ui('默认')}
         sparks={sparks}
         onPreview={setPreview}
         // The stop the slider stands on is the one in force; any other is a choice, "nothing chosen" among them.
@@ -296,14 +339,14 @@ export function ModelControl({
     <>
       <div className="effort-head effort-head-models">
         {settings.model ? (
-          <button type="button" className="icon-btn" aria-label="返回" data-tip="返回" onClick={() => setPane('effort')}>
+          <button type="button" className="icon-btn" aria-label={ui('返回')} data-tip={ui('返回')} onClick={() => setPane('effort')}>
             <ChevronLeftIcon />
           </button>
         ) : (
           <span />
         )}
-        <div className="model-pane-title">切换模型</div>
-        <button type="button" className="icon-btn" aria-label="管理模型服务" data-tip="管理模型服务" onClick={() => (close(false), onOpenSettings())}>
+        <div className="model-pane-title">{ui('切换模型')}</div>
+        <button type="button" className="icon-btn" aria-label={ui('管理模型服务')} data-tip={ui('管理模型服务')} onClick={() => (close(false), onOpenSettings())}>
           <SettingsIcon />
         </button>
       </div>
@@ -312,59 +355,23 @@ export function ModelControl({
           className="model-search"
           type="text"
           role="searchbox"
-          aria-label="搜索模型"
-          placeholder="搜索模型"
+          aria-label={ui('搜索模型')}
+          placeholder={ui('搜索模型')}
           value={query}
           onChange={(e) => setQuery(e.target.value)}
         />
       )}
       <div className="model-list">
-        {settings.providers.map((provider) => {
-          const list = lists[provider.id]
-          const choices = choicesOf(provider)
-          return (
-            <div key={provider.id} role="group" aria-label={providerLabel(provider, settings.providers)}>
-              {/* Several sign-ins with an OpenAI account come with the same name: each says whose it is. */}
-              <div className="model-group">{providerLabel(provider, settings.providers)}</div>
-              {!provider.ready && (
-                <div className="model-note">
-                  {provider.auth !== 'chatgpt' ? '还没有填写 API Key' : provider.account?.signedIn ? '还没有启用套餐额度' : '还没有登录'}
-                </div>
-              )}
-              {provider.ready && list?.models === null && choices.length === 0 && <div className="model-note">正在获取模型列表…</div>}
-              {list?.error && (
-                <div className="model-note model-note-error" data-tip={list.error}>
-                  {/* A server on one's own machine is usually just not running. */}
-                  {isLocalAddress(provider.baseURL) ? '连不上，本地的模型服务启动了吗？' : '无法获取模型列表'}
-                </div>
-              )}
-              {provider.ready && list?.models && choices.length === 0 && !list.error && (
-                <div className="model-note">{query.trim() ? '没有匹配的模型' : '服务没有列出模型，请在设置里填写模型名'}</div>
-              )}
-              {provider.ready &&
-                choices.map((choice) => {
-                  const current = provider.id === settings.activeProviderId && choice.id === settings.model
-                  return (
-                    <button
-                      key={choice.id}
-                      type="button"
-                      className="model-option"
-                      aria-current={current ? 'true' : undefined}
-                      data-tip={choice.id}
-                      onClick={() => {
-                        if (!current) onSelectModel(provider.id, choice.id)
-                        setQuery('')
-                        setPane('effort')
-                      }}
-                    >
-                      <span className="model-option-name">{choice.name ?? choice.id}</span>
-                      {current && <CheckIcon />}
-                    </button>
-                  )
-                })}
-            </div>
-          )
-        })}
+        {listedGroups}
+        {others.length > 0 && (
+          <div role="group" aria-label={ui('没勾选的')}>
+            <div className={listedGroups.length > 0 ? 'model-group model-group-others' : 'model-group'}>{ui('没勾选的')}</div>
+            {others.map(({ provider, label, choice }) => option(provider, choice, label))}
+          </div>
+        )}
+        {listedGroups.length === 0 && others.length === 0 && (
+          <div className="model-note">{awaited ? ui('正在获取模型列表…') : needle ? ui('没有匹配的模型') : ui('没有可用的模型，点右上角的按钮去勾选')}</div>
+        )}
       </div>
     </>
   )
@@ -378,12 +385,12 @@ export function ModelControl({
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-label={
-          settings.model ? `模型 ${name}，思考强度 ${levelText}${fastOn ? '，Fast Mode 已开启' : ''}${searchOn ? '，联网搜索已开启' : ''}，点击调整` : '选择模型'
+          settings.model ? ui('模型 {0}，思考强度 {1}{2}{3}，点击调整', name, levelText, fastOn ? ui('，Fast Mode 已开启') : '', searchOn ? ui('，联网搜索已开启') : '') : ui('选择模型')
         }
         data-tip={
           settings.model
-            ? `模型：${settings.model}\n思考强度：${levelText}${fastOn ? '\nFast Mode：已开启' : ''}${searchOn ? '\n联网搜索：已开启' : ''}（从下一条消息开始生效）`
-            : '选择模型'
+            ? ui('模型：{0}\n思考强度：{1}{2}{3}（从下一条消息开始生效）', settings.model, levelText, fastOn ? ui('\nFast Mode：已开启') : '', searchOn ? ui('\n联网搜索：已开启') : '')
+            : ui('选择模型')
         }
         onClick={() => {
           if (open) return close(false)
@@ -412,7 +419,7 @@ export function ModelControl({
         <div
           className="effort-panel"
           role="dialog"
-          aria-label={pane === 'effort' ? '调整思考强度' : '切换模型'}
+          aria-label={pane === 'effort' ? ui('调整思考强度') : ui('切换模型')}
           data-peak={pane === 'effort' && fromTop === 0 ? '' : undefined}
           data-side={place.side}
           style={roomStyle(place)}

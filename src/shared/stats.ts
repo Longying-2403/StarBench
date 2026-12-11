@@ -4,6 +4,7 @@
 // to a service: the adapters hand over what a service said, and this puts it into one shape.
 
 import type { ProviderKind } from './types.ts'
+import { ui } from './ui-text.ts'
 
 /**
  * What one request cost, in the app's own terms. A number the service did not tell is left out,
@@ -547,12 +548,12 @@ export function contextView(context: ContextUse, window?: number, thinks = false
 export function formatDuration(ms: number): string {
   const seconds = Math.max(0, ms) / 1000
   // Shorter than a tenth of a second would read as nothing at all in seconds.
-  if (seconds < 0.0995) return seconds === 0 ? '0 秒' : `${Math.max(1, Math.round(seconds * 1000))} 毫秒`
-  if (seconds < 59.95) return `${seconds.toFixed(1)} 秒`
+  if (seconds < 0.0995) return seconds === 0 ? ui('0 秒') : ui('{0} 毫秒', Math.max(1, Math.round(seconds * 1000)))
+  if (seconds < 59.95) return ui('{0} 秒', seconds.toFixed(1))
   const whole = Math.round(seconds)
   const two = (n: number): string => String(n).padStart(2, '0')
-  if (whole < 3600) return `${Math.floor(whole / 60)} 分 ${two(whole % 60)} 秒`
-  return `${Math.floor(whole / 3600)} 小时 ${two(Math.floor((whole % 3600) / 60))} 分`
+  if (whole < 3600) return ui('{0} 分 {1} 秒', Math.floor(whole / 60), two(whole % 60))
+  return ui('{0} 小时 {1} 分', Math.floor(whole / 3600), two(Math.floor((whole % 3600) / 60)))
 }
 
 /** A number of tokens in short: 940, 6.1K, 133K, 1.5M. */

@@ -8,7 +8,145 @@
 
 StarBench 的变化，最新的在最上面。版本写作 `0.1.0-r.N`：`0.1.0` 在 Beta 测试结束之前不变，`r.N` 是第几次修改。2026-11-24 以前写作 `0.1.0-rN`，r 和数字之间没有点；这份日志里已经统一成现在的写法。r.8 以前的修订（r.1 到 r.7）没有记下各自对应的提交，所以按日期列出。
 
-[r.14](#010-r142026-11-27) · [r.13](#010-r132026-11-25) · [r.12](#010-r122026-11-24) · [r.11](#010-r112026-11-24) · [r.10](#010-r102026-11-24) · [r.9](#010-r92026-11-23) · [r.8](#010-r82026-11-23) · [2026-11-22](#2026-11-22) · [2026-11-21](#2026-11-21)
+[r.16](#010-r162026-12-11) · [r.15](#010-r152026-12-04) · [r.14](#010-r142026-11-27) · [r.13](#010-r132026-11-25) · [r.12](#010-r122026-11-24) · [r.11](#010-r112026-11-24) · [r.10](#010-r102026-11-24) · [r.9](#010-r92026-11-23) · [r.8](#010-r82026-11-23) · [2026-11-22](#2026-11-22) · [2026-11-21](#2026-11-21)
+
+### 0.1.0-r.16（2026-12-11）
+
+0.1.0-r.15 没有单独发布，它的改动（下面 0.1.0-r.15 一节）和这一版一起发布。还在用 0.1.0-r.14 的话，请尽快更新；更新以前，请照[已知问题](KNOWN_ISSUES.md)里各条的临时解决方案做。
+
+#### 安全
+
+下面括号里的编号都在[已知问题](KNOWN_ISSUES.md)里。
+
+- **对话移到别的工作区以后，"本次会话不再询问"选过的都要重新允许**：在新的文件夹里会重新问你，移回原来的工作区也一样。只有 0.1.0-r.15 有这个问题，发布过的版本都没有。（S77）
+- **模型服务重定向时，不再把对话内容带到新地址**：连接 OpenAI、Anthropic 格式的服务时不跟随重定向，收到重定向就停下，并说明原因。（S78）
+- **记忆的设置文件不见时，记忆不再自己打开**：设置文件不在时，应用马上写下一份；记忆里已经有内容时，记忆先关着，每个服务也都先当成"不用"，记忆页会提示你逐个选择可以使用记忆的服务。（S45）
+- **只给本地模型用的记忆，不再跟着对话发给云端的服务**：不能给某个服务看的内容进了对话以后，换到这个服务时，它从你的下一条消息看起；前面的消息照旧都在，对话里有一行说明。设成"不用"记忆的服务也一样。修好以后还留着的几处限制，写在已知问题里。0.1.0-r.11 到 0.1.0-r.14 都有这个问题。（S83）
+- **MCP 和插件工具的"本次会话不再询问"，换过服务器或插件以后要重新允许**：载入、保存 MCP 的配置或者重新连接时，清掉每个对话里 MCP 工具的批准；别的插件占用同名工具时会重新问；插件文件夹的名字碰巧和应用内部用的名字相同时，它的工具也不再被当成应用自带的。0.1.0-r.14 也有这个问题。（S85）
+- **一轮进行中你改过的记忆，模型再改它、删它时会再问你**：改动真正落下去的那一刻再看一次这条记忆，和问你时给你看的不一样就再问。0.1.0-r.14 也有这个问题。（S86）
+- **确认框里的命令照原样显示**：代码字体不再把 `<=` 画成 ≤、`!=` 画成 ≠，确认框、悬停提示和回答里的代码都一个字一个字照原样显示。0.1.0-r.14 也有这个问题。（S90）
+- **确认框只出现在它自己的对话里**：离开那个对话就看不到它。别的对话在等你确认时，右上角会有一条蓝色提示，点"打开对话"就过去；提示本身不会替你允许。
+- **应用给 git 准备的空文件夹，每次用之前都确认它是真的文件夹、里面是空的**：不是的话就拒绝并说明原因，不删里面的东西。这是加固，不算漏洞。
+- **还没修的**：远程 MCP 服务器把请求转到别的地址时，你给它填的请求头可能跟着过去（S91）；回答里看不见的字符，界面上不标出来，复制时也原样带走（S93）。临时解决方案见[已知问题](KNOWN_ISSUES.md)。
+
+#### 新增
+
+- **界面语言**：在"设置 → 通用 → 界面语言"里可以选简体中文、繁體中文或 English，选了立即生效，重启后也保留。内置 Skill 的说明和内置插件"调试面板"目前只有简体中文。
+- **MCP 和 Skills 移到"插件"页**："插件"页分成插件、MCP、Skills 三个标签，"设置"里不再有 MCP 和 Skills。
+  - MCP 每个服务器一行，写着启动时间、工具、大约占多少 token，可以单独开关和编辑。
+  - 添加时可以填本地进程或远程服务的表单，可以粘贴别的应用里的配置（也认 VS Code 的 `servers`），也可以直接编辑 `mcp.json`。粘贴时每个服务器下面会写出要运行的命令或网址，看不见的字符用红框标出，看清楚再添加。
+  - 环境变量和请求头的值不再显示出来：表单里写"已加密保存"，直接编辑 `mcp.json` 时写作 `<已加密>`，保存时原样保留。远程服务的网址换到别的主机、端口或协议时，已保存的请求头不会发过去，要重新填写。
+  - Skills 标签可以按名字和说明搜索。
+- **文字大小和字体**：在"设置 → 外观"里可以调文字大小、字体和代码字体，带预览。
+- **自己消息下面的按钮**：鼠标移到自己发的消息上，下面会出现"重新发送""修改""复制"。
+- **复制一轮回答**：每一轮结尾的时间旁边，鼠标移上去会出现"复制"，复制这一轮模型写的全部文字（Markdown），不含思考和工具结果。
+- **操作折叠**：一轮里连着的工具调用满 3 个时收成一行，例如"5 个操作　读取文件 3 · 列出目录 1 · 搜索 1　完成"，点开就是原来的每一行。这一轮还在进行时是展开的；有失败、被拒或取消的组会自己展开。联网搜索和有文字的回复不会收进去。
+- **长消息折叠**：自己发的很长的消息只显示开头，点一下展开全文。只影响显示，发给模型的内容不变。
+- **归档分类**（GitHub Issue #6）：对话菜单里"归档"下面多了"归档到…"，可以选已有的分类，或者起个新名字。"已归档"里按分类分组，分类按名字排，可以折叠，右边是数量；没放进分类的在最下面的"未分类"。已归档的对话可以"移到分类…"或选"不分类"；分类标题有自己的菜单，可以重命名，删除分类要点两次，只解散这一组，不删对话。
+- **用量日历**："设置 → 用量"里多了近半年每天用量的日历，以及活跃天数、活跃日平均、用得最多的一天、连续使用天数四个数字；鼠标指到某一天，会写出当天各服务、各模型的用量。
+- **点开自己发出去的图片和文件**：图片和文本文件在窗口里看，其他文件用系统默认的程序打开，或者在文件夹里选中。
+
+#### 改进
+
+- **对话标题在顶栏**：对话页顶栏写的是对话标题，点一下就能改名；不再显示工作文件夹的完整路径，完整路径在输入框上方文件夹名的提示里。
+- **读文件会分段**（GitHub Issue #4）：文件太长被截断，或者读到指定的行数为止时，会写明一共多少行、这次读到哪里、下次从哪一行接着读。
+- **读文件工具碰到不是文字的文件，直接说明读不了**（GitHub Issue #5，B88）：Word、PDF、Excel、压缩包、图片、程序这类文件，不再把几万字的乱码放进对话，只告诉模型这是什么文件、读不了，以及可以怎么办。GBK、Big5 这类文字文件照常能读。
+- **添加模型拿不到内容的文件时会提示**（GitHub Issue #5，B89）：加 Word、压缩包这类文件，或者当前模型收不到原文的 PDF 时，右上角会提示"模型只会拿到文件的位置"，输入框里这类文件的图标是黄色三角。PDF 发给 Claude、Gemini、GPT 的官方接口时不提示。
+- **xAI 默认用 Responses API**：新添加 xAI 时，接口类型默认是"OpenAI（Responses API）"，已经存好的不变；xAI 的文档也建议这样，联网搜索也只有这种接口能用。"设置 → 模型"的服务列表里，名字后面不再写"使用中"。
+- **确认框里的长命令只剩一个滚动条**。
+- **设置页的说明更短**："关于""通用""用量""插件"几页的说明改短了；"通用"里较长的说明折成一行，点"详细"看全文。检查更新时 GitHub 会看到这台电脑的网络地址、DeepSeek 余额什么时候自动查询，这两句照旧写着。
+- **默认字体**：电脑上有思源黑体（Noto Sans）时，默认字体用它，繁體界面用它的繁體版，标点居中。没有这套字体时，简体和英文界面和以前一样，繁體界面的中文改用微軟正黑體。代码里的中文不再用新宋体。
+- **关于页**：只在标题旁留一个 Beta 标记；GitHub 仓库、问题提交、作者改成图标加名字的链接；"参与测试的团队"改成"星空计划 Team Project Stars"，链到 https://projectstars.net。
+- 应用自己运行 git 时用的固定设置里，有一项现在也交给模型用"执行命令"运行的 git（只在 Windows 上），以及应用启动的本地 MCP 服务器（见 README 的"应用运行 git 的方式"）。给模型看的"执行命令"说明里也写明了这是 StarBench 设的，不代表你自己的 git 设置。
+
+#### 修复
+
+- **模型修改不是 UTF-8 的文件时，会弄坏文件里的文字**（B79）：编辑文件（edit_file）遇到这样的文件（例如 GBK、Big5 编码的中文文件）就拒绝修改，文件原样不动，并说明原因；读取文件（read_file）读到这样的文件时，先写明它不是 UTF-8，提醒模型不要修改它，也不要照读到的内容写回去。写入文件（write_file）照常可以用。0.1.0-r.14 也有这个问题。
+- **消息正在发出时移动对话，或者改名、归档、换图标，改动可能丢失**（B80）：发出消息或者点"立即压缩"以后、这一轮真正开始之前，这些操作也会被拒绝，等这一轮结束再做就行。移动这一处只有 0.1.0-r.15 有；改名、归档、换图标这一处，0.1.0-r.14 也有。
+- **模型写文件时被打断，可能留下只写了一半的文件**（B81）：写之前先在应用自己的文件夹里留一份恢复用的副本；写失败时把原来的内容放回去，放不回去时保留这份副本，并提示你，可以点"打开恢复文件夹"自己核对。改已有的文件时仍然直接改原来那个文件，链接和硬链接都照旧。0.1.0-r.14 也有这个问题。
+- **对话保存失败时只记在日志里，不告诉你**（B82）：对话文件一直被别的程序占用、保存失败时，右上角会有一条不会自己消失的提示"对话没有保存"，写出是哪些对话；下次保存时会再写一次，这个对话保存成功以后，它就从提示里拿掉。0.1.0-r.14 也有这个问题。
+- **名字不是 UTF-8 的旧文件，提交后会多出一个乱码名字的副本**（B69）：新建 worktree、提交、更新、合并和撤回之前，先照 git 记下的原样检查文件和文件夹的名字；有不是 UTF-8 的就不做，提示先在主文件夹改好这个名字并提交，分支和暂存区都不动。
+- **worktree 里的提交有时会带上本该忽略的文件**（B75）：提交前读不到忽略规则时，这次提交会停下来；已经多加进暂存区的先拿出来，磁盘上的文件不动；拿不干净时不提交，并提示你自己提交之前先用 git status 看看暂存区。
+- **记忆换范围或撤销时写失败，会丢掉那一条**（B84）：先写好新的，确认写成了再删旧的；没写成时原来那一条照旧在，并说明原因。0.1.0-r.14 也有这个问题。
+- **删除 worktree 时，几种特殊记录指着的提交没有算进去，可能不问就删掉**（B87）：这些提交现在也算进会丢的提交里，照样先问你；读不出或看不准的记录，就不删，并说明是哪一个。0.1.0-r.14 也有这个问题。
+- 新发现、还没修的一条写进了[已知问题](KNOWN_ISSUES.md)：UTF-16 的文字文件，读出来模型读不懂（B92）。
+
+#### 开发与发布
+
+- 测试从 1,174 项增加到 1,351 项。新加的测试里，有一组专门确认各种模型服务的连接遇到重定向都停在原来的地址；"合并途中退出"那组测试里，有几项在代码出错时只会一直等，现在会直接失败。
+- GitHub 检查的时限从 15 分钟改成 30 分钟；测试辅助代码修正以后，Node 22 上的测试共用一个控制台，不再每运行一次 git 就多开一个 conhost。
+- 更新了打包工具用到的两个依赖（tar、minimatch），应用本身不带它们。
+- 只在 Windows 上测过；Linux 和 macOS 还没测。
+
+### 0.1.0-r.15（2026-12-04）
+
+这一版主要修好 0.1.0-r.14 里 worktree 和应用运行 git 的安全问题，以及几处可能丢东西的问题。还在用 0.1.0-r.14 的话，请尽快更新；更新以前，请照[已知问题](KNOWN_ISSUES.md)里各条的临时解决方案做。
+
+#### 安全
+
+下面括号里的编号都在[已知问题](KNOWN_ISSUES.md)里。
+
+- **应用每次运行 git 之前，先检查仓库的 `.git` 文件夹**：有不认识或不安全的内容就不运行 git，提示里写明是哪一项、在哪里、怎么处理（见 README 的"应用运行 git 的方式"）。仓库自带过滤器（例如 git-crypt），而你自己的设置里没有完整的同名过滤器时，也不运行，免得把要加密的文件用明文提交。应用运行的 git 和 Git LFS 都不下载内容。git 许可的询问、"设置 → 通用"和 README 也改了写法：这是多一层防护，不能保证挡住所有做法，所以仍然只在你了解来历、而且别人改不了的仓库里允许运行 git。（S47 到 S53）
+- **通往 worktree 的文件夹是链接时，不使用它**：不在那里新建 worktree，也不使用、不删除链接那边的内容，提示里写明是哪个链接。（S46）
+- **合并、撤回和删除 worktree 之前，先检查会不会丢东西**：合并到主文件夹、把主文件夹的提交并进 worktree、撤回合并、给冲突的文件选一边之前，如果会覆盖或删掉没提交到这个仓库的内容（包括被 git 忽略的），或者要在其实是链接的文件夹里新增、删除文件，就不做，并说明是哪些。删除 worktree 的文件夹改由应用自己来做，指向别处的联接只删联接本身；删除之前再检查一遍，有不在任何分支上的提交、子模块里的内容、git 看不到的文件，或者一时查不清楚时，先问你或者先不删。（S55 到 S57，B58 到 B64）
+- **仓库不在了，或者已经不是原来的仓库时**，不在那里运行 git，也就不会动到外层的另一个仓库；删除这样的对话时先问你，确认之后只删对话。（S54、B34）
+- **不会顺着链接去连别的电脑**：文件工具、回答里的图片和文件链接，遇到指向别的电脑的链接一律拒绝，看不出通向哪里的也拒绝；工作文件夹本身就在那台电脑上的除外。（S40）
+- **信任的是文件夹现在的实际位置**：信任过的工作文件夹后来换了实际位置（例如 `git pull` 把它换成了链接），会再问你一次；你回答之前，不读写文件，也不执行命令。（S41）
+- **搜索只在工作文件夹里找**。（S42）
+- **在 Windows 上，按名字启动的程序只在 PATH 里找**：模型执行的命令和应用启动的 MCP 服务器，不会再用到工作文件夹里的同名程序。脚本要启动同一个文件夹里的另一个脚本，得写成 `.\名字`（见 README 的"其他须知"）。（S38）
+- **ChatGPT 登录不跟随重定向**。（S39）
+- **点回答里的文件链接和图片更安全**（主要是 Windows）：Windows 可能会找到别的文件、程序或电脑时，不打开也不定位，链接旁边写明原因；模型的文件工具不会新建名字以点或空格结尾的文件。（S43）
+- **报错里的 API Key 和密码会遮住**：显示、保存和交给插件之前，换成 `[API Key]` 和 `***`。（S37）
+- **设置和记忆的文件暂时读不到时，不再当作没有**：撤销过的信任不会回来，关掉的记忆不会打开（见下面"改进"）。（S44）
+- **还没修的**：记忆的设置文件整个不见时，记忆会按第一次使用打开。（S45）
+
+#### 新增
+
+- **直接新增工作区，对话可以换工作区**：侧栏"工作区"旁边的 + 选一个文件夹，它就出现在列表里，还没有对话也会一直留着，直到你删除这个工作区。对话可以拖到别的工作区，也可以从"⋯"菜单里选"移到…"，之后在新工作区的文件夹里进行，右上角的提示里可以撤销；模型会被告知对话换过文件夹。在 worktree 里进行的对话和正在工作的对话不能移动。
+- **每个对话记住自己的模型**（GitHub Issue #2）：打开一个对话，右下角换回它上次用的模型，或者你在这个对话里最后选的那个；那个服务已经删掉、没有 Key 或者已经退出登录时，保持当前的模型不变。新对话用你最后选的模型，打开对话时自动换回的不算。
+- **插件可以收听对话，也可以往对话里写消息**（GitHub Issue #3 的第一阶段）：插件用自己起的名字写的消息单独框起来，标着署名和插件名，不会让模型回答；发给模型时注明不是你说的话。收听的是所有对话，所以只启用你信得过的插件。同一个插件一分钟内最多往同一个对话写 20 条。"插件"页会标出哪些插件能读写对话。见 [docs/plugins.md](docs/plugins.md) 里的"对话"。
+- **选择显示哪些模型**："设置 → 模型"里点"可用模型"，勾选要在模型列表里显示的模型；没勾的搜索时还能找到。改过之后，服务新增的模型先不显示，设置里标出有几个新的。每个服务、每个 ChatGPT 账号分开记。打开"设置 → 模型"时，会向每个能用的服务要一次模型列表。
+- **测试模型服务**：添加或编辑服务时，不用先保存就能点"测试"：先要一次模型列表；填了模型的话，再发一句很短的话，看它能不能回答（会用掉一点 token）。失败时写出原因和服务的原话。
+
+#### 改进
+
+- **退出应用时，先等正在进行的 git 操作做完**：合并、撤回、删除、新建 worktree 这类操作进行中关掉应用，会先等它做完，最多 30 秒，合并的记录和新对话的第一次保存也一起等；超过 30 秒就不再等。（B68）
+- **文件暂时读不到时，应用会等一会儿再试**：设置、对话、插件、记忆、用量、MCP 的设置和检查更新的记录这些文件暂时读不到时，不会当作没有，也不会用默认内容盖掉；一直读不到时，窗口里或右上角会说明，能读到后自动恢复（见 README 的"其他行为说明"）。文件坏了时（例如突然断电），先把原来的内容另存在旁边（文件名里带 `.broken-` 和时间），再说明。写设置、对话这些文件时，先确认内容已经写进硬盘，再替换原文件（图片和单条记忆还没有这一步）。（S44）
+- **插件停不下来或加载不完时，不再卡住其他插件**：停用最多等 5 秒，超过就不再等，在"插件"页和右上角说明它还没停下来；加载最多等 10 秒，超过就在"插件"页标成"出错"并写明原因。退出应用时同时通知所有插件停止，插件这一步最多等 3 秒。（B29、B30）
+- **插件在后台出错时，应用照常运行**：右上角的通知写明是哪个插件、什么错误，可以在通知里停用它或查看，"插件"页也会写明并计次数；应用自己的错误，原来弹英文框的，也改用右上角通知。（B28）
+- 插件启动失败时，不管启动以后多久才失败，"插件"页都写出原因，开着的"插件"页也会自己更新。加载失败的插件关掉后显示"未启用"；还在加载的显示"等待中"。（B70）
+- "删除工作区"的菜单说明和 README 写明：有 worktree 的对话，worktree 和它的 git 分支也一起删掉（0.1.0-r.14 写的是"文件夹和里面的文件不动"，并不准确）。
+- 对 git 版本的要求写明了：最低 Git 2.35；主文件夹和 worktree 都有新提交时，把主文件夹的提交并进 worktree 需要 Git 2.38。Windows 上请使用 Git for Windows 2.56.1 或更新的版本：更早的版本有 git 官方在 2026 年 11 月公布的安全问题。
+- 提交时跳过子模块，子模块的改动要你自己在终端里用 git 处理。仓库里有名字特殊、git 不接受的文件夹时，其他文件照常提交（以前多数情况下整个提交都会失败）。
+- 让模型合并时点"停止"：主文件夹还没开始改的，主文件夹不动；已经开始的，等它做完再停，主文件夹不会留下合并到一半的状态。合并之前在 worktree 里做的提交和并入，仍然可能停在中途。
+- 对话列表里没看过的圆点，说明改成"有新内容，还没看过"，因为插件写消息时也会出现。
+- 文件夹很多的仓库里，查看状态、提交、合并和删除前的检查比 0.1.0-r.14 慢一些，文件夹越多越明显；都在后台进行，界面不会卡住。删除本身快了一些。
+
+#### 修复
+
+- **模型起的标题有时会丢失**（B27）：每次保存都按顺序排进这个对话的文件队列，不会再被旧内容盖掉。一轮刚结束时改名、归档、换图标或换权限模式，也不会再丢。
+- **插件在后台出错时弹出英文错误框，关掉之前应用一直卡着**（B28）。
+- **一个插件停不下来，其他插件的开关也会卡住**（B29）；**一个插件文件一直加载不完，会卡住其他插件的开关和启动**（B30）。
+- **插件里再加载的部分，和别的插件同名时会用错设置**（B31）：不管叫什么名字，都算作外面那个插件的。
+- **MCP 服务器的工具列表没有尽头时，内存一直上涨**（B32）：一个服务器最多 1,000 个工具、100 页，最多读 2 分钟，超过就算出错，它的工具都不使用。
+- **删除旧对话，可能会删掉同名的新 worktree**（B33）：还有别的会话记着同一个 worktree 时，只删除会话；看不出有没有别的会话在用时，什么都不删。
+- **整个仓库不在时，删不掉它的 worktree 对话**（B34）。
+- **接口地址返回的不是模型的回答时，没有回答也没有报错**（B35）；**回答里有一段没有 `choices` 时，这一轮会出错中断**（B36）。
+- **合并其实成功了，应用却说失败，之后也不能在应用里撤回**（B67）。
+- **在合并、删除或新建 worktree 的途中关掉应用，会丢掉记录或留下做到一半的状态**（B68，见上面"改进"）。
+- **冲突的文件在被忽略的文件夹里时，选不了保留哪一边**（B66）。
+- **新建 worktree 后，`.git/info/exclude` 里的 GBK 中文会变成乱码**（B65）：建 worktree 时只在这个文件末尾加一行，原来的内容不动。
+- **插件启动很久才失败时，看不到原因**（B70，见上面"改进"）。
+- **某些写错的插件，会让排在它后面的插件都不启动**（B71）：现在只有这个插件显示"出错"，其他插件照常启动，"插件"页也照常打开。
+- **在用 Git LFS 的仓库里新建 worktree 以后，应用在所有仓库里都运行不了 git**（B76）：应用告诉 git 钩子在它自己的一个空文件里，不再用空文件夹，Git LFS 没法再往里写钩子。
+- **名字不是 UTF-8 的旧文件（例如以前用 GBK 建的），提交后会多出一个乱码名字的副本**（B69）：提交不会再把原来的名字去掉，但仍会多出一个乱码名字的副本，git 自己也会这样；合并仍会被拒绝，见 B69 的临时解决方案。
+- 很快地连点两个对话时，打开的可能不是最后点的那个。
+
+#### 开发与发布
+
+- 运行 git 之前的检查在 `src/main/git-folder.ts`（`.git` 文件夹是否完整、有没有链接、会不会用到别的仓库）和 `src/main/git-settings.ts`（仓库的设置里哪些可以有、哪些要换掉，其余的一律拒绝），不运行 git 时的提示在 `git-refusals.ts`；删除 worktree 之前查别的会话用不用它，在 `worktree-users.ts`。退出时等 git 做完在 `src/main/git-work.ts`。去掉报错里的 Key 和密码在 `src/main/providers/secrets.ts`，服务的"测试"在 `src/main/try-provider.ts`，服务没给出回答时的说明在 `src/main/service-problem.ts`。
+- 测试从 615 项增加到 1,174 项，包括在临时仓库里用真实的 git 跑的检查、删除和合并，以及文件读不到时的情况。`npm test` 改成一次跑 6 个文件，好在 GitHub 检查 15 分钟的时限内跑完（这台电脑上照 GitHub 的条件跑一遍大约 12 分钟）。
+- 只在 Windows 上测过；Linux 和 macOS 还没测。
 
 ### 0.1.0-r.14（2026-11-27）
 
@@ -379,7 +517,149 @@ StarBench 的变化，最新的在最上面。版本写作 `0.1.0-r.N`：`0.1.0`
 
 Changes to StarBench, newest first. Versions are written as `0.1.0-r.N`. The `0.1.0` part stays the same until beta testing ends. `r.N` is the revision number. Before 2026-11-24 the format was `0.1.0-rN`, without a dot between r and the number. This log uses the current notation. Revisions before r.8 (r.1 through r.7) are listed by date because their individual commits were not recorded.
 
-[r.14](#en-r14) · [r.13](#en-r13) · [r.12](#en-r12) · [r.11](#en-r11) · [r.10](#en-r10) · [r.9](#en-r9) · [r.8](#en-r8) · [2026-11-22](#en-2026-11-22) · [2026-11-21](#en-2026-11-21)
+[r.16](#en-r16) · [r.15](#en-r15) · [r.14](#en-r14) · [r.13](#en-r13) · [r.12](#en-r12) · [r.11](#en-r11) · [r.10](#en-r10) · [r.9](#en-r9) · [r.8](#en-r8) · [2026-11-22](#en-2026-11-22) · [2026-11-21](#en-2026-11-21)
+
+<a name="en-r16"></a>
+
+### 0.1.0-r.16（2026-12-11）
+
+0.1.0-r.15 was not released separately. Its changes (the 0.1.0-r.15 section below) are released together with this version. If you still use 0.1.0-r.14, please update as soon as possible. Until you update, follow the workaround in each entry of the [known issues](KNOWN_ISSUES.md#english).
+
+#### Security
+
+The IDs in parentheses below all refer to entries in the [known issues](KNOWN_ISSUES.md#english).
+
+- **After a conversation is moved to another workspace, everything you chose “Don't ask again in this conversation” (本次会话不再询问) for must be allowed again.** StarBench asks you again in the new folder, and also after the conversation is moved back to its original workspace. Only 0.1.0-r.15 had this issue. No released version has it. (S77)
+- **When a model provider redirects a request, the conversation is no longer carried to the new address.** For providers that use the OpenAI or Anthropic format, StarBench no longer follows redirects. When it receives one, it stops and tells you why. (S78)
+- **If the memory settings file is missing, memory no longer turns itself on.** If the settings file is missing, StarBench writes a new one right away. If memory already has content, memory stays off and every provider is first treated as **Off** (不用). The Memory page asks you to choose, one by one, the providers that may use memory. (S45)
+- **Memory meant only for local models is no longer sent along with the conversation to cloud providers.** Once content that a provider may not see has entered a conversation, that provider reads from your next message onward when you switch to it. Earlier messages stay where they are, and a line in the conversation explains this. The same applies to providers whose memory is set to **Off** (不用). The limits that remain after the fix are listed in the known issues. 0.1.0-r.11 through 0.1.0-r.14 all had this issue. (S83)
+- **“Don't ask again in this conversation” for MCP and plugin tools must be allowed again after the server or plugin changes.** Loading or saving the MCP configuration, or reconnecting, clears the approvals for MCP tools in every conversation. When another plugin takes a tool name that is already in use, you are asked again. If a plugin's folder happens to have the same name as one StarBench uses internally, its tools are no longer treated as built into StarBench. 0.1.0-r.14 also had this issue. (S85)
+- **If you change a memory while a turn is in progress, the model asks you again before changing or deleting it.** At the moment the change is actually made, StarBench looks at the memory once more. If it differs from what you were shown when asked, you are asked again. 0.1.0-r.14 also had this issue. (S86)
+- **Commands in approval prompts are shown exactly as they are.** The code font no longer draws `<=` as ≤ or `!=` as ≠. Approval prompts, tooltips, and code in replies show every character as it is. 0.1.0-r.14 also had this issue. (S90)
+- **An approval prompt appears only in its own conversation.** You no longer see it after you leave that conversation. When another conversation is waiting for your approval, a blue notice appears at the top right. Select **Open conversation** (打开对话) to go there. The notice itself never approves anything for you.
+- **The empty folder that StarBench prepares for Git is checked before every use.** StarBench confirms that it is a real folder and that it is empty. If it is not, StarBench refuses, explains why, and does not delete anything in it. This is hardening, not a vulnerability.
+- **Not yet fixed.** When a remote MCP server redirects a request to another address, request headers you entered for it may be sent along (S91). Invisible characters in replies are not marked in the interface and are copied as they are (S93). See the [known issues](KNOWN_ISSUES.md#english) for workarounds.
+
+#### Added
+
+- **Interface language.** In **Settings → General → Interface language** (设置 → 通用 → 界面语言), you can choose Simplified Chinese, Traditional Chinese, or English. The change takes effect immediately and is kept after a restart. The descriptions of built-in Skills and the built-in plugin “调试面板” (debug panel) are available only in Simplified Chinese for now.
+- **MCP and Skills moved to the Plugins page.** The **Plugins** (插件) page now has three tabs: Plugins, MCP, and Skills. MCP and Skills are no longer in Settings.
+  - Each MCP server has its own row that shows its startup time, its tools, and about how many tokens they take. Each server can be turned on or off and edited on its own.
+  - To add a server, you can fill in a form for a local process or a remote service, paste a configuration from another app (VS Code's `servers` is also accepted), or edit `mcp.json` directly. When you paste, the command or address of each server is shown below it, and invisible characters are outlined in red, so you can check them before adding.
+  - Values of environment variables and request headers are no longer shown. The form says **Saved encrypted** (已加密保存), and when you edit `mcp.json` directly they appear as `<encrypted>` (`<已加密>`). They are kept as they are when you save. When a remote server's address changes to another host, port, or protocol, the saved request headers are not sent there and must be entered again.
+  - The Skills tab can be searched by name and description.
+- **Text size and fonts.** In **Settings → Appearance** (设置 → 外观), you can adjust the text size, the font, and the code font, with a preview.
+- **Buttons under your own messages.** When you point at a message you sent, the buttons **Send again** (重新发送), **Edit this message** (修改这条消息), and **Copy** (复制) appear below it.
+- **Copy a whole turn.** At the end of each turn, a **Copy** (复制) button appears beside the time when you point at it. It copies all the text the model wrote in that turn, as Markdown, without thinking or tool results.
+- **Folded tool calls.** When a turn has 3 or more tool calls in a row, they are folded into one line that shows how many there are and of which kinds, for example, five calls show as “Operations: 5” with “Read file 3 · List directory 1 · Search 1” and “Done”. Expand it to see each call as before. A group stays expanded while its turn is in progress, and a group with a failed, denied, or cancelled call expands by itself. Web searches and replies with text are not folded in.
+- **Long messages folded.** A very long message you sent shows only its beginning. Click it to expand the full text. This only changes the display. What is sent to the model stays the same.
+- **Archive categories** (GitHub Issue #6). The conversation menu now has **Archive to…** (归档到…) under **Archive** (归档). You can choose an existing category or enter a new name. **Archived** (已归档) is grouped by category, sorted by name, with a count on the right, and each group can be collapsed. Conversations without a category are in **Uncategorized** (未分类) at the bottom. An archived conversation can be moved with **Move to category…** (移到分类…) or set to **No category** (不分类). Each category heading has its own menu, where you can rename the category. Deleting a category takes two clicks and only dissolves the group. The conversations are not deleted.
+- **Usage calendar.** **Settings → Usage** (设置 → 用量) now shows a calendar of daily usage for about the last six months, and four numbers: **Active days** (活跃天数), **Average per active day** (活跃日平均), **Busiest day** (用得最多的一天), and **Current streak (days)** (连续使用天数). Point at a day to see that day's usage by provider and model.
+- **Open the pictures and files you sent.** Pictures and text files open in a viewer inside the window. Other files open in the system's default program, or are selected in their folder.
+
+#### Improved
+
+- **Conversation title in the top bar.** The top bar of a conversation now shows its title, and you can click the title to rename the conversation. The full path of the working folder is no longer shown there. You can find it in the tooltip of the folder name above the message box.
+- **Files are read in parts** (GitHub Issue #4). When a file is too long and is cut off, or reading stops at the requested line, the result states the total number of lines, how far this read went, and which line to continue from next time.
+- **Read file says right away when a file is not text** (GitHub Issue #5, B88). For files such as Word, PDF, Excel, archives, images, and programs, it no longer puts tens of thousands of garbled characters into the conversation. It only tells the model what kind of file it is, that it cannot be read, and what can be done instead. Text files in encodings such as GBK and Big5 can still be read as usual.
+- **A notice when you add a file whose content the model cannot get** (GitHub Issue #5, B89). When you add a file such as a Word file or an archive, or a PDF that the current model cannot receive as it is, a notice at the top right says **Only the file’s location reaches the model** (模型只会拿到文件的位置), and the file's icon in the message box is a yellow triangle. No notice appears for PDFs sent to the official Claude, Gemini, or GPT APIs.
+- **xAI uses the Responses API by default.** When you add xAI, the API type now defaults to **OpenAI (Responses API)** (OpenAI（Responses API）). Entries you already saved stay as they are. xAI's documentation also recommends this, and web search works only with this API type. The provider list in **Settings → Models** (设置 → 模型) no longer shows **In use** (使用中) after the names.
+- **Long commands in approval prompts have only one scrollbar.**
+- **Shorter descriptions in Settings.** The descriptions on the About, General, Usage, and Plugins pages are shorter. Longer descriptions in General are folded into one line; select **Details** (详细) to read the full text. Two sentences stay as before: that GitHub sees this computer's network address when StarBench checks for updates, and when the DeepSeek balance is looked up automatically.
+- **Default font.** If the computer has Noto Sans (思源黑体), it is now the default font, and the Traditional Chinese interface uses its Traditional Chinese version, with punctuation centered. Without it, the Simplified Chinese and English interfaces look as before, and Chinese text in the Traditional Chinese interface uses Microsoft JhengHei (微軟正黑體). Chinese text in code no longer uses NSimSun (新宋体).
+- **About page.** Only one Beta mark is left, beside the title. The links to the **GitHub repository**, **Report an issue**, and the **Author** now show an icon with a name. **Testing team** (参与测试的团队) is now “星空计划 Team Project Stars” and links to https://projectstars.net.
+- One of the fixed settings that StarBench uses when it runs Git itself is now also given to Git run by the model through **Run command** (执行命令), on Windows only, and to local MCP servers started by StarBench (see “How StarBench runs Git” in the README). The Run command description shown to the model now also states that StarBench set this and that it does not represent your own Git settings.
+
+#### Fixed
+
+- **When the model edited a file that was not UTF-8, it corrupted the text in the file** (B79). When **Edit file** (编辑文件, edit_file) encounters such a file (for example, a Chinese file encoded in GBK or Big5), it refuses to change it, leaves the file as it is, and explains why. When **Read file** (读取文件, read_file) reads such a file, it first states that the file is not UTF-8 and reminds the model not to modify it or write back what it read. **Write file** (写入文件, write_file) can still be used as usual. 0.1.0-r.14 also had this issue.
+- **Moving a conversation while a message was being sent, or renaming, archiving, or changing its icon, could lose the change** (B80). After you send a message or select **Compact now** (立即压缩), and before the turn actually starts, these operations are now also refused. Just do them after the turn ends. Only 0.1.0-r.15 had the problem with moving. The problem with renaming, archiving, and changing the icon was also in 0.1.0-r.14.
+- **If the model was interrupted while writing a file, a half-written file could be left behind** (B81). Before writing, StarBench now keeps a recovery copy in its own folder. If the write fails partway, the original content is put back automatically. If it cannot be put back, the copy is kept and you are told, and you can select **Open recovery folder** (打开恢复文件夹) to check it yourself. Existing files are still changed in place, so links and hard links stay as they were. 0.1.0-r.14 also had this issue.
+- **When saving a conversation failed, the failure was only recorded in the log and you were not told** (B82). If a conversation file stays in use by another program and saving fails, a notice that does not go away by itself appears at the top right: **Conversation changes have not been saved** (对话没有保存), with the conversations it concerns. StarBench writes them again at the next save, and a conversation is removed from the notice once it has been saved. 0.1.0-r.14 also had this issue.
+- **Old files whose names were not UTF-8 got an extra copy with a garbled name after a commit** (B69). Before creating a worktree, committing, updating, merging, or undoing a merge, StarBench now checks the names of files and folders exactly as Git recorded them. If any name is not UTF-8, it does not go ahead and asks you to fix that name in the main folder and commit it first. Branches and the staging area are left untouched.
+- **Commits in a worktree sometimes included files that should have been ignored** (B75). If the ignore rules cannot be read before a commit, the commit stops. Files that were added to the staging area by mistake are taken out again, and the files on disk are not touched. If they cannot all be taken out, nothing is committed, and you are told to check the staging area with `git status` before you commit yourself.
+- **If a write failed while a memory's scope was being changed or a change was being undone, that memory was lost** (B84). StarBench now writes the new copy first and deletes the old one only after the write has succeeded. If the write does not succeed, the original memory is still there, and you are told why. 0.1.0-r.14 also had this issue.
+- **When a worktree was deleted, commits that a few kinds of special records point to were not counted, so they could be deleted without asking** (B87). These commits are now counted among the commits that would be lost, and you are asked first as usual. If such a record cannot be read or cannot be judged with certainty, the worktree is not deleted, and you are told which record it is. 0.1.0-r.14 also had this issue.
+- One newly found issue that is not yet fixed was added to the [known issues](KNOWN_ISSUES.md#english): the model cannot understand UTF-16 text files that it reads (B92).
+
+#### Development and releases
+
+- The number of tests increased from 1,174 to 1,351. New tests include a group that checks that connections to every kind of model provider stay at the original address when they are redirected. In the tests for quitting in the middle of a merge, a few tests only kept waiting when the code had an error. They now fail right away.
+- The time limit of the GitHub checks was raised from 15 to 30 minutes. After a fix to the test helpers, the tests on Node 22 share one console and no longer open an extra conhost each time Git runs.
+- Two dependencies of the packaging tools (tar and minimatch) were updated. The app itself does not include them.
+- Tested only on Windows. Linux and macOS have not been tested.
+
+<a name="en-r15"></a>
+
+### 0.1.0-r.15（2026-12-04）
+
+This version mainly fixes the security issues in 0.1.0-r.14 involving worktrees and the way StarBench runs Git, as well as several issues that could lose data. If you still use 0.1.0-r.14, please update as soon as possible. Until you update, follow the workaround in each entry of the [known issues](KNOWN_ISSUES.md#english).
+
+#### Security
+
+The IDs in parentheses below all refer to entries in the [known issues](KNOWN_ISSUES.md#english).
+
+- **Each time before StarBench runs Git, it first checks the repository's `.git` folder.** If there is content it does not recognize or that is unsafe, it does not run Git, and the message states which item it is, where it is, and what to do about it (see “How StarBench runs Git” in the README). It also does not run Git when the repository comes with its own filter (for example, git-crypt) and your own settings have no complete filter of the same name, so that files meant to be encrypted are not committed in plain text. Neither the Git that StarBench runs nor Git LFS downloads content. The prompt asking to allow Git, **Settings → General** (设置 → 通用), and the README have also been reworded: this is an extra layer of protection and is not guaranteed to stop every technique, so still allow Git to run only in repositories whose origin you know and that others cannot modify. (S47 through S53)
+- **If a folder on the way to a worktree is a link, StarBench does not use it.** It does not create a worktree there, and it neither uses nor deletes the content on the other side of the link. The message names the link. (S46)
+- **Before merging, undoing a merge, or deleting a worktree, StarBench first checks whether anything would be lost.** Before merging into the main checkout, merging commits from the main checkout into the worktree, undoing a merge, or choosing a side for a conflicted file, StarBench does not proceed if this would overwrite or delete content not committed to this repository (including content ignored by Git), or would add or delete files in a folder that is actually a link. It names the items involved. StarBench now deletes worktree folders itself, and for a junction that points elsewhere it deletes only the junction itself. It checks once more before deleting. If there are commits not on any branch, content in submodules, or files Git cannot see, or if it cannot tell for the moment, it asks you first or holds off on deleting. (S55 through S57, B58 through B64)
+- **When the repository is gone, or is no longer the original repository**, StarBench does not run Git there, so it does not touch another, enclosing repository. Deleting such a conversation asks you first, and after you confirm only the conversation is deleted. (S54, B34)
+- **StarBench does not follow links to connect to other computers.** File tools, and images and file links in replies, refuse every link that points to another computer, as well as links whose destination cannot be determined. The exception is when the workspace folder itself is on that computer. (S40)
+- **What is trusted is the folder's current actual location.** If a trusted workspace folder later changes its actual location (for example, `git pull` replaced it with a link), StarBench asks you again. Until you answer, it neither reads nor writes files and does not run commands. (S41)
+- **Search looks only inside the workspace folder.** (S42)
+- **On Windows, programs started by name are looked up only on PATH.** Commands run by the model and MCP servers started by StarBench no longer use a program of the same name in the workspace folder. For a script to start another script in the same folder, it must be written as `.\name` (see “Other precautions” in the README). (S38)
+- **ChatGPT sign-in does not follow redirects.** (S39)
+- **Clicking file links and images in replies is safer** (mainly on Windows). When Windows might find a different file, program, or computer, StarBench neither opens the item nor shows it in its folder, and states the reason beside the link. The model's file tools do not create files whose names end in a dot or a space. (S43)
+- **API keys and passwords in error messages are masked.** Before an error is displayed, saved, or passed to plugins, they are replaced with `[API Key]` and `***`. (S37)
+- **When settings or memory files temporarily cannot be read, StarBench no longer treats them as missing.** Revoked trust does not come back, and memory that was turned off does not turn on (see “Improved” below). (S44)
+- **Not yet fixed.** If the memory settings file is missing entirely, memory turns on as if it were being used for the first time. (S45)
+
+#### Added
+
+- **Add workspaces directly, and move conversations to another workspace.** Select **+** beside **Workspaces** (工作区) in the sidebar and choose a folder. It then appears in the list and stays there even without conversations until you delete the workspace. A conversation can be dragged to another workspace, or you can choose **Move to…** (移到…) from its “⋯” menu. It then continues in the new workspace's folder, and you can undo the move from the notice at the upper right. The model is told that the conversation has changed folders. Worktree conversations and conversations that are working cannot be moved.
+- **Each conversation remembers its own model** (GitHub Issue #2). When you open a conversation, the model at the lower right changes back to the one it last used, or to the one you last selected in that conversation. If that provider has been deleted, has no key, or has been signed out, the current model stays unchanged. A new conversation uses the model you last selected. A model switched back automatically when a conversation was opened does not count.
+- **Plugins can listen to conversations and write messages into them** (first phase of GitHub Issue #3). Messages a plugin writes under a name of its own choosing are framed separately and labeled with the name it signed and the plugin's name, and they do not make the model reply. When they are sent to the model, they are marked as not being your words. Plugins listen to all conversations, so enable only plugins you trust. A plugin can write at most 20 messages to the same conversation per minute. The **Plugins** (插件) page marks which plugins can read and write conversations. See “Conversations” (对话) in [docs/plugins.md](docs/plugins.md#english).
+- **Choose which models to show.** In **Settings → Models** (设置 → 模型), select **Available models** (可用模型) and check the models to show in the model list. Unchecked models can still be found by searching. Once you have changed the selection, models newly added by a provider are not shown at first, and Settings marks how many are new. The selection is remembered separately for each provider and each ChatGPT account. Opening Settings → Models requests the model list once from every usable provider.
+- **Test a model provider.** When adding or editing a provider, you can select **Test** (测试) without saving first. It requests the model list once. If a model has been entered, it then sends a very short message to see whether the model can answer (this uses a few tokens). If the test fails, StarBench shows the reason and the provider's own wording.
+
+#### Improved
+
+- **When quitting, StarBench first waits for Git operations in progress to finish.** If you close the app while an operation such as merging, undoing, deleting, or creating a worktree is in progress, StarBench first waits for it to finish, for up to 30 seconds, and also waits for the merge record and the first save of a new conversation. After 30 seconds it stops waiting. (B68)
+- **When a file temporarily cannot be read, StarBench waits a moment and tries again.** When files such as settings, conversations, plugins, memory, usage, MCP settings, and update-check records temporarily cannot be read, StarBench does not treat them as missing and does not overwrite them with default content. If they still cannot be read, an explanation appears in the window or at the upper right, and StarBench recovers automatically once they can be read (see “Other behavior” in the README). If a file is damaged (for example, by a sudden power loss), StarBench first saves the original content alongside it (with `.broken-` and the time in the filename) and then explains. When writing files such as settings and conversations, StarBench first makes sure the content has been written to the disk before replacing the original file (images and individual memories do not have this step yet). (S44)
+- **A plugin that does not stop or does not finish loading no longer blocks other plugins.** Disabling waits at most 5 seconds. After that StarBench stops waiting and states on the Plugins page and at the upper right that the plugin has not stopped yet. Loading waits at most 10 seconds. After that the plugin is marked **Error** (出错) on the Plugins page with the reason. When quitting, StarBench notifies all plugins to stop at the same time, and this step waits at most 3 seconds for plugins. (B29, B30)
+- **StarBench keeps running when a plugin fails in the background.** A notification at the upper right states which plugin and what error, and you can disable the plugin or view it from the notification. The Plugins page also shows the error and counts how many times it occurred. StarBench's own errors that used to appear in an English dialog box now also use a notification at the upper right. (B28)
+- When a plugin fails to start, the Plugins page shows the reason no matter how long after startup it fails, and an open Plugins page updates by itself. A plugin that failed to load shows **Disabled** (未启用) after you turn it off. One that is still loading shows **Waiting** (等待中). (B70)
+- The menu description of **Delete workspace** (删除工作区) and the README now state that for conversations with a worktree, the worktree and its Git branch are deleted as well (0.1.0-r.14 said “the folder and the files in it are left untouched” (文件夹和里面的文件不动), which was not accurate).
+- Git version requirements are now stated. The minimum is Git 2.35. When both the main checkout and the worktree have new commits, merging commits from the main checkout into the worktree requires Git 2.38. On Windows, please use Git for Windows 2.56.1 or later. Earlier versions have security issues that the Git project disclosed in November 2026.
+- Commits skip submodules. You need to handle submodule changes yourself with Git in a terminal. When the repository has a folder with an unusual name that Git does not accept, other files are committed as usual (previously, in most cases the entire commit failed).
+- If you select **Stop** (停止) while the model is merging and the main checkout has not started changing yet, the main checkout is left untouched. If it has started, StarBench waits for the merge to finish before stopping, so the main checkout is not left half-merged. The commit and the merging-in made in the worktree before the merge can still stop partway.
+- The description of the unread dot in the conversation list now reads **Unread activity** (有新内容，还没看过), because the dot also appears when a plugin writes a message.
+- In repositories with many folders, checking status, committing, merging, and the checks before deletion are somewhat slower than in 0.1.0-r.14, and the more folders there are, the more noticeable this is. All of it runs in the background, so the interface does not freeze. Deletion itself is somewhat faster.
+
+#### Fixed
+
+- **Titles generated by the model were sometimes lost** (B27). Every save is now queued in order in the conversation's file queue and can no longer be overwritten by older content. Renaming, archiving, changing the icon, or changing the permission mode right after a turn ends is no longer lost either.
+- **When a plugin failed in the background, an English error dialog appeared, and the app stayed frozen until it was closed** (B28).
+- **If one plugin would not stop, other plugins' switches got stuck too** (B29). **If one plugin file never finished loading, it blocked other plugins' switches and startup** (B30).
+- **A part loaded inside a plugin used the wrong settings when it had the same name as another plugin** (B31). Whatever its name, it now counts as part of the outer plugin.
+- **Memory use kept rising when an MCP server's tool list never ended** (B32). A server may have at most 1,000 tools and 100 pages, read for at most 2 minutes. Beyond that it counts as an error, and none of its tools are used.
+- **Deleting an old conversation could delete a new worktree with the same name** (B33). When another conversation still records the same worktree, only the conversation is deleted. When StarBench cannot tell whether another conversation is using it, nothing is deleted.
+- **When the whole repository was gone, its worktree conversations could not be deleted** (B34).
+- **When the endpoint URL returned something other than a model reply, there was no reply and no error** (B35). **When a piece of a reply had no `choices`, the turn stopped with an error** (B36).
+- **A merge that actually succeeded was reported as failed and could not be undone in the app afterward** (B67).
+- **Closing the app while merging, deleting, or creating a worktree lost records or left things half done** (B68, see “Improved” above).
+- **When a conflicted file was in an ignored folder, you could not choose which side to keep** (B66).
+- **After a worktree was created, GBK-encoded Chinese in `.git/info/exclude` became garbled** (B65). Creating a worktree now only adds one line at the end of this file and leaves the existing content untouched.
+- **When a plugin failed long after starting, the reason could not be seen** (B70, see “Improved” above).
+- **Certain incorrectly written plugins kept all plugins after them from starting** (B71). Now only that plugin shows Error. Other plugins start as usual, and the Plugins page opens as usual.
+- **After a worktree was created in a repository using Git LFS, StarBench could not run Git in any repository** (B76). StarBench now tells Git that hooks are in an empty file of its own instead of an empty folder, so Git LFS can no longer write hooks into it.
+- **Old files whose names are not UTF-8 (for example, ones created earlier with GBK) gain a copy with a garbled name after a commit** (B69). Commits no longer remove the original name, but a copy with a garbled name still appears, as it also does with Git itself. Merging is still refused. See the workaround in B69.
+- When you clicked two conversations in quick succession, the one opened might not be the last one you clicked.
+
+#### Development and releases
+
+- The checks before running Git are in `src/main/git-folder.ts` (whether the `.git` folder is complete, whether it contains links, and whether another repository's content would be used) and `src/main/git-settings.ts` (which repository settings are allowed, which are replaced, and rejecting all others). The messages shown when Git is not run are in `git-refusals.ts`. Checking whether other conversations use a worktree before deleting it is in `worktree-users.ts`. Waiting for Git to finish when quitting is in `src/main/git-work.ts`. Removing keys and passwords from errors is in `src/main/providers/secrets.ts`, the provider Test (测试) is in `src/main/try-provider.ts`, and the explanation shown when a provider gives no reply is in `src/main/service-problem.ts`.
+- The number of tests increased from 615 to 1,174, including checks, deletion, and merging run with real Git in temporary repositories, and cases where files cannot be read. `npm test` now runs 6 files at a time so that it finishes within the 15-minute limit of the GitHub checks (one run under GitHub's conditions on the development computer takes about 12 minutes).
+- Tested only on Windows. Linux and macOS have not been tested.
 
 <a name="en-r14"></a>
 

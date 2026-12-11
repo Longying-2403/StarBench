@@ -322,6 +322,23 @@ function rig(start: { revision?: number; kept?: unknown } = {}) {
 }
 const published = (...tags: string[]): Release[] => releasesIn(tags.map((tag) => listed(tag)))
 
+test('a build given out to try is written with its word, and compared by its numbers alone', async () => {
+  const events: UpdateEvent[] = []
+  let releases = published('v0.1.0-r.11')
+  const make = (): UpdateChecker =>
+    new UpdateChecker({ file: path.join(folder, `updates-${++files}.json`), version: '0.1.0', revision: 11, trial: 'preview', now: () => 1_800_000_000_000, emit: (event) => events.push(event), ask: async () => releases })
+  const updates = make()
+  assert.equal((await updates.state()).current, '0.1.0-r.11-preview')
+  // The release of the same revision is no newer build than the one given out to try.
+  assert.deepEqual((await updates.check('person')).finding, { state: 'latest' })
+  // A look of the app's own that finds a newer one says which build is running, word and all.
+  releases = published('v0.1.0-r.12')
+  const other = make()
+  await other.setAuto(true)
+  await other.check('app')
+  assert.deepEqual(events.flatMap((event) => (event.type === 'found' ? [[event.current, event.finding.tag]] : [])), [['0.1.0-r.11-preview', 'v0.1.0-r.12']])
+})
+
 test('a look the person asks for says what it found, keeps it, and is not repeated within the minute', async () => {
   const { clock, world, make, kept, found, events } = rig()
   const updates = make()

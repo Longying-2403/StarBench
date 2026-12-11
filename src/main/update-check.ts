@@ -9,10 +9,12 @@
 // looks once a day at most however often it is started, and still knows of a newer build after a
 // restart. Nothing in this file depends on Electron.
 
-import { ABOUT } from '../shared/about.ts'
+import { ABOUT, runningLabel } from '../shared/about.ts'
 import { AUTO_CHECK_DEFAULT, RECHECK_AFTER_MS, autoCheckDue, buildName, buildOf, buildOfTag, findingFor, findingFromTag, newestRelease, releasesIn } from '../shared/update.ts'
 import type { Build, Release, UpdateEvent, UpdateFailure, UpdateState } from '../shared/update.ts'
-import { readJson, writeJson } from './json-file.ts'
+import { notSaved } from '../shared/own-files.ts'
+import { KeptFile, isHeld } from './json-file.ts'
+import type { KeptFileTold } from './json-file.ts'
 
 /** The repository's owner and name, out of its address (about.ts): the releases asked about are its own. */
 const REPOSITORY = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)$/.exec(ABOUT.repo.url)?.[1]
@@ -138,9 +140,13 @@ export type { UpdateEvent }
 export interface UpdateCheckerOptions {
   /** Where what was learned is kept: a file in the app's data folder. */
   file: string
+  /** What of that file there is to tell. */
+  kept?: KeptFileTold
   /** The version of the app that is running, and its revision (about.ts). */
   version: string
   revision?: number
+  /** The word of a build given out to try (about.ts), as "preview": only how the running build is written. */
+  trial?: string
   /** Asks GitHub. Tests put a list in its place. */
   ask: () => Promise<Release[]>
   emit?: (event: UpdateEvent) => void
@@ -168,8 +174,10 @@ function cleanKept(raw: unknown): Kept {
 export class UpdateChecker {
   private readonly opts: UpdateCheckerOptions
   private readonly current: Build
+  /** The running build as it is written for a person: "0.1.0-r.16", or "0.1.0-r.16-preview". */
+  private readonly name: string
   private kept: Kept = {}
-  private loaded: Promise<void> | null = null
+  private readonly file: KeptFile
   private running: Promise<UpdateState> | null = null
   private failure: UpdateFailure | undefined
   /** One look of its own per run when the looks fail: the next start tries again. */
@@ -181,33 +189,47 @@ export class UpdateChecker {
     const current = buildOf(opts.version, opts.revision)
     if (!current) throw new Error(`"${opts.version}" is not a version this app can compare.`)
     this.current = current
+    this.name = runningLabel(buildName(current), opts.trial ?? '')
+    this.file = new KeptFile(opts.file, {
+      ...opts.kept,
+      // What a look found before the file could be read is newer than what it holds.
+      take: (value) => {
+        this.kept = { ...cleanKept(value), ...this.kept }
+      },
+      text: () => JSON.stringify(this.kept, null, 2),
+      unread: (on) => {
+        opts.kept?.unread?.(on)
+        if (on) return
+        void this.keep().catch(() => {})
+        opts.emit?.({ type: 'state', state: this.snapshot() })
+      }
+    })
   }
 
   private now(): number {
     return this.opts.now?.() ?? Date.now()
   }
 
-  /** Reads what was kept. Everything else waits for it; a file that is missing or broken counts as empty. */
-  init(): Promise<void> {
-    this.loaded ??= (async () => {
-      this.kept = cleanKept(await readJson(this.opts.file))
-    })()
-    return this.loaded
+  /**
+   * Reads what was kept, unless that has been done. Everything else waits for it; a file that is
+   * missing or broken counts as empty. While one cannot be read, the app does not look by itself.
+   */
+  async init(): Promise<void> {
+    await this.file.read()
   }
 
   /**
-   * Writes what is kept. One write after another, each with what is known when its turn comes: a
-   * switch flipped while a look runs and what that look finds both end up in the file, whichever
-   * is written last. A write that fails is not tried again: the app then looks once more than it
-   * had to, after its next start.
+   * Writes what is kept, once the file has been read. One write after another, each with what is
+   * known when its turn comes: a switch flipped while a look runs and what that look finds both
+   * end up in the file, whichever is written last. Rejects where it cannot be written, which is
+   * not tried again: after a look, the app then looks once more than it had to, after its next start.
    */
   private keep(): Promise<void> {
-    this.writing = this.writing.then(() =>
-      writeJson(this.opts.file, this.kept).catch((err: unknown) => {
-        console.error('[update] could not keep what was learned:', err instanceof Error ? err.message : err)
-      })
-    )
-    return this.writing
+    const written = this.writing.then(() => this.file.write())
+    this.writing = written.catch((err: unknown) => {
+      console.error('[update] could not keep what was learned:', err instanceof Error ? err.message : err)
+    })
+    return written
   }
 
   private get auto(): boolean {
@@ -218,7 +240,7 @@ export class UpdateChecker {
     const { checked, seen } = this.kept
     const finding = seen === undefined ? undefined : seen === null ? ({ state: 'none' } as const) : findingFromTag(this.current, seen.tag, seen.published)
     return {
-      current: buildName(this.current),
+      current: this.name,
       auto: this.auto,
       checking: this.running !== null,
       ...(checked !== undefined ? { checked } : {}),
@@ -234,9 +256,14 @@ export class UpdateChecker {
 
   /** Whether the app looks by itself: the person's choice, kept from then on. */
   async setAuto(on: boolean): Promise<UpdateState> {
-    await this.init()
+    if (!(await this.file.read())) throw new Error(notSaved('updates'))
+    const before = this.kept.auto
     this.kept = { ...this.kept, auto: on }
-    await this.keep()
+    await this.keep().catch((err: unknown) => {
+      // What is not written down does not count.
+      this.kept = { ...this.kept, auto: before }
+      throw isHeld(err) ? new Error(notSaved('updates')) : err
+    })
     const state = this.snapshot()
     this.opts.emit?.({ type: 'state', state })
     return state
@@ -288,8 +315,8 @@ export class UpdateChecker {
       // Seen on the page when the person asked, said in a notice when the app looked: told either way.
       ...(finding.state === 'newer' ? { told: finding.tag } : {})
     }
-    await this.keep()
-    if (telling && by === 'app' && finding.state === 'newer') this.opts.emit?.({ type: 'found', current: buildName(this.current), finding })
+    await this.keep().catch(() => {})
+    if (telling && by === 'app' && finding.state === 'newer') this.opts.emit?.({ type: 'found', current: this.name, finding })
     return { ...this.snapshot(), checking: false }
   }
 }

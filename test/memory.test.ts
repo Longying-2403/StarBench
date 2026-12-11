@@ -416,7 +416,7 @@ test('a note made longer by hand comes back whole when its deletion is undone', 
   const details = '细'.repeat(2500)
   await writeFile(path.join(dir, 'global', 'hand.md'), `---\nname: hand\ndescription: "${line}"\ntype: user\nsource: user\n---\n${details}\n`)
   const { tools } = await memory.forTurn(turnOf(), baseTools())
-  assert.match(await tools.execute('forget', JSON.stringify({ name: 'hand' }), ctx), /Removed note #hand/)
+  assert.match(await tools.execute('forget', JSON.stringify({ name: 'hand' }), { ...ctx, confirmMemory: async (shown) => shown.details === details }), /Removed note #hand/)
   const gone = events.filter((e): e is Extract<MemoryEvent, { type: 'notice' }> => e.type === 'notice').at(-1)!
   assert.equal(await memory.undo(gone.change.id), true)
   const back = readEntryFile(await readFile(path.join(dir, 'global', 'hand.md'), 'utf8'), { id: 'hand', scope: 'global' })

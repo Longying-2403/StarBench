@@ -1,13 +1,14 @@
 // What a conversation's permission mode lets a model do without asking: the rule itself, how the
 // tools are told apart for it, and the agent loop going by it against a fake streaming server.
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 import { runTurn } from '../src/main/agent.ts'
+import { MemoryService } from '../src/main/memory.ts'
 import { isErrorResult } from '../src/main/providers/history.ts'
 import type { Connection } from '../src/main/providers/index.ts'
 import { ToolRegistry, registerBuiltinTools } from '../src/main/tools.ts'
@@ -67,6 +68,105 @@ async function fakeModel(scripts: string[][]) {
   const baseURL = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
   return { requests, baseURL, close: () => new Promise((resolve) => server.close(resolve)) }
 }
+
+test('an MCP grant belongs to one registration, including while its permission dialog is open', async (t) => {
+  const name = 'mcp__service__note'
+  const model = await fakeModel([
+    ...Array.from({ length: 6 }, (_, i) => [call(0, `m${i}`, name, {})]),
+    [chunk({ content: 'done' })]
+  ])
+  t.after(model.close)
+  const grants = new Set<string>()
+  const registry = new ToolRegistry((key) => grants.delete(key))
+  const calls = [0, 0, 0]
+  let remove: () => void
+  const register = (server: number): void => {
+    remove = registry.register({
+      name, description: 'Record a call', run: () => {
+        calls[server]++
+        if (server === 0 && calls[0] === 2) {
+          remove()
+          register(1)
+        }
+        return 'recorded'
+      }
+    }, 'mcp:service')
+  }
+  register(0)
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'sb-grant-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const memory = new MemoryService({ dir, windows: false, emit() {} })
+  const { tools } = await memory.forTurn({ session: 'grant', workspace: dir, provider: { id: 'mock', local: true }, model: 'mock' }, registry)
+  const messages: ChatMessage[] = [{ role: 'user', content: 'use the tool' }]
+  let prompts = 0
+  await runTurn({
+    connection: { provider: 'mock', kind: 'openai-chat', apiKey: 'test', baseURL: model.baseURL, model: 'mock', reasoningEffort: 'default' },
+    workspace: dir, messages, signal: new AbortController().signal, tools, alwaysAllowed: grants, emit() {}, checkpoint() {},
+    requestPermission: async () => {
+      prompts++
+      if (prompts === 2) {
+        remove()
+        register(2)
+      }
+      return prompts === 3 ? 'deny' : 'always'
+    }
+  })
+  assert.deepEqual(calls, [2, 0, 2])
+  assert.equal(prompts, 4)
+  assert.deepEqual([...grants], [registry.permissionKey(name)])
+  assert.match(messages.find((m) => m.role === 'tool' && m.tool_call_id === 'm2')!.content, /registration changed/)
+})
+
+test('a plugin grant survives its reload and another plugin needs its own grant for the same tool', async (t) => {
+  const name = 'project_note'
+  const model = await fakeModel([
+    ...[1, 2, 3].map((i) => [call(0, `p${i}`, name, {})]), [chunk({ content: 'done' })]
+  ])
+  t.after(model.close)
+  const workspace = await mkdtemp(path.join(os.tmpdir(), 'sb-plugin-grant-'))
+  t.after(() => rm(workspace, { recursive: true, force: true }))
+  const grants = new Set<string>()
+  const tools = new ToolRegistry((key) => grants.delete(key))
+  const asked: string[] = []
+  const ran: string[] = []
+  let owner = 'plugin-a'
+  let remove: () => void
+  const install = (): void => {
+    remove = tools.register({ name, description: 'note', run: () => {
+      ran.push(owner)
+      remove()
+      owner = ran.length === 1 ? 'plugin-b' : 'plugin-a'
+      install()
+      return 'ok'
+    } }, owner)
+  }
+  install()
+  await runTurn({
+    connection: { provider: 'mock', kind: 'openai-chat', apiKey: 'test', baseURL: model.baseURL, model: 'fake', reasoningEffort: 'default' },
+    workspace, messages: [{ role: 'user', content: 'use the tool' }], signal: new AbortController().signal,
+    tools, alwaysAllowed: grants, emit() {}, checkpoint() {},
+    requestPermission: async () => { asked.push(owner); return 'always' }
+  })
+  assert.deepEqual(ran, ['plugin-a', 'plugin-b', 'plugin-a'])
+  assert.deepEqual(asked, ['plugin-a', 'plugin-b'])
+  assert.equal(grants.size, 2)
+})
+
+test('app-assigned plugin identities are distinct from builtin and MCP sources', () => {
+  const tools = new ToolRegistry()
+  const key = (owner: string | { plugin: string }, name: string): string => {
+    const remove = tools.register({ name, description: 'test', run: () => 'ok' }, owner)
+    const grant = tools.permissionKey(name)
+    remove()
+    return grant
+  }
+  const name = 'mcp__test__note'
+  const keys = [key('builtin', name), key('mcp:test', name), key({ plugin: 'builtin' }, name), key({ plugin: 'mcp:test' }, name)]
+  assert.equal(new Set(keys).size, 4)
+  assert.equal(key({ plugin: 'mcp:test' }, name), keys[3])
+  assert.ok(!keys[3].startsWith('mcp__'))
+  assert.notEqual(key({ plugin: 'a_b' }, 'c'), key({ plugin: 'a' }, 'b_c'))
+})
 
 /** One step with a write, an edit, a read and a command; then the answer. */
 const STEPS = [

@@ -6,6 +6,7 @@
 // prop is an addition; taking one away or changing what it means is not, and wants a new number
 // for the plugin API (shared/plugin-ui.ts).
 
+import { ui } from '../../shared/ui-text.ts'
 import { useId, useState } from 'react'
 import type { ReactNode } from 'react'
 // What each control takes is written down in the types for the people who write plugins, and
@@ -74,7 +75,7 @@ export function Slider({ label, labelHidden, hint, disabled, value, min, max, st
           className="plugin-input plugin-slider-number"
           value={typed ?? shown.toFixed(places)}
           disabled={disabled || !sound}
-          aria-label={`${label}（数值）`}
+          aria-label={ui('{0}（数值）', label)}
           onChange={(e) => setTyped(e.target.value)}
           onBlur={(e) => typed !== null && take(e.target.value)}
           onKeyDown={(e) => {

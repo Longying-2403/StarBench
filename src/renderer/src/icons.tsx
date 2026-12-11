@@ -98,6 +98,15 @@ export function CheckIcon() {
   )
 }
 
+/** Something did not work. */
+export function CrossIcon() {
+  return (
+    <svg {...line}>
+      <path d="m6 6 12 12M18 6 6 18" />
+    </svg>
+  )
+}
+
 export function PlusIcon() {
   return (
     <svg {...line}>
@@ -155,6 +164,16 @@ export function ArchiveIcon() {
   return (
     <svg {...line}>
       <path d="M3 5h18v4H3zM5 9v10h14V9M10 13h4" />
+    </svg>
+  )
+}
+
+/** A tag: a category of the person's naming among the archived conversations. */
+export function TagIcon() {
+  return (
+    <svg {...line}>
+      <path d="M20.6 13.4l-7.2 7.2a2 2 0 0 1-2.8 0L3 13V4h9l8.6 8.6a2 2 0 0 1 0 2.8z" />
+      <circle cx="7.5" cy="8.5" r="1" />
     </svg>
   )
 }
@@ -433,6 +452,16 @@ export function CopyIcon() {
     <svg {...line}>
       <rect x="9" y="9" width="11" height="11" rx="2" />
       <path d="M5 15V6a2 2 0 0 1 2-2h9" />
+    </svg>
+  )
+}
+
+/** GitHub's mark of an open issue, a ring around a dot: in front of the link to the app's issues. Drawn as the mark below is. */
+export function IssueIcon() {
+  return (
+    <svg className="github-mark" width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+      <path d="M8 9.5a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3Z" />
+      <path d="M8 0a8 8 0 1 1 0 16A8 8 0 0 1 8 0ZM1.5 8a6.5 6.5 0 1 0 13 0 6.5 6.5 0 0 0-13 0Z" />
     </svg>
   )
 }

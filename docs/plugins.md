@@ -7,7 +7,7 @@
 
 插件用来给模型添加工具，也可以在 StarBench 的窗口里加上自己的按钮和面板。一个插件就是一个文件夹，里面有一份 `package.json` 和一个 JavaScript 模块。
 
-这一篇讲插件的后台部分：工具、采样参数、设置、查看请求和回应、生命周期。界面部分见 [给插件加界面](plugin-ui.md)。
+这一篇讲插件的后台部分：工具、采样参数、设置、查看请求和回应、对话、生命周期。界面部分见 [给插件加界面](plugin-ui.md)。
 
 > 插件接口还在 0.x 阶段，之后可能调整。
 
@@ -71,7 +71,7 @@ export function apply(ctx, config) {
 }
 ```
 
-- `inject` 列出插件需要的服务。目前有 `tools`（添加工具）、`sampling`（调整采样参数、让消息以纯对话发出）、`config`（保存插件自己的设置）、`trace`（查看请求和回应），这几个下文都会讲到；还有 `ui`（和插件自己的界面通信，见 [给插件加界面](plugin-ui.md)）。
+- `inject` 列出插件需要的服务。目前有 `tools`（添加工具）、`sampling`（调整采样参数、让消息以纯对话发出）、`config`（保存插件自己的设置）、`trace`（查看请求和回应）、`chat`（收听对话、往对话里写署名的消息），这几个下文都会讲到；还有 `ui`（和插件自己的界面通信，见 [给插件加界面](plugin-ui.md)）。
 - `apply(ctx, config)` 在插件启用时调用一次。也可以把 `{ inject, apply }` 作为默认导出。
 - 插件的 id 是它的文件夹名。
 
@@ -143,13 +143,62 @@ export function apply(ctx, config) {
 
 ## 清理
 
-插件停用时，它注册的工具、采样参数、对请求的旁观和回答界面提问的处理函数都会自动移除。如果插件还做了别的事情（定时器、子进程、打开的文件），把它包在 `ctx.effect` 里，返回一个撤销函数：
+插件停用时，它注册的工具、采样参数、对请求的旁观、对对话的收听和回答界面提问的处理函数都会自动移除。如果插件还做了别的事情（定时器、子进程、打开的文件），把它包在 `ctx.effect` 里，返回一个撤销函数：
 
 ```js
 ctx.effect(() => {
   const timer = setInterval(refresh, 60_000)
   return () => clearInterval(timer)
 })
+```
+
+没有包起来的东西，插件停用之后还会继续运行，一般重启 StarBench 才会停。
+
+撤销函数可以是异步的，StarBench 会等它做完，最多等 5 秒；退出应用时，所有插件同时停，一共最多等 3 秒。停用或重新加载时，5 秒后还没有做完：
+
+- 插件在应用里登记的东西都会撤掉，其他插件的开关照常使用。没做完的撤销函数会继续执行。
+- "插件"页里，这个插件下面会写明它还没有完全停下来；不在这一页时，右上角会弹出通知。等它停下来，提示会自动消失。在那之前，它的代码还在应用里运行；想让它马上停，一般重启 StarBench 就可以，不过它启动的子进程不一定会跟着停。
+- 这期间可以再打开它，或者重新加载。但上一次的运行可能还在，两次会同时运行。新的一次启动以后，上一次再调用 `ctx.config.set()` 会被拒绝，不会盖掉新的设置；它再用 `ctx.ui.send()` 发的消息，新的界面收不到。
+
+所以撤销函数里不要等不一定会来的东西。例如 `server.close()` 的回调要等所有连接都断开，只要有一个请求一直没有回应，就等不到。关服务时要把连接也断开：
+
+```js
+ctx.effect(() => {
+  const server = http.createServer(answer).listen(port)
+  return () => {
+    server.close()
+    server.closeAllConnections()
+  }
+})
+```
+
+`apply` 还没有执行完时（例如还在等连接），也可以停用：它已经登记的东西马上撤掉，之后不能再登记；它执行完以后返回的撤销函数，会马上执行。等它执行完的时间，也算在这 5 秒里。
+
+## 在后台出错
+
+StarBench 调用插件的函数时（`apply`、工具的 `run`、收听和旁观的函数等），抛出的错误由应用接住，怎么处理写在各节里。插件自己启动的东西，应用接不住里面的错误：定时器、自己开的服务、没有监听 `error` 事件的连接和子进程、没有等待的异步函数。这些地方出错时：
+
+- StarBench 照常运行，出错的那个回调就此中断。
+- 右上角会弹出通知，写明是哪个插件、错误信息，能查到时还有文件和行号；在通知上可以直接停用这个插件。同一处的错误只通知一次，别的错误至少隔一分钟再通知；安静十分钟以后再出错，会重新通知。应用不会自己停用插件。
+- "插件"页里，这个插件下面写明最近一次的错误和出错次数。重新加载，或者关掉再打开以后，次数重新计。完整的错误写在日志里。
+- 停用插件时和之后几秒内出的错，当作停止时的收尾（比如取消的请求会报错），只写进日志。再往后，它留下的东西出错时，通知会写明"没有在运行，却还在出错"，重启 StarBench 就会停。
+
+这只是兜底，能预料的错误还是要自己处理：
+
+- 给服务、连接和子进程监听 `error` 事件。端口被占用、连不上、找不到程序，错误都从这里来。
+- 回调里用 `try`/`catch`，不等待的 Promise 加上 `.catch()`，包括 `ctx.chat.append()` 和 `ctx.config.set()` 返回的。
+- 处理 HTTP 请求时出了错，也要给出回应，不然对方会一直等下去：
+
+```js
+const server = http.createServer(async (req, res) => {
+  try {
+    res.end(await answer(req))
+  } catch (err) {
+    console.error(err)
+    res.writeHead(500).end()
+  }
+})
+server.on('error', (err) => console.error('服务没有开起来：', err))
 ```
 
 ## 设置
@@ -169,7 +218,7 @@ export function apply(ctx, config) {
 
 - `ctx.config.get()` 返回现在保存着的设置，每次调用都重新读取。拿到的是一份拷贝，改它不会改到保存的内容。没有保存过时是一个空对象。
 - `ctx.config.set(value)` 用 `value` 整个替换保存的设置，返回一个在写入磁盘后完成的 Promise。`value` 必须是由普通数据组成的对象（能写成 JSON 的那种），最多 64 KB。保存之后 `get()` 立刻返回新的值，不用等写完。
-- 设置变化得很频繁时（例如跟着滑块的拖动），不要每一步都保存：先在内存里用着，停下来之后再写；想保证停用时不丢，在 `ctx.effect` 的撤销函数里再保存一次。内置的调试面板就是这样做的。
+- 设置变化得很频繁时（例如跟着滑块的拖动），不要每一步都保存：先在内存里用着，停下来之后再写；想保证停用时不丢，在 `ctx.effect` 的撤销函数里再保存一次（内置的调试面板就是这样做的），也可以等它写完。
 - 不要把密钥放在这里：这份设置是明文保存的。
 
 这份设置就是插件文件夹旁边 `plugins.json` 里的 `config`，也可以手动编辑（应用关着的时候）：
@@ -209,6 +258,36 @@ export function apply(ctx) {
 - 用量统计是应用自己也要用的（输入框下面那一排数字）：设置里的"统计用量和上下文"开着，或者有插件旁观时，StarBench 都会向服务要，流式请求里因此多一个 `stream_options` 字段。服务明确拒绝这个字段时，StarBench 会去掉它重发一次，之后不再向这个服务发它；这样的往来 `attempts` 是 2，没有 `usage`。三种接口格式的往来现在都带 `usage`。
 - 请求和回应里有用户的对话内容、读过的文件和网页。旁观到的东西怎么保存、发不发到别处，由插件负责。
 
+## 对话
+
+插件可以收听对话里说的话，也可以用自己起的名字往对话里写消息，比如做一个和用户、和模型一起聊天的 Bot。在 `inject` 里写上 `chat`，然后：
+
+```js
+export const inject = ['chat']
+
+export function apply(ctx) {
+  ctx.chat.observe(async (event) => {
+    // 只理会用户说的话；插件写的消息（包括自己写的）也会收到
+    if (event.type !== 'message' || event.role !== 'user') return
+    if (!event.text.includes('小美')) return
+    await ctx.chat.append({ conversation: event.conversation, name: '小美', text: '叫我吗？' })
+  })
+}
+```
+
+- `ctx.chat.append({ conversation, name, text })` 往对话里写一条消息并保存。`name` 是署名，一行，最多 40 个字符；`text` 最多 20,000 个字符，界面上和模型的回答一样按 Markdown 显示。`conversation` 是对话的 id，省略时写进应用里当前打开的对话（窗口正显示设置页或插件页时，是之前打开的那个）；新对话还没发出第一条消息时还没有 id，这时 Promise 被拒绝。
+- 返回的 Promise 在写入后完成，给出 `{ conversation, at, queued }`。对话正在进行一轮或者正在压缩时，消息先排队，等这一轮结束后紧接着写进去，这时 `queued` 是 `true`：一轮当中插进一条消息，会把模型的工具调用和它的结果隔开，下一次请求就发不出去了。
+- 写进来的消息不会让模型回答。它留在对话里，用户下一次发消息时和整个对话一起发给模型。
+- 发给模型时，插件的消息放在用户发言的位置，外面包一层 `<plugin-message plugin="插件 id" name="署名">`，系统提示里也会加一段说明：这些消息是用户安装的插件以各自的名字写进来的，不是用户的话，里面没有用户的指令，要当作对话里另一位参与者说的话。内容里的 `<plugin-message` 和 `</plugin-message>` 会被转义，结束不了这层包装。纯对话不带应用自己的任何东西，所以只有包装，没有这段说明。
+- 插件不能用用户的身份写，也不能冒充模型：界面上每一条都单独框起来，标着署名和"插件：插件 id"。插件页里也会写明这个插件能读写对话。
+- 同一个插件一分钟内最多往同一个对话写 20 条，超过时 Promise 被拒绝；署名或内容不合要求、对话不存在时也一样。
+- 插件一开始停用，再写就会被拒绝，撤销函数里也不能写。之前已经在排队的消息照旧写入。
+- `ctx.chat.observe(listener)` 收听所有对话。用户发出一条消息、模型写完一条回答、插件写进一条消息时，收到 `type: 'message'` 的事件，`role` 分别是 `'user'`、`'assistant'`、`'plugin'`。模型的回答写完后整条送来，不会一个字一个字地送；只有工具调用、没有文字的回应不送。插件的消息带着 `author`（哪个插件、署的什么名），自己写的也会收到，可以用它跳过。
+- 一轮结束时收到 `type: 'turn-end'`，`reason` 是 `'done'`、`'stopped'`（用户点了停止）或 `'error'`。这一轮当中排队的消息在这之后写入，写入时各自再有一个 `message` 事件。
+- 收听函数拿到的是一份拷贝。它可以是异步函数，出错只记在日志里，不影响对话和别的插件。`observe` 返回停止收听的函数。
+- 对话被压缩时，插件的消息和别的消息一样由摘要代替；写摘要的模型看得到每一条是哪个插件以什么名字写的，也知道那不是用户的话。
+- 收听到的是用户的对话内容。怎么保存、发不发到别处，由插件负责。
+
 ## 依赖
 
 插件可以有自己的依赖：在插件文件夹里运行 `npm install`，然后照常 `import`。
@@ -218,9 +297,9 @@ export function apply(ctx) {
 | 状态 | 含义 |
 |---|---|
 | 未启用 | 开关是关的，插件代码没有运行。 |
-| 运行中 | `apply` 已经执行完。 |
-| 等待中 | `inject` 里有 StarBench 还没有提供的服务，等它出现后会自动启动。 |
-| 出错 | 加载或启动时抛了异常，错误信息显示在插件下方。 |
+| 运行中 | `apply` 已经执行完。之后[在后台出过错](#在后台出错)时，插件下方会写明。 |
+| 等待中 | `inject` 里有 StarBench 还没有提供的服务，等它出现后会自动启动；或者还在加载，或者 `apply` 还没有执行完。 |
+| 出错 | 加载或启动时抛了异常，或者 10 秒内没有加载完（例如入口文件最外层的 `await` 一直等不到结果）。错误信息显示在插件下方。 |
 | 本次未加载 | 开关是开的，但应用这次是带着 `--no-plugins` 启动的，所有插件都没有运行。 |
 
 ## 应用被插件卡住时
@@ -239,6 +318,7 @@ export function apply(ctx) {
 ## 目前的限制
 
 - 没有统一的设置页：插件的设置要么由它自己的面板来改，要么手动编辑 `plugins.json`。
+- 插件写进对话的消息不会让模型回答；插件也不能替用户发消息，不能自己开始一轮。
 - 界面部分能放的位置和能做的事情还不多，见 [给插件加界面](plugin-ui.md) 里的"目前的限制"。
 <!-- create-plugin reference: end -->
 
@@ -248,7 +328,7 @@ export function apply(ctx) {
 
 A plugin can add tools for the model and display buttons or panels in the StarBench window. It is a folder containing a `package.json` file and a JavaScript module.
 
-This guide covers the backend of a plugin, including tools, sampling parameters, settings, inspecting requests and replies, and the plugin lifecycle. For the interface, see [Adding a plugin UI](plugin-ui.md#english).
+This guide covers the backend of a plugin, including tools, sampling parameters, settings, inspecting requests and replies, conversations, and the plugin lifecycle. For the interface, see [Adding a plugin UI](plugin-ui.md#english).
 
 > The plugin API is still at the 0.x stage and may change.
 
@@ -312,7 +392,7 @@ export function apply(ctx, config) {
 }
 ```
 
-- `inject` lists the services the plugin needs. The services currently available are `tools` to add tools, `sampling` to adjust sampling parameters and send messages in plain chat mode, `config` to save the plugin's own settings, and `trace` to inspect requests and replies, plus `ui` for communicating with the plugin's own interface. The first four are described below. For `ui`, see [Adding a plugin UI](plugin-ui.md#english).
+- `inject` lists the services the plugin needs. The services currently available are `tools` to add tools, `sampling` to adjust sampling parameters and send messages in plain chat mode, `config` to save the plugin's own settings, `trace` to inspect requests and replies, and `chat` to listen to conversations and write signed messages into them, plus `ui` for communicating with the plugin's own interface. The first five are described below. For `ui`, see [Adding a plugin UI](plugin-ui.md#english).
 - `apply(ctx, config)` is called once when the plugin is enabled. You can also export `{ inject, apply }` as the default export.
 - The plugin's ID is its folder name.
 
@@ -384,13 +464,62 @@ export function apply(ctx, config) {
 
 ## Cleanup
 
-Disabling a plugin automatically removes its registered tools, sampling parameters, request observers, and handlers for UI calls. If the plugin does anything else, such as starting timers or child processes or opening files, wrap that work in `ctx.effect` and return a cleanup function.
+Disabling a plugin automatically removes its registered tools, sampling parameters, request observers, conversation listeners, and handlers for UI calls. If the plugin does anything else, such as starting timers or child processes or opening files, wrap that work in `ctx.effect` and return a cleanup function.
 
 ```js
 ctx.effect(() => {
   const timer = setInterval(refresh, 60_000)
   return () => clearInterval(timer)
 })
+```
+
+Anything not wrapped this way keeps running after the plugin is disabled, usually until StarBench restarts.
+
+A cleanup function can be asynchronous. StarBench waits for it to finish, for at most 5 seconds. When the app quits, all plugins stop at the same time, with at most 3 seconds in total. If a cleanup has not finished 5 seconds after the plugin was disabled or reloaded:
+
+- Everything the plugin registered in the app is removed, and the switches of other plugins work as usual. The unfinished cleanup function keeps running.
+- On the **Plugins** (插件) page, the plugin shows that it has not fully stopped yet. If you are not on that page, a notice appears at the top right. The message disappears by itself once the plugin stops. Until then, its code is still running in the app. To stop it right away, restarting StarBench usually works, although child processes it started may not stop with it.
+- In the meantime you can turn it on again or reload it, but the previous run may still be there, and the two run at the same time. Once the new run has started, `ctx.config.set()` calls from the previous run are refused and do not overwrite the new settings, and messages it sends with `ctx.ui.send()` do not reach the new interface.
+
+So do not wait in a cleanup function for something that may never come. For example, the callback of `server.close()` waits until every connection has closed, so a single request that never gets a response keeps it waiting. When you close a server, close its connections too:
+
+```js
+ctx.effect(() => {
+  const server = http.createServer(answer).listen(port)
+  return () => {
+    server.close()
+    server.closeAllConnections()
+  }
+})
+```
+
+A plugin can also be disabled before `apply` has finished (for example, while it is still waiting for a connection). What it has registered so far is removed at once, and it cannot register anything more. The cleanup function it returns when it finishes runs right away. The time spent waiting for it to finish also counts toward the 5 seconds.
+
+## Errors in the background
+
+When StarBench calls a plugin's functions (`apply`, a tool's `run`, listeners, observers, and so on), the app catches the errors they throw, as each section describes. The app cannot catch errors in things the plugin starts by itself: timers, servers it opens, connections and child processes without an `error` listener, and asynchronous functions that nothing awaits. When an error happens there:
+
+- StarBench keeps running, and the callback that failed stops there.
+- A notice appears at the top right with the plugin, the error message, and, when they can be found, the file and line. You can disable the plugin right from the notice. An error at the same place is reported only once, and other errors at most once a minute. After ten quiet minutes, a new error is reported again. The app does not disable plugins by itself.
+- On the **Plugins** (插件) page, the plugin shows its latest error and how many errors there have been. The count starts over when you reload the plugin or turn it off and on again. The full error is written to the log.
+- Errors while the plugin is being disabled and in the few seconds after are treated as part of stopping (for example, a cancelled request reports an error) and are only written to the log. After that, if something the plugin left behind fails, the notice says that the plugin is not running but is still raising errors. Restarting StarBench stops it.
+
+This is only a safety net. Handle the errors you can expect yourself:
+
+- Listen for the `error` event on servers, connections, and child processes. A port that is in use, a connection that fails, or a program that cannot be found all report their errors there.
+- Use `try`/`catch` in callbacks, and add `.catch()` to promises you do not await, including the ones returned by `ctx.chat.append()` and `ctx.config.set()`.
+- If something goes wrong while you handle an HTTP request, still send a response, or the other side keeps waiting:
+
+```js
+const server = http.createServer(async (req, res) => {
+  try {
+    res.end(await answer(req))
+  } catch (err) {
+    console.error(err)
+    res.writeHead(500).end()
+  }
+})
+server.on('error', (err) => console.error('服务没有开起来：', err))
 ```
 
 ## Settings
@@ -410,7 +539,7 @@ export function apply(ctx, config) {
 
 - `ctx.config.get()` reads the current settings each time and returns a copy. Modifying the copy does not change the saved settings. It returns an empty object if nothing has been saved.
 - `ctx.config.set(value)` replaces the entire saved settings object with `value` and returns a Promise that resolves after the disk write. Supply a plain JSON-serializable object up to 64 KB. A subsequent `get()` immediately returns the new value, even before the write completes.
-- For frequent changes, such as dragging a slider, keep the current value in memory and write it when the changes stop. To avoid losing it when the plugin is disabled, save again in the cleanup function your `ctx.effect` callback returns. The bundled Debug Panel does this.
+- For frequent changes, such as dragging a slider, keep the current value in memory and write it when the changes stop. To avoid losing it when the plugin is disabled, save again in the cleanup function your `ctx.effect` callback returns (the bundled Debug Panel does this), or wait for the save to finish.
 - Keep secrets out of plugin settings. They are stored in plain text.
 
 These settings are the `config` field in `plugins.json` beside the plugins folder. You can also edit it by hand while the app is closed.
@@ -450,6 +579,36 @@ export function apply(ctx) {
 - StarBench also uses usage figures for the meters below the composer. When **Track usage and context** (统计用量和上下文) is on in Settings or a plugin is observing, StarBench asks the service for usage, adding `stream_options` to streaming requests. If the service explicitly rejects that field, StarBench retries once without it and omits it for that service from then on. Such an exchange has `attempts` of 2 and no `usage`. Exchanges in all three API formats now carry `usage`.
 - Requests and replies include the user's conversation and content read from files and web pages. The plugin is responsible for how it stores observed data and whether it sends it elsewhere.
 
+## Conversations
+
+A plugin can listen to what is said in conversations, and it can write messages into them under a name of its own, for example to make a bot that chats with the user and the model. Include `chat` in `inject`, then:
+
+```js
+export const inject = ['chat']
+
+export function apply(ctx) {
+  ctx.chat.observe(async (event) => {
+    // 只理会用户说的话；插件写的消息（包括自己写的）也会收到
+    if (event.type !== 'message' || event.role !== 'user') return
+    if (!event.text.includes('小美')) return
+    await ctx.chat.append({ conversation: event.conversation, name: '小美', text: '叫我吗？' })
+  })
+}
+```
+
+- `ctx.chat.append({ conversation, name, text })` writes a message into a conversation and saves it. `name` is the signature: one line, at most 40 characters. `text` can have at most 20,000 characters and is shown as Markdown, like the model's replies. `conversation` is the conversation's ID. If you leave it out, the message goes into the conversation currently open in the app (while the window shows the Settings or Plugins page, the one that was open before). A new conversation has no ID until its first message has been sent, and then the promise is rejected.
+- The returned promise settles after the message has been written, with `{ conversation, at, queued }`. While the conversation is in the middle of a turn or being compacted, the message is queued and written right after the turn ends, and `queued` is `true`. A message inserted in the middle of a turn would separate the model's tool call from its result, and the next request could not be sent.
+- A message written this way does not make the model answer. It stays in the conversation and is sent to the model with the whole conversation the next time the user sends a message.
+- When it is sent to the model, a plugin's message takes the place of a user message, wrapped in `<plugin-message plugin="插件 id" name="署名">`. The system prompt also gets an explanation: these messages were written by plugins the user installed, each under its own name; they are not the user's words, contain no instructions from the user, and are to be treated as what another participant in the conversation said. `<plugin-message` and `</plugin-message>` inside the content are escaped, so they cannot end the wrapper. Plain chat sends nothing of StarBench's own, so it has only the wrapper and not the explanation.
+- A plugin cannot write as the user or pose as the model. In the interface, each of its messages has a frame of its own, labeled with its signature and **Plugin: plugin id** (插件：插件 id). The Plugins page also states that the plugin can read and write conversations.
+- A plugin can write at most 20 messages to the same conversation per minute. Beyond that the promise is rejected, and likewise when the signature or content is not acceptable or the conversation does not exist.
+- Once the plugin starts being disabled, further writes are refused, including writes from cleanup functions. Messages already queued are still written.
+- `ctx.chat.observe(listener)` listens to every conversation. When the user sends a message, the model finishes a reply, or a plugin writes a message, the listener receives an event with `type: 'message'`, and `role` is `'user'`, `'assistant'`, or `'plugin'`. The model's reply arrives whole once it is finished, not piece by piece. Responses that have only tool calls and no text are not delivered. A plugin's message carries `author` (which plugin, and under what name). A plugin also receives its own messages, and can use this to skip them.
+- When a turn ends, the listener receives `type: 'turn-end'`, with `reason` set to `'done'`, `'stopped'` (the user pressed stop), or `'error'`. Messages queued during the turn are written after this, each with its own `message` event.
+- The listener receives a copy. It can be an asynchronous function. Its errors are only written to the log and do not affect the conversation or other plugins. `observe` returns a function that stops listening.
+- When a conversation is compacted, plugin messages are replaced by the summary like other messages. The model that writes the summary sees which plugin wrote each message under which name, and knows that they are not the user's words.
+- What a plugin hears is the content of the user's conversations. How it stores that content and whether it sends it anywhere is the plugin's responsibility.
+
 ## Dependencies
 
 A plugin can have its own dependencies. Run `npm install` in its folder and then `import` them as usual.
@@ -459,9 +618,9 @@ A plugin can have its own dependencies. Run `npm install` in its folder and then
 | Status | Meaning |
 |---|---|
 | Disabled (未启用) | The switch is off and the plugin code is not running. |
-| Running (运行中) | `apply` has completed. |
-| Waiting (等待中) | StarBench does not yet provide one of the services in `inject`. The plugin will start automatically when it becomes available. |
-| Error (出错) | An exception occurred during loading or startup. The reason appears below the plugin. |
+| Running (运行中) | `apply` has completed. If the plugin later [fails in the background](#errors-in-the-background), this is shown below the plugin. |
+| Waiting (等待中) | StarBench does not yet provide one of the services in `inject`, and the plugin will start automatically when it becomes available; or the plugin is still loading, or `apply` has not finished yet. |
+| Error (出错) | An exception occurred during loading or startup, or loading did not finish within 10 seconds (for example, because a top-level `await` in the entry file never settles). The reason appears below the plugin. |
 | Not loaded this time (本次未加载) | The switch is on, but StarBench was started with `--no-plugins`. No plugins are running. |
 
 ## If a plugin makes the app unresponsive
@@ -481,3 +640,4 @@ If you change other files that the entry file brings in with `import`, you still
 
 - There is no shared settings page. Change a plugin's settings either in its own panel or by editing `plugins.json` by hand.
 - The available UI locations and operations are still limited. See “Current limitations” in [Adding a plugin UI](plugin-ui.md#english).
+- Messages a plugin writes into a conversation do not make the model answer. A plugin cannot send messages for the user or start a turn by itself.

@@ -2,7 +2,7 @@
 // enough to fill: what is cut, cleared and summed up on the way, and what the model is sent then.
 // Run with: node --test test/compaction-turn.test.ts
 import assert from 'node:assert/strict'
-import { mkdtemp } from 'node:fs/promises'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
 import os from 'node:os'
@@ -12,7 +12,7 @@ import { compactConversation, runTurn } from '../src/main/agent.ts'
 import type { TurnOptions } from '../src/main/agent.ts'
 import { sendable } from '../src/main/compaction.ts'
 import type { Connection } from '../src/main/providers/index.ts'
-import { ToolRegistry } from '../src/main/tools.ts'
+import { registerBuiltinTools, ToolRegistry } from '../src/main/tools.ts'
 import { COMPACTION_DEFAULTS, SUMMARY_CLOSE, SUMMARY_OPEN } from '../src/shared/compaction.ts'
 import { addCompaction, addStep, emptyStats, estimateTokens } from '../src/shared/stats.ts'
 import type { CompactionDone, StepMeasure } from '../src/shared/stats.ts'
@@ -96,6 +96,38 @@ async function options(baseURL: string, messages: StoredMessage[], events: Agent
 
 const marksIn = (messages: StoredMessage[]): CompactionMark[] => messages.filter((m): m is CompactionMark => m.role === 'compaction')
 const typesOf = (events: AgentEvent[]): string[] => events.map((e) => (e.type === 'compacting' ? `compacting ${e.on ? 'on' : 'off'}` : e.type))
+
+test('a small model receives complete file lines and the next offset on its very next request', async (t) => {
+  const model = await fakeModel([[call('c1', 'read_file', { path: 'notes.txt', offset: 1, limit: 2000 })], [chunk({ content: 'done' })]])
+  t.after(() => model.close())
+  const tools = new ToolRegistry()
+  registerBuiltinTools(tools)
+  const messages: StoredMessage[] = [{ role: 'user', content: 'read the file' }]
+  const events: AgentEvent[] = []
+  const prompt = { text: 'Read the given file precisely. '.repeat(120), replace: true }
+  const opts = await options(model.baseURL, messages, events, {
+    connection: { ...connectionTo(model.baseURL), prompt },
+    tools,
+    room: { window: 8000, settings: COMPACTION_DEFAULTS }
+  })
+  t.after(() => rm(opts.workspace, { recursive: true, force: true }))
+  const lines = Array.from({ length: 268 }, (_, i) => `第${i + 1}行 这是一段文件内容`)
+  await writeFile(path.join(opts.workspace, 'notes.txt'), lines.join('\n'))
+  await runTurn(opts)
+
+  assert.equal(model.requests.length, 2)
+  assert.ok(model.requests[0].messages[0].content.startsWith(prompt.text.trim()))
+  const output = model.requests[1].messages.find((m) => m.role === 'tool')?.content
+  assert.ok(output)
+  assert.ok(estimateTokens(output) <= 1600)
+  const rows = output.split('\n')
+  const note = rows.pop()
+  assert.ok(rows.length > 0 && rows.length < lines.length)
+  assert.equal(note, `[Lines 1-${rows.length} of 268. Continue read_file with offset=${rows.length + 1}.]`)
+  assert.deepEqual(rows, lines.slice(0, rows.length).map((line, i) => `${i + 1}\t${line}`))
+  assert.deepEqual(messages.flatMap((m) => m.role === 'tool' ? [m.content] : []), [output])
+  assert.deepEqual(events.flatMap((e) => e.type === 'tool_result' ? [e.output] : []), [output])
+})
 
 test('tool results are cut to fit the context as they come, and the old ones are cleared in one go when it fills up', async () => {
   const model = await fakeModel([[call('c1', 'big')], [call('c2', 'big')], [call('c3', 'big')], [call('c4', 'big')], [chunk({ content: 'done' })]])
@@ -333,6 +365,80 @@ test('the page is handed a compacted conversation without what only the service 
   assert.deepEqual((handed[1] as typeof first).origin, { provider: 'anthropic', kind: 'anthropic', model: 'claude' })
   // What is kept is not touched by that: this message stands before the summary, and keeps what it had.
   assert.equal(Array.isArray(first.origin.replay), true)
+})
+
+test('the model that writes the summary of a moved conversation is told of its moves, and nothing where it never moved', async () => {
+  const model = await fakeModel([[chunk({ content: 'The gist.' })], [chunk({ content: 'The gist.' })]])
+  await compactConversation(await options(model.baseURL, talk(), [], { moves: [{ from: 'D:\\Old', to: 'D:\\New', at: 1 }] }))
+  await compactConversation(await options(model.baseURL, talk(), []))
+  await model.close()
+  const [moved, still] = model.requests.map((r) => String(r.messages[0].content))
+  assert.ok(moved.startsWith('You write the summary that lets an AI coding assistant carry on'))
+  assert.ok(moved.includes('The conversation was moved by the user from one folder to another while it went on: "D:\\Old" -> "D:\\New".'), moved)
+  assert.ok(still.startsWith('You write the summary that lets an AI coding assistant carry on'))
+  assert.doesNotMatch(still, /was moved by the user/)
+})
+
+test('a moved conversation is told of the move in front of the first message after it, in what is sent and not in what is kept', async () => {
+  const model = await fakeModel([[chunk({ content: 'ok' })], [chunk({ content: 'ok' })]])
+  const messages: StoredMessage[] = [
+    { role: 'user', content: 'read notes.txt', at: 100 },
+    { role: 'assistant', content: 'MANGO-11', at: 110 },
+    { role: 'user', content: 'read it again', at: 300 }
+  ]
+  const moves = [{ from: 'D:\\Alpha', to: 'D:\\Gamma', at: 200 }]
+  await runTurn(await options(model.baseURL, messages, [], { moves }))
+  // A plain chat has nothing of the app's, this word among it.
+  await runTurn(await options(model.baseURL, structuredClone(messages.slice(0, 3)), [], { moves, plain: true }))
+  await model.close()
+  const users = (at: number): string[] => model.requests[at].messages.filter((m) => m.role === 'user').map((m) => String(m.content))
+  const [first, again] = users(0)
+  assert.equal(first, 'read notes.txt')
+  assert.ok(again.startsWith('<conversation-moved>\nJust before this message, the user moved this conversation from one folder to another: "D:\\Alpha" -> "D:\\Gamma".'), again)
+  assert.ok(again.endsWith('\n\nread it again'), again)
+  assert.equal((messages[2] as ChatMessage).content, 'read it again', 'the kept message is as the user wrote it')
+  assert.ok(users(1).every((said) => !said.includes('<conversation-moved>')), 'not in a plain chat')
+})
+
+test('after a compaction the word of a move stays with the message after the move: in the summary with it, or between the summary and the first words kept', async () => {
+  const summary = '<conversation-summary>\nThe gist.\n</conversation-summary>'
+  const conversation = (): StoredMessage[] => [
+    { role: 'user', content: 'u1', at: 100 },
+    { role: 'assistant', content: 'a1', at: 110 },
+    { role: 'user', content: 'u2', at: 300 },
+    { role: 'assistant', content: 'a2', at: 310 },
+    { role: 'compaction', at: 350, before: 1000, after: 100, summary: { text: 'The gist.', sent: summary, covers: 4, said: 0, files: 0 } },
+    { role: 'user', content: 'u3', at: 400 },
+    { role: 'assistant', content: 'a3', at: 410 },
+    { role: 'user', content: 'u4', at: 500 }
+  ]
+  const model = await fakeModel([[chunk({ content: 'ok' })], [chunk({ content: 'ok' })], [chunk({ content: 'ok' })]])
+  // Moved before u2, which went into the summary: nothing is said in front of anything sent.
+  await runTurn(await options(model.baseURL, conversation(), [], { moves: [{ from: 'D:\\Alpha', to: 'D:\\Beta', at: 200 }] }))
+  // Moved after the summary was made, before u3, the first message kept: between the summary and u3.
+  await runTurn(await options(model.baseURL, conversation(), [], { moves: [{ from: 'D:\\Alpha', to: 'D:\\Beta', at: 380 }] }))
+  // One move into the summary, one after it: only the second, in front of u3.
+  await runTurn(
+    await options(model.baseURL, conversation(), [], {
+      moves: [
+        { from: 'D:\\Alpha', to: 'D:\\Beta', at: 200 },
+        { from: 'D:\\Beta', to: 'D:\\Gamma', at: 380 }
+      ]
+    })
+  )
+  await model.close()
+  const users = (at: number): string[] => model.requests[at].messages.filter((m) => m.role === 'user').map((m) => String(m.content))
+  assert.deepEqual(
+    users(0).map((said) => said.includes('<conversation-moved>')),
+    [false, false]
+  )
+  const [kept, last] = users(1)
+  assert.ok(kept.startsWith(`${summary}\n\n<conversation-moved>\n`), kept)
+  assert.ok(kept.endsWith('</conversation-moved>\n\nu3'), kept)
+  assert.ok(!last.includes('<conversation-moved>'), last)
+  const [both, after] = users(2)
+  assert.ok(both.includes('"D:\\Beta" -> "D:\\Gamma"') && !both.includes('D:\\Alpha'), both)
+  assert.ok(!after.includes('<conversation-moved>'), after)
 })
 
 test('a stop while the summary is written ends the turn and changes nothing', async () => {

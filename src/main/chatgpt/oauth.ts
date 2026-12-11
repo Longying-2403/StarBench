@@ -5,6 +5,7 @@
 
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { createRemoteJWKSet, jwtVerify } from 'jose'
+import { ui } from '../../shared/ui-text.ts'
 
 export interface AuthService {
   /** The sign-in service. */
@@ -152,26 +153,31 @@ interface Endpoints {
 /** Only signatures made with a private key count; this also keeps "none" out. */
 const SIGNATURES = /^(RS|PS|ES)(256|384|512)$|^EdDSA$/
 
+/**
+ * Asks the sign-in service, and no other: an answer that sends the request on is handed back as it
+ * is. With 307 and 308 the code or the token in its body would go along to wherever they lead, and
+ * with any of them the tokens that come back from there would be taken for the service's own.
+ */
+const ask = (address: string, init: RequestInit = {}): Promise<Response> =>
+  fetch(address, { ...init, redirect: 'manual', signal: AbortSignal.timeout(TIMEOUT_MS) })
+
 const discovered = new Map<string, Promise<Endpoints>>()
 
 async function discover(service: AuthService): Promise<Endpoints> {
-  const response = await fetch(`${service.issuer}/.well-known/openid-configuration`, {
-    headers: { accept: 'application/json' },
-    signal: AbortSignal.timeout(TIMEOUT_MS)
-  })
-  if (!response.ok) throw new Error(`The sign-in service did not describe itself (HTTP ${response.status}).`)
+  const response = await ask(`${service.issuer}/.well-known/openid-configuration`, { headers: { accept: 'application/json' } })
+  if (!response.ok) throw new Error(ui('The sign-in service did not describe itself (HTTP {0}).', response.status))
   const doc: unknown = await response.json()
-  if (!isObject(doc) || doc.issuer !== service.issuer) throw new Error('The sign-in service describes itself as a different service.')
+  if (!isObject(doc) || doc.issuer !== service.issuer) throw new Error(ui('The sign-in service describes itself as a different service.'))
   // Codes and tokens are sent to these addresses, so they must belong to the service itself.
   const origin = new URL(service.issuer).origin
   const own = (name: string): string | null => {
     const value = text(doc[name])
     if (!value) return null
-    if (new URL(value).origin !== origin) throw new Error(`The sign-in service names another site as its ${name}.`)
+    if (new URL(value).origin !== origin) throw new Error(ui('The sign-in service names another site as its {0}.', name))
     return value
   }
   const [authorize, token, keys] = [own('authorization_endpoint'), own('token_endpoint'), own('jwks_uri')]
-  if (!authorize || !token || !keys) throw new Error('The sign-in service left out an address that signing in needs.')
+  if (!authorize || !token || !keys) throw new Error(ui('The sign-in service left out an address that signing in needs.'))
   const listed = Array.isArray(doc.id_token_signing_alg_values_supported) ? doc.id_token_signing_alg_values_supported : []
   const algorithms = listed.filter((a): a is string => typeof a === 'string' && SIGNATURES.test(a))
   return { authorize, token, keys, revoke: own('revocation_endpoint'), algorithms: algorithms.length ? algorithms : ['RS256'] }
@@ -258,7 +264,25 @@ function timeOf(value: unknown): number | undefined {
   return value < 1e11 ? value * 1000 : value
 }
 
+/** Where an answer sends the request on to: no more than the site is told, since the rest could hold anything. */
+function sentOnTo(response: Response): string | undefined {
+  const to = response.headers.get('location')
+  try {
+    const { origin } = new URL(to ?? '', response.url)
+    return to && origin !== 'null' ? origin : undefined
+  } catch {
+    return undefined
+  }
+}
+
 async function refusal(response: Response): Promise<OAuthError> {
+  // Not followed (`ask`). It is no answer to what was asked, whatever is in its body: a code for
+  // tokens that will never work again, for one, would sign the person out.
+  if (response.status >= 300 && response.status < 400) {
+    const origin = sentOnTo(response)
+    const detail = origin ? ui('The sign-in service sent the request on to {0}. StarBench does not follow it there.', origin) : ui('The sign-in service sent the request on elsewhere. StarBench does not follow it there.')
+    return new OAuthError(`http_${response.status}`, response.status, detail)
+  }
   const body: unknown = await response.json().catch(() => null)
   const top = isObject(body) ? body : {}
   // Both the OAuth shape ({ error: "code" }) and OpenAI's own ({ error: { code, message } }) are in use.
@@ -271,16 +295,15 @@ async function refusal(response: Response): Promise<OAuthError> {
 async function tokenRequest(service: AuthService, form: Record<string, string>): Promise<TokenSet> {
   const { token } = await endpoints(service)
   const asked = Date.now()
-  const response = await fetch(token, {
+  const response = await ask(token, {
     method: 'POST',
     headers: { accept: 'application/json' },
-    body: new URLSearchParams({ ...form, resource: service.resource }),
-    signal: AbortSignal.timeout(TIMEOUT_MS)
+    body: new URLSearchParams({ ...form, resource: service.resource })
   })
   if (!response.ok) throw await refusal(response)
   const body: unknown = await response.json()
   const access = isObject(body) ? text(body.access_token) : undefined
-  if (!isObject(body) || !access) throw new Error('The sign-in service answered without an access token.')
+  if (!isObject(body) || !access) throw new Error(ui('The sign-in service answered without an access token.'))
   const lifetime = typeof body.expires_in === 'number' && body.expires_in > 0 ? body.expires_in : 3600
   const tokens: TokenSet = { access, expiresAt: asked + lifetime * 1000 }
   if (text(body.refresh_token)) tokens.refresh = text(body.refresh_token)
@@ -309,7 +332,7 @@ export function exchangeCode(
  * so the answer has to be stored before anything else is done with it.
  */
 export async function refreshed(service: AuthService, record: LoginRecord): Promise<LoginRecord> {
-  if (!record.tokens?.refresh) throw new Error('There is no refresh token to renew the sign-in with.')
+  if (!record.tokens?.refresh) throw new Error(ui('There is no refresh token to renew the sign-in with.'))
   const fresh = await tokenRequest(service, {
     grant_type: 'refresh_token',
     client_id: record.clientId,
@@ -341,10 +364,9 @@ export async function revoke(service: AuthService, record: LoginRecord, waits: r
   if (!address) return false
   for (let attempt = 0; ; attempt++) {
     try {
-      const response = await fetch(address, {
+      const response = await ask(address, {
         method: 'POST',
-        body: new URLSearchParams({ token: record.tokens.refresh, token_type_hint: 'refresh_token', client_id: record.clientId }),
-        signal: AbortSignal.timeout(TIMEOUT_MS)
+        body: new URLSearchParams({ token: record.tokens.refresh, token_type_hint: 'refresh_token', client_id: record.clientId })
       })
       // An empty 200 is the confirmation, also for a token that had already stopped working.
       if (response.status === 200) return true
@@ -379,9 +401,9 @@ export async function verifyIdToken(
     requiredClaims: ['sub', 'exp', 'iat'],
     clockTolerance: 5
   })
-  if (payload.nonce !== expected.nonce) throw new Error('The ID token does not belong to this sign-in.')
+  if (payload.nonce !== expected.nonce) throw new Error(ui('The ID token does not belong to this sign-in.'))
   const subject = text(payload.sub)
-  if (!subject) throw new Error('The ID token names no account.')
+  if (!subject) throw new Error(ui('The ID token names no account.'))
   const email = text(payload.email)
   return { subject, ...(email ? { email } : {}) }
 }

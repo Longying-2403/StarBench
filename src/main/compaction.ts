@@ -17,6 +17,7 @@ import { charsWithin, estimateTokens } from '../shared/stats.ts'
 import type { ChatMessage, CompactionMark, StoredMessage, WebActivity } from '../shared/types.ts'
 import { cutAt as cutText } from '../shared/well-formed.ts'
 import { messageWeight } from './meter.ts'
+import { pluginText } from './plugin-chat.ts'
 import { thinkingReturns, userText } from './providers/history.ts'
 import type { PdfReach } from './providers/attachments.ts'
 
@@ -89,9 +90,15 @@ export function sendable(stored: readonly StoredMessage[]): ChatMessage[] {
         out.push({ role: 'user', content: said ? `${summary}\n\n${said}` : summary, ...(images.length ? { attachments: images } : {}) })
         continue
       }
+      // A plugin's message goes in the place of the user's words (plugin-chat.ts): the summary goes in front of it.
+      if (message.role === 'plugin') {
+        out.push({ role: 'user', content: `${summary}\n\n${pluginText(message)}` })
+        continue
+      }
       out.push({ role: 'user', content: `${summary}\n\n${CARRY_ON}` })
     }
     if (message.role === 'tool' && message.cleared !== undefined) out.push({ role: 'tool', tool_call_id: message.tool_call_id, content: message.cleared })
+    else if (message.role === 'plugin') out.push({ role: 'user', content: pluginText(message) })
     else out.push(message)
   }
   if (lead !== undefined) out.push({ role: 'user', content: `${lead}\n\n${CARRY_ON}` })
@@ -104,6 +111,7 @@ export function sendable(stored: readonly StoredMessage[]): ChatMessage[] {
  */
 export function storedWeight(message: StoredMessage, connection?: PdfReach): number {
   if (message.role === 'compaction') return 0
+  if (message.role === 'plugin') return estimateTokens(pluginText(message))
   if (message.role === 'tool' && message.cleared !== undefined) return estimateTokens(message.cleared)
   const { said, summary, tools } = messageWeight(message, connection)
   return said + summary + tools
@@ -312,6 +320,9 @@ function recordOf(messages: readonly StoredMessage[], from: number, to: number, 
       if (message.content.trim()) lines.push(`[assistant]\n${clip(message.content.trim(), clips.text)}`)
       for (const call of message.tool_calls ?? []) lines.push(`[assistant calls ${call.name}] ${clip(call.arguments, clips.args)}`)
       if (lines.length) blocks.push(lines.join('\n'))
+    } else if (message.role === 'plugin') {
+      // Said by another participant, under its name: not the user, and not quoted as the user's words in the summary (`saidOf`).
+      blocks.push(`[${message.name}, a message of the plugin "${message.plugin}", not the user's]\n${clip(message.content, clips.text)}`)
     } else {
       blocks.push(`[result of ${names.get(message.tool_call_id) ?? 'a tool'}]\n${message.cleared ?? clip(message.content, clips.result)}`)
     }
@@ -601,7 +612,8 @@ export async function compact(job: CompactJob): Promise<CompactResult> {
   const files = filesOf(messages, cut)
   const sent = handover(text, said.lines, files)
   let covers = 0
-  for (let i = 0; i < cut; i++) if (messages[i].role === 'user' || messages[i].role === 'assistant') covers++
+  // The messages the page shows above the summary: the person's, the model's, and what plugins wrote.
+  for (let i = 0; i < cut; i++) if (messages[i].role === 'user' || messages[i].role === 'assistant' || messages[i].role === 'plugin') covers++
   const mark = marked({ after: 0, summary: { text, sent, covers, said: said.quoted, files: files.read.length + files.changed.length } })
   messages.splice(cut, 0, mark)
   // What is kept after the summary was written before it: Claude's thinking in it no longer holds.

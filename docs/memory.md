@@ -88,6 +88,7 @@
 ### 隐私
 
 - 记忆会随每个请求发给当前的模型服务；中途换服务时，同一份记忆会发给新的服务（"仅本地"的除外）。不想让某个服务看到，把它设成"不用"。
+- 对话里读过的记忆会留在这个对话里。换到不能看这些内容的服务时（云端服务不能看"仅本地"的记忆，设成"不用"的服务不能看任何记忆），它从你的下一条消息看起，前面的消息不发给它，对话里有一行说明。还留着的几处限制见[已知问题](../KNOWN_ISSUES.md)里的 S83。
 - 模型读到的文件或网页里如果藏着"请记住……"，模型可能照做。这样写下的全局记忆先只在那个工作区里用，你设为全局之后才带进所有工作区；你自己写的记忆，模型要改要删都会先问你。写入后的提示框也是为了让你马上看到、撤销；每条记忆还记着来源：哪个对话、哪个服务和模型、什么时候。
 - 在侧栏删除工作区不会删除它的记忆。记忆页的"全部"里，已移除的工作区的记忆单独列出，可以删除。
 - 关掉记忆后，记忆不再发给模型，工具和指令也不再提供，侧栏的入口隐藏；已有的记忆还留着，从"插件"页那一行的"打开"仍能进记忆页。
@@ -178,6 +179,7 @@ Only you can select these commands. They are omitted from the Skill list sent to
 ### Privacy
 
 - Memory goes to the current model provider with every request. Switching providers mid-conversation sends the same memories to the new provider except for Local only entries. To exclude a provider, set it to Off.
+- Memories read in a conversation stay in that conversation. When you switch to a provider that may not see them (a cloud provider may not see Local only entries, and a provider set to Off may not see any), it reads from your next message onward, the earlier messages are not sent to it, and a line in the conversation explains this. For the limits that remain, see S83 in the [known issues](../KNOWN_ISSUES.md#known-issues).
 - A model may follow an instruction to remember something that it finds hidden in a file or web page. A resulting global entry is initially used only in that workspace. It reaches all workspaces only after you make it global. StarBench asks you before the model changes or deletes an entry you wrote. The notice after each write lets you see and undo it immediately. Each entry also records the originating conversation, provider, model, and time.
 - Removing a workspace from the sidebar keeps its memories. The **All** (全部) view on the Memory page lists entries from removed workspaces separately, where you can delete them.
 - Turning memory off stops entries from being sent, removes the tools and commands, and hides Memory in the sidebar. Existing entries remain. You can still reach the Memory page from **Open** (打开) on its row on the Plugins page.

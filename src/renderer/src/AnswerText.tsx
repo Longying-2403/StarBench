@@ -12,8 +12,11 @@ import { githubCommit, isCommitHash, linkGitHubRefs, onGitHub } from '../../shar
 import type { GitHubRepo, MarkdownNode } from '../../shared/github.ts'
 import { fetchablePicture, namesFile, webAddress, webPlace, writtenAddress } from '../../shared/links.ts'
 import type { ImagePreview, OpenOutcome } from '../../shared/types.ts'
+import { ui } from '../../shared/ui-text.ts'
 import { CheckIcon, CopyIcon, GitHubIcon } from './icons.tsx'
 import { openWebLink } from './LinkAsk.tsx'
+import { useTrustCount } from './trust-count.ts'
+import { useUiLanguage } from './ui-nodes.tsx'
 
 const api = window.harness
 
@@ -28,10 +31,21 @@ const Workspace = createContext('')
 const keepFiles = (url: string): string => (namesFile(url) ? url : defaultUrlTransform(url))
 
 const OPEN_PROBLEMS: Record<Extract<OpenOutcome, { ok: false }>['reason'], string> = {
-  missing: '找不到这个文件',
-  outside: '不在工作文件夹里，无法打开',
-  failed: '系统没能打开它'
+  get missing() { return ui('找不到这个文件') },
+  get outside() { return ui('不在工作文件夹里，无法打开') },
+  get moved() { return ui('工作文件夹现在通向别处，没有打开') },
+  get elsewhere() { return ui('路径里有名字以点、空格或 .{…} 结尾，Windows 可能会找到别的文件，没有打开') },
+  get redirected() { return ui('可能会让 Windows 找到别的文件，没有打开') },
+  get remote() { return ui('在另一台电脑上，没有打开') },
+  get failed() { return ui('系统没能打开它') }
 }
+
+/**
+ * What is said of a file that was not opened: beside a link to it, and of a file put with a message
+ * (App.tsx). A `desktop.ini` is told by its path: it is mostly hidden, and so hard to find.
+ */
+export const problemWith = (outcome: Extract<OpenOutcome, { ok: false }>): string =>
+  `${outcome.reason === 'redirected' ? `${outcome.detail ?? 'desktop.ini'} ` : ''}${OPEN_PROBLEMS[outcome.reason]}`
 
 /**
  * A link to a file in the workspace. Pressing it opens the file with the program the system has
@@ -44,7 +58,7 @@ function FileLink({ address, title, children }: { address: string; title?: strin
   const open = (): void => {
     setProblem('')
     api.openFile(workspace, address).then(
-      (outcome) => setProblem(outcome.ok ? '' : OPEN_PROBLEMS[outcome.reason]),
+      (outcome) => setProblem(outcome.ok ? '' : problemWith(outcome)),
       () => setProblem(OPEN_PROBLEMS.failed)
     )
   }
@@ -55,7 +69,7 @@ function FileLink({ address, title, children }: { address: string; title?: strin
         className="file-link"
         role="link"
         tabIndex={0}
-        data-tip={title ?? `打开 ${writtenAddress(address)}`}
+        data-tip={title ?? ui('打开 {0}', writtenAddress(address))}
         onClick={open}
         onKeyDown={(e) => {
           if (e.key === 'Enter') open()
@@ -65,7 +79,7 @@ function FileLink({ address, title, children }: { address: string; title?: strin
       </a>
       {problem && (
         <span className="file-note" role="status">
-          （{problem}）
+          {ui('（{0}）', problem)}
         </span>
       )}
     </>
@@ -161,10 +175,10 @@ function CodeWindow({ children, node: _node, ...rest }: ComponentProps<'pre'> & 
   return (
     <div className="code-window">
       <div className="code-head">
-        <span className="code-language">{languageOf(children) ?? '代码'}</span>
+        <span className="code-language">{languageOf(children) ?? ui('代码')}</span>
         <button type="button" className="code-copy" onClick={copy}>
           {copied ? <CheckIcon /> : <CopyIcon />}
-          {copied ? '已复制' : '复制'}
+          {copied ? ui('已复制') : ui('复制')}
         </button>
       </div>
       <pre ref={body} {...rest}>
@@ -174,25 +188,30 @@ function CodeWindow({ children, node: _node, ...rest }: ComponentProps<'pre'> & 
   )
 }
 
-/** The repository on GitHub each workspace is a clone of, as the main process told it: asked once for a folder, by however many answers. */
-const repos = new Map<string, Promise<GitHubRepo | null>>()
+/**
+ * The repository on GitHub each workspace is a clone of, as the main process told it: asked once
+ * for a folder, by however many answers, and again once the person has said yes to a folder
+ * (`at`, see trust-count.ts), as it may have told of none because they had not.
+ */
+const repos = new Map<string, { at: number; told: Promise<GitHubRepo | null> }>()
 
 function useGitHubRepo(workspace: string): GitHubRepo | null {
   const [repo, setRepo] = useState<GitHubRepo | null>(null)
+  const trusted = useTrustCount()
   useEffect(() => {
     let current = true
     setRepo(null)
     if (!workspace) return
-    let told = repos.get(workspace)
-    if (!told) {
-      told = api.githubRepo(workspace).catch(() => null)
-      repos.set(workspace, told)
+    let known = repos.get(workspace)
+    if (known?.at !== trusted) {
+      known = { at: trusted, told: api.githubRepo(workspace).catch(() => null) }
+      repos.set(workspace, known)
     }
-    void told.then((found) => current && setRepo(found))
+    void known.told.then((found) => current && setRepo(found))
     return () => {
       current = false
     }
-  }, [workspace])
+  }, [workspace, trusted])
   return repo
 }
 
@@ -215,7 +234,7 @@ function WebImage({ address, alt, title }: { address: string; alt: string; title
   if (state === 'failed' || !fetchablePicture(address)) {
     return (
       <span className="file-note" role="status" data-tip={alt}>
-        {state === 'failed' ? '网络图片加载失败：' : '只加载 https 地址的图片：'}
+        {state === 'failed' ? ui('网络图片加载失败：') : ui('只加载 https 地址的图片：')}
         {address}
       </span>
     )
@@ -224,7 +243,7 @@ function WebImage({ address, alt, title }: { address: string; alt: string; title
     <button
       type="button"
       className="web-image"
-      data-tip="点击后从网络加载这张图片"
+      data-tip={ui('点击后从网络加载这张图片')}
       onClick={(e) => {
         // Inside a link the press asks for the picture, and does not follow the link yet.
         e.preventDefault()
@@ -232,7 +251,7 @@ function WebImage({ address, alt, title }: { address: string; alt: string; title
         setState('shown')
       }}
     >
-      <span>网络图片{alt ? `“${alt}”` : ''}，点击加载</span>
+      <span>{alt ? ui('网络图片“{0}”，点击加载', alt) : ui('网络图片，点击加载')}</span>
       <span className="web-image-address">{address}</span>
     </button>
   )
@@ -247,6 +266,8 @@ type Shown = ImagePreview | { ok: false; reason: 'loading' | 'unreadable' }
 function FileImage({ address, alt, title }: { address: string; alt: string; title?: string }) {
   const workspace = useContext(Workspace)
   const [shown, setShown] = useState<Shown>({ ok: false, reason: 'loading' })
+  /** Counts the times it was asked for anew. */
+  const [again, setAgain] = useState(0)
   useEffect(() => {
     let current = true
     setShown({ ok: false, reason: 'loading' })
@@ -257,7 +278,15 @@ function FileImage({ address, alt, title }: { address: string; alt: string; titl
     return () => {
       current = false
     }
-  }, [workspace, address])
+  }, [workspace, address, again])
+  // Left out because the workspace leads somewhere else by now, it is asked for anew once the
+  // person has said yes to a folder, which may be that one.
+  const trusted = useTrustCount()
+  const moved = useRef(false)
+  moved.current = !shown.ok && shown.reason === 'moved'
+  useEffect(() => {
+    if (moved.current) setAgain((n) => n + 1)
+  }, [trusted])
 
   const name = writtenAddress(address)
   if (shown.ok) {
@@ -267,25 +296,25 @@ function FileImage({ address, alt, title }: { address: string; alt: string; titl
       void api.openFile(workspace, address)
     }
     return (
-      <button type="button" className="answer-image-open" data-tip={title ?? `${name}（点击用默认程序打开）`} onClick={open}>
+      <button type="button" className="answer-image-open" data-tip={title ?? ui('{0}（点击用默认程序打开）', name)} onClick={open}>
         <img className="answer-image" src={shown.url} alt={alt} />
       </button>
     )
   }
-  if (shown.reason === 'loading') return <span className="file-note">正在载入图片…</span>
+  if (shown.reason === 'loading') return <span className="file-note">{ui('正在载入图片…')}</span>
   // Too large to show here, or of a kind the page cannot draw: the file can still be opened.
   if (shown.reason === 'too-large' || shown.reason === 'not-image') {
     return (
       <span className="file-note" data-tip={alt}>
-        {shown.reason === 'too-large' ? '图片超过 20 MB，这里不预览：' : '这种文件无法在这里预览：'}
+        {shown.reason === 'too-large' ? ui('图片超过 20 MB，这里不预览：') : ui('这种文件无法在这里预览：')}
         <FileLink address={address}>{name}</FileLink>
       </span>
     )
   }
-  const why = { missing: '找不到图片', outside: '图片不在工作文件夹里', unreadable: '图片读取失败' }[shown.reason]
+  const why = { missing: ui('找不到图片'), outside: ui('图片不在工作文件夹里'), moved: ui('工作文件夹现在通向别处，没有载入图片'), unreadable: ui('图片读取失败') }[shown.reason]
   return (
     <span className="file-note" role="status" data-tip={alt}>
-      {why}：{name}
+      {ui('{0}：{1}', why, name)}
     </span>
   )
 }
@@ -309,6 +338,7 @@ const COLOURS: Options['rehypePlugins'] = [[rehypeHighlight, { languages: LANGUA
  * answer that has not changed is not read again when another one grows.
  */
 export const AnswerText = memo(function AnswerText({ text, workspace }: { text: string; workspace: string }) {
+  useUiLanguage()
   const repo = useGitHubRepo(workspace)
   // After the reader has made links of the addresses written out, which are then left alone.
   const plugins = useMemo((): Options['remarkPlugins'] => [remarkGfm, [remarkGitHubRefs, repo]], [repo])

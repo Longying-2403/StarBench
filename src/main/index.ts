@@ -4,36 +4,50 @@ import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type {
+  AskFirst,
   CompactionReport,
+  ConversationModel,
+  FolderTrust,
   LinkOutcome,
+  McpServerInput,
+  PluginMessage,
   ModelInfo,
   OpenOutcome,
   PermissionDecision,
   ProviderInput,
+  ProviderTestResult,
   Sent,
   Session,
   SessionEvent,
   Settings,
   SignInOptions,
-  SignInResult
+  SignInResult,
+  WorkspaceRemoval
 } from '../shared/types.ts'
+import { UNSENT } from '../shared/own-files.ts'
 import { PLUGIN_UI_SCHEME, parsePluginUiUrl, pluginUiType } from '../shared/plugin-ui.ts'
+import { againIndex, readAgain, takeBackTo } from '../shared/again.ts'
+import { categoryOf, cleanCategoryName } from '../shared/archive-categories.ts'
 import { MAX_ATTACHMENTS, readAttachments } from '../shared/attachments.ts'
 import type { AttachmentsRead } from '../shared/attachments.ts'
 import { knownContextWindow } from '../shared/context-windows.ts'
 import { DEFAULT_PERMISSION_MODE, isPermissionMode } from '../shared/permissions.ts'
 import type { PermissionMode } from '../shared/permissions.ts'
 import { addCompaction, addStep, addToolTime, addTurn, emptyStats } from '../shared/stats.ts'
+import type { StepMeasure } from '../shared/stats.ts'
 import { ABOUT } from '../shared/about.ts'
 import { DEFAULT_THEME } from '../shared/theme.ts'
 import { webPlace } from '../shared/links.ts'
 import { MEMORY_COMMANDS } from '../shared/memory.ts'
 import { isLocalAddress, isSessionIcon, notReadyText } from '../shared/types.ts'
 import { failureOf, withFailure } from '../shared/failures.ts'
+import { ui } from '../shared/ui-text.ts'
 import { cutAt } from '../shared/well-formed.ts'
-import { hasUnmerged, isWorktreeName, leftFiles, mergeRecord, notAllowedText, projectFolder, worktreeOfFolder } from '../shared/worktree.ts'
-import type { MergeRecord, Merged, WorktreeInfo } from '../shared/worktree.ts'
+import { MODULES_HELD, REFS_UNCOUNTED, REFS_UNCOUNTED_TOO, checkedAgainText, hasUnmerged, isWorktreeName, leftFiles, mergeRecord, missedText, notAllowedText, projectFolder, uncheckedText, unseenText, worktreeFolder, worktreeOfFolder } from '../shared/worktree.ts'
+import type { LeftTree, MergeRecord, Merged, TreeUser, Unchecked, WorktreeInfo } from '../shared/worktree.ts'
 import { askAside, builtinPrompt, compactConversation, runTurn } from './agent.ts'
+import { errorForPage, forInterface, forModel, installInterfaceLanguage, setInterfaceLanguage } from './interface-language.ts'
+import { modelContext, remoteProviderIds } from './memory-history.ts'
 import type { RoomOptions, TurnOptions } from './agent.ts'
 import { setAppMenu } from './app-menu.ts'
 import { attachData, attachFiles } from './attachments.ts'
@@ -44,12 +58,20 @@ import { SignInError, startAttempt } from './chatgpt/login.ts'
 import type { Attempt } from './chatgpt/login.ts'
 import { adapterFor } from './providers/index.ts'
 import type { Connection } from './providers/index.ts'
+import { UNCLEAR, mayRead, trustTold } from './folder-trust.ts'
+import type { FolderStanding } from './folder-trust.ts'
 import { Git, saidToPerson } from './git.ts'
+import { GitWork, beforeQuitting, quitHeld } from './git-work.ts'
 import { githubRepoOf } from './github.ts'
 import { createKernel } from './kernel.ts'
 import type { Kernel } from './kernel.ts'
 import { languageOf } from './language.ts'
 import { McpManager } from './mcp.ts'
+import { movedNote } from './moves.ts'
+import { OwnFiles, registerOwnFilesIpc } from './own-files.ts'
+import { ChatRegistry, PLUGIN_NOTE } from './plugin-chat.ts'
+import { SessionAccessError } from './session-access-error.ts'
+import { oneByOne, saver } from './session-queue.ts'
 import { MemoryService, registerMemoryIpc } from './memory.ts'
 import type { MemoryTurn } from './memory.ts'
 import { UpdateChecker, askReleases, registerUpdateIpc } from './update-check.ts'
@@ -58,16 +80,22 @@ import { mayGrant, mayNavigate } from './page-guard.ts'
 import { PluginChannel } from './plugin-channel.ts'
 import { PluginManager } from './plugins.ts'
 import { SamplingRegistry, targetOf } from './sampling.ts'
+import { addressProblem, problemOf, problemText } from './service-problem.ts'
 import { SkillStore, loadSkillTool, selectedSkillPrompt, skillsPrompt } from './skills.ts'
 import { keepPictures, sessionText } from './session-files.ts'
 import * as store from './store.ts'
 import { cleanTitle, titleEffort, titlePrompt, titleRecord } from './title.ts'
 import { ToolRegistry, registerBuiltinTools } from './tools.ts'
+import { WorkspaceWrites, useWorkspaceWrites } from './workspace-write.ts'
+import { tryProvider } from './try-provider.ts'
+import { Uncaught, inFull, onUncaught, writeDown } from './uncaught.ts'
 import { barless, windowButtons, windowGround } from './window-look.ts'
 import { TraceRegistry } from './trace.ts'
-import { findNamed, howToOpen, readImage } from './workspace-files.ts'
+import { attachedIn, openAttached, openNamed, readImage } from './workspace-files.ts'
 import { registerWorktreeIpc } from './worktree-ipc.ts'
 import { worktreePrompt, worktreeTools } from './worktree-tools.ts'
+import { treeUser } from './worktree-users.ts'
+import type { TreeWorker } from './worktree-users.ts'
 import { Worktrees, takenNames } from './worktrees.ts'
 
 // Lets development and tests run against a throwaway profile instead of the real one.
@@ -87,20 +115,56 @@ protocol.registerSchemesAsPrivileged([
 
 // Two copies sharing one data folder would overwrite each other's sessions and settings.
 // The lock belongs to the data folder, so a copy started with another STARBENCH_USER_DATA still runs.
+installInterfaceLanguage()
+
 const isPrimaryInstance = app.requestSingleInstanceLock()
 
-// Plugin code runs in this process; a promise it forgot to handle must not take the app down.
-process.on('unhandledRejection', (reason) => {
-  console.error('[main] unhandled rejection:', reason)
+let mainWindow: BrowserWindow | null = null
+/** Whether the page is up and tells the person what nobody caught: it asks for that as it comes up (`uncaught:take`). */
+let pageTells = false
+
+/** What nobody caught, traced to the plugin it came from (uncaught.ts). */
+const uncaught = new Uncaught({
+  appDir: app.getAppPath(),
+  emit: () => mainWindow?.webContents.send('uncaught:event')
+})
+// Plugin code runs in this process, and much of what it sets going nobody here calls. What fails
+// there must not hold the app still. While nothing here listens for errors, Electron opens a box
+// for each, and nothing goes on until somebody closes it. So the page tells the person instead.
+// The box is left for an error of the app's own that there is no page to tell of. A promise of
+// the app's own that nobody handled is only written down.
+onUncaught(process, (err, kind) => {
+  const plugin = uncaught.record(err)
+  if (plugin !== null) {
+    writeDown(`[plugins] ${plugin} failed where nobody caught it:`, err)
+  } else if (kind === 'rejection') {
+    writeDown('[main] unhandled rejection:', err)
+  } else {
+    writeDown('[main] uncaught error:', err)
+    if (pageTells) uncaught.recordOwn(err)
+    else dialog.showErrorBox(forInterface(() => ui('StarBench 出错了')), inFull(err))
+  }
 })
 
-let mainWindow: BrowserWindow | null = null
+/** Which of the app's own files cannot be read for now, and which were broken: the page tells the person (own-files.ts). */
+const own = new OwnFiles((state) => mainWindow?.webContents.send('own:event', state))
+store.tellOfFiles({
+  broken: own.of('settings').broken,
+  missing: (sessions) => own.missing(sessions),
+  listable: () => mainWindow?.webContents.send('sessions:changed')
+})
 
-const tools = new ToolRegistry()
+/** Per-session "always allow" choices; running turns hold the same sets. */
+const alwaysAllowed = new Map<string, Set<string>>()
+const tools = new ToolRegistry((key) => {
+  for (const grants of alwaysAllowed.values()) grants.delete(key)
+})
 registerBuiltinTools(tools)
 const sampling = new SamplingRegistry()
 /** Who watches what passes between the app and the models. Nobody, unless a plugin asks to. */
 const trace = new TraceRegistry()
+/** The plugins that listen to the conversations, and the way they write into them (plugin-chat.ts, GitHub issue #3). */
+const chat = new ChatRegistry()
 /** The line between each plugin's code here and its interface in the page. */
 const channel = new PluginChannel()
 channel.carryWith((plugin, event, payload) => {
@@ -127,6 +191,7 @@ tools.register(loadSkillTool(skills), 'builtin')
  */
 const memory = new MemoryService({
   dir: path.join(app.getPath('userData'), 'memory'),
+  kept: own.of('memory'),
   commandsDir: path.join(app.isPackaged ? process.resourcesPath : app.getAppPath(), 'memory-commands'),
   skills,
   windows: process.platform === 'win32',
@@ -140,8 +205,10 @@ const memory = new MemoryService({
  */
 const updates = new UpdateChecker({
   file: path.join(app.getPath('userData'), 'updates.json'),
+  kept: own.of('updates'),
   version: app.getVersion(),
   revision: ABOUT.revision,
+  trial: ABOUT.trial,
   ask: () => askReleases({ agent: `StarBench/${app.getVersion()}`, ...(!app.isPackaged && process.env.STARBENCH_UPDATE_TEST_SERVER ? { url: process.env.STARBENCH_UPDATE_TEST_SERVER } : {}) }),
   emit: (event) => mainWindow?.webContents.send('updates:event', event)
 })
@@ -152,23 +219,36 @@ const updates = new UpdateChecker({
  */
 const usage = new UsageService({
   file: path.join(app.getPath('userData'), 'usage.json'),
+  kept: own.of('usage'),
   providers: async () => (await store.getSettings()).providers,
   keyOf: async (providerId) => (await store.getConnection(providerId))?.apiKey ?? null,
   emit: (event) => mainWindow?.webContents.send('usage:event', event)
 })
 /**
  * Git, which the app runs for one thing: the worktrees of a repository (worktrees.ts). Only in a
- * repository the person said it may be run in, and with no hook of the repository's: the folder
- * named here is the app's own and stays empty (git.ts).
+ * repository the person said it may be run in, and with no hook of the repository's: what is
+ * needed for that lies in the folder named here, which is the app's own (git.ts). A folder
+ * `git-no-hooks` beside it is of an earlier version, and is not used any more. Where the folder
+ * of a repository leads somewhere else by now than where they said yes to it, nothing is done
+ * there (folder-trust.ts).
  */
-const git = new Git({ noHooksDir: path.join(app.getPath('userData'), 'git-no-hooks'), allowed: (repo) => store.allowsGit(repo) })
-const worktrees = new Worktrees({ git })
+const git = new Git({ noHooksDir: path.join(app.getPath('userData'), 'git'), allowed: (repo) => store.allowsGit(repo) })
+/**
+ * That work of git while it is under way, with what is written down after it: the record of a
+ * merge, and the new chat of a worktree. The app waits for it before it quits, and begins none of
+ * it from then on, nor does a conversation begin anything (git-work.ts, and `before-quit` at the
+ * end of this file).
+ */
+const gitWork = new GitWork()
+const worktrees = new Worktrees({ git, whereIs: (repo) => store.whereIs(repo), usedBy, work: gitWork })
 const mcp = new McpManager({
   configFile: path.join(app.getPath('userData'), 'mcp.json'),
   tools,
+  sessionGrants: alwaysAllowed,
   clientInfo: { name: 'starbench', version: app.getVersion() },
   // The tokens in `env` and `headers` are kept on disk the way API keys are.
-  secrets: { seal: store.sealSecret, open: store.openSecret }
+  secrets: { seal: store.sealSecret, open: store.openSecret },
+  unread: (on) => own.setUnread('mcp', on)
 })
 let kernel: Kernel | null = null
 let plugins: PluginManager | null = null
@@ -197,6 +277,7 @@ async function startPlugins(): Promise<PluginManager> {
     sampling,
     channel,
     trace,
+    chat,
     // The manager keeps the configs, and is made after the kernel it runs on. By the time a plugin asks, it is there.
     configs: {
       get: (id) => plugins?.configOf(id) ?? {},
@@ -211,6 +292,9 @@ async function startPlugins(): Promise<PluginManager> {
     dir: path.join(userData, 'plugins'),
     builtinDir: BUILTIN_PLUGINS_DIR,
     stateFile: path.join(userData, 'plugins.json'),
+    kept: own.of('plugins'),
+    uncaught,
+    changed: () => mainWindow?.webContents.send('plugins:changed'),
     held: PLUGINS_HELD
   })
   await plugins.init()
@@ -248,8 +332,6 @@ function stopRun(run: ActiveRun): void {
   run.controller.abort()
   for (const id of [...run.pending]) permissionResolvers.get(id)?.('deny')
 }
-/** Per-session "always allow" choices; kept in memory only, so they reset on restart. */
-const alwaysAllowed = new Map<string, Set<string>>()
 /**
  * Sessions in which the server turned out to take no tool definitions, with the provider and
  * model it was. Later messages to that model describe the tools in the instructions at once
@@ -308,7 +390,7 @@ async function showContextMenu(place: MenuPlace): Promise<void> {
       })
     }
   }
-  if (!shown.isDestroyed()) Menu.buildFromTemplate(contextMenu(place, page, boxTakesPaste)).popup({ window: shown })
+  if (!shown.isDestroyed()) Menu.buildFromTemplate(forInterface(() => contextMenu(place, page, boxTakesPaste))).popup({ window: shown })
 }
 
 function createWindow(): void {
@@ -335,7 +417,11 @@ function createWindow(): void {
     }
   })
   mainWindow.once('ready-to-show', () => mainWindow?.show())
-  mainWindow.on('closed', () => (mainWindow = null))
+  mainWindow.on('closed', () => {
+    mainWindow = null
+    pageTells = false
+  })
+  mainWindow.webContents.on('render-process-gone', () => (pageTells = false))
 
   // Model output can contain links; open them in the real browser, never in the app window.
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
@@ -425,6 +511,19 @@ function servePluginUi(): void {
 const liveSessions = new Map<string, { session: Session; checkpoint(): void; /** Resolves once what was last checkpointed is in the file. */ saved(): Promise<void> }>()
 /** Sessions on their way into memory: a message for one has arrived, and its turn has not begun yet. */
 const opening = new Set<string>()
+/** New chats whose worktree is being made, or was made, for as long as they are in no file that tells of it. */
+const beginning = new Set<TreeWorker>()
+/**
+ * A conversation that works in a worktree, or is about to, other than those that are being deleted
+ * (worktree-users.ts). The ones that may be in no file yet are taken first. Of a chat that begins
+ * after that, the worktree is made once this one is gone, or not at all, as there is one by its name.
+ */
+async function usedBy(info: WorktreeInfo, leaving: readonly string[]): Promise<TreeUser | null> {
+  const unsaved: TreeWorker[] = [...beginning]
+  for (const { session } of liveSessions.values()) if (!store.isDeleted(session.id)) unsaved.push(session)
+  const { sessions, unread } = await store.everySession()
+  return treeUser(info, leaving, { workers: [...unsaved, ...sessions], unread, pathsOf: store.pathsOf, windows: process.platform === 'win32' })
+}
 /** A name the model wrote for a session just then: handed to the session as it comes into memory. */
 const pendingTitles = new Map<string, { from: string; to: string }>()
 /**
@@ -437,6 +536,21 @@ function takeMode(id: string, run: ActiveRun): void {
   const chosen = pendingModes.get(id)
   pendingModes.delete(id)
   if (chosen) run.mode = chosen
+}
+/** Sessions that were stopped while their work was on its way: it ends as it begins. */
+const pendingStops = new Set<string>()
+/**
+ * Stops the work of a session. Its turn may not have begun yet: first its folder is looked at,
+ * which can take a while on another computer.
+ */
+function stopSession(id: string): void {
+  const run = activeRuns.get(id)
+  if (run) stopRun(run)
+  else if (opening.has(id)) pendingStops.add(id)
+}
+/** Stops a run whose session was stopped while it was on its way (`pendingStops`). */
+function takeStop(id: string, run: ActiveRun): void {
+  if (pendingStops.delete(id)) stopRun(run)
 }
 /**
  * Saves the mode of a session whose work is over, where the person changed it after the work last
@@ -494,6 +608,94 @@ async function changeMerges(id: string, change: (merges: MergeRecord[]) => Merge
   }
 }
 
+/**
+ * Keeps the model the person picked in a saved conversation as the one it goes on with
+ * (`Session.model`, GitHub issue #2), wherever the session is just then: in memory, being worked
+ * on, where it is saved from; on its way there; or in its file.
+ */
+async function keepModel(id: string, chosen: ConversationModel): Promise<void> {
+  const apply = (session: Session): void => {
+    session.model = chosen
+  }
+  const live = liveSessions.get(id)
+  if (live) {
+    apply(live.session)
+    live.checkpoint()
+    await live.saved()
+  } else if (opening.has(id)) {
+    pendingChanges.set(id, [...(pendingChanges.get(id) ?? []), apply])
+  } else {
+    await store.changeSession(id, apply)
+  }
+}
+
+/** The saved conversation open on the page, as the page last said (`page:conversation`): where a plugin's message goes that names none. */
+let pageConversation: string | null = null
+
+/**
+ * What plugins wrote into a conversation while it was at work (plugin-chat.ts): kept here until its
+ * turn, or its compaction, is over, and then written in after what that work saved
+ * (`writeWaitingPluginMessages`). Put in during a turn, a message could stand between a tool call
+ * and its result, which breaks the next request.
+ */
+const pendingPluginMessages = new Map<string, PluginMessage[]>()
+
+/** Takes what plugins wrote into a conversation while it was at work (`pendingPluginMessages`), to be written in now. */
+function takeWaitingPluginMessages(id: string): PluginMessage[] {
+  const waiting = pendingPluginMessages.get(id) ?? []
+  pendingPluginMessages.delete(id)
+  return waiting
+}
+
+/** Tells the page, and the plugins that listen, of messages plugins wrote into a conversation, once they are kept. */
+function toldOfPluginMessages(id: string, messages: readonly PluginMessage[]): void {
+  for (const message of messages) {
+    send({ sessionId: id, event: { type: 'plugin_message', message } })
+    forModel(() => chat.emit({ type: 'message', conversation: id, role: 'plugin', text: message.content, at: message.at, author: { plugin: message.plugin, name: message.name } }))
+  }
+}
+
+/**
+ * Puts messages plugins wrote into a conversation: into its file where it is not at work, which
+ * comes after what its last work saved (session-queue.ts); where it is at work, or on its way to
+ * be, into `pendingPluginMessages`, to go in once that work is over. Says which.
+ */
+async function putPluginMessages(id: string, messages: PluginMessage[]): Promise<'written' | 'queued'> {
+  if (activeRuns.has(id) || opening.has(id)) {
+    pendingPluginMessages.set(id, [...(pendingPluginMessages.get(id) ?? []), ...messages])
+    return 'queued'
+  }
+  await store
+    .changeSession(id, (session) => {
+      session.messages.push(...messages)
+      // Something was said in it: the list has it among the latest.
+      session.updatedAt = Date.now()
+    })
+    .catch((err: unknown) => {
+      if (err instanceof SessionAccessError && err.kind !== 'held') throw new Error('There is no conversation of this id: it may have been deleted.')
+      if (err instanceof SessionAccessError && err.kind === 'held') throw new Error('The conversation is there, but its file cannot be opened right now: another program may be holding it. Nothing was written. Try again later.')
+      throw err
+    })
+  toldOfPluginMessages(id, messages)
+  return 'written'
+}
+
+/** Writes into its file what plugins wrote into a conversation while work was on its way to it that then did not begin. */
+function writeWaitingPluginMessages(id: string): void {
+  const waiting = takeWaitingPluginMessages(id)
+  if (waiting.length === 0) return
+  putPluginMessages(id, waiting).catch((err: unknown) => console.error('[chat] what plugins wrote was not kept:', err instanceof Error ? err.message : err))
+}
+
+/** The note of the plugins' messages for the instructions of a conversation that has some (plugin-chat.ts). */
+const pluginNoteOf = (session: Session): string | undefined => (session.messages.some((message) => message.role === 'plugin') ? PLUGIN_NOTE : undefined)
+
+// Where plugins write (plugin-chat.ts): into the file of a conversation that is not at work, or after the work it is in.
+chat.connect({
+  current: () => pageConversation,
+  write: (id, message) => putPluginMessages(id, [message])
+})
+
 /** How many messages of the person a conversation holds: the turn a merge is shown at the end of. */
 const turnsOf = (session: Pick<Session, 'messages'>): number => session.messages.filter((message) => message.role === 'user').length
 
@@ -522,17 +724,29 @@ async function recordUndo(id: string, mergeId: string): Promise<void> {
 function worktreeParts(session: Pick<Session, 'id' | 'worktree'>, base: TurnOptions['tools']): { prompt?: string; tools: TurnOptions['tools'] } {
   const info = session.worktree
   if (!info) return { tools: base }
-  return { prompt: worktreePrompt(info), tools: worktreeTools(base, { info, worktrees, merged: (done) => recordMerge(session.id, done) }) }
+  return { prompt: worktreePrompt(info), tools: worktreeTools(base, { info, worktrees, work: gitWork, merged: (done) => recordMerge(session.id, done) }) }
+}
+
+/** The folder a message is answered in, as it was looked at before its turn. */
+interface AnswerFolder {
+  /** The folder whose yes counts. For a conversation in a worktree, that is the repository. */
+  asked: string
+  /** How it stands with that one. */
+  how: FolderStanding
+  /**
+   * Where the folder of the conversation is to lead, for the whole of the turn (`HeldFolder` in
+   * tools.ts): a yes to another place that is given meanwhile counts from the next turn.
+   */
+  place: string | null
 }
 
 /**
  * Whether a folder is one a model may read: one the person said so of, or a worktree the app
- * made of such a repository, which is asked about no second time.
+ * made of such a repository, which is asked about no second time. And it leads where it did when
+ * they said so (folder-trust.ts).
  */
 async function readable(folder: string): Promise<boolean> {
-  if (await store.trusts(folder)) return true
-  const tree = worktreeOfFolder(folder, process.platform === 'win32')
-  return tree !== null && (await store.trusts(tree.repo))
+  return mayRead((await store.standingFor(folder)).standing)
 }
 
 /**
@@ -570,6 +784,10 @@ function takeTitle(session: Session): boolean {
 /** How long the model is given to write the name of a conversation, in milliseconds. Nobody waits for it; past this it is let be. */
 const TITLE_WAIT_MS = 45_000
 
+async function knownRemoteProviders(): Promise<Set<string>> {
+  return remoteProviderIds((await store.getSettings()).providers)
+}
+
 /**
  * Has the model in use write a name for a conversation whose first turn is over (title.ts), and
  * gives the conversation that name. One small request by itself: it is no part of the
@@ -581,15 +799,17 @@ async function nameConversation(session: Session, connection: Connection): Promi
   try {
     if (!(await store.namesConversations())) return
     // A turn that ended without an answer, stopped or failed, names nothing: the service may not be there to ask.
-    if (!session.messages.some((message) => message.role === 'assistant')) return
-    const record = titleRecord(session.messages)
+    await memory.init()
+    const context = modelContext(session.messages, connection.baseURL, memory.historySetting(connection.provider), await knownRemoteProviders())
+    if (!context.some((message) => message.role === 'assistant')) return
+    const record = titleRecord(context)
     if (!record) return
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), TITLE_WAIT_MS)
     try {
       const written = await askAside({
         connection: { ...connection, reasoningEffort: titleEffort(connection) },
-        system: titlePrompt(languageOf(session.messages)),
+        system: titlePrompt(languageOf(context)),
         text: record,
         signal: controller.signal,
         // What it cost is counted with the rest, while the app keeps count.
@@ -614,35 +834,88 @@ async function nameConversation(session: Session, connection: Connection): Promi
 }
 
 function registerIpc(): void {
-  ipcMain.handle('settings:get', () => store.getSettings())
+  const pageIpc: Pick<typeof ipcMain, 'handle'> = {
+    handle: (channel, listener) => ipcMain.handle(channel, async (event, ...args) => {
+      try {
+        return await forInterface(() => listener(event, ...args))
+      } catch (error) {
+        throw errorForPage(error)
+      }
+    })
+  }
+  pageIpc.handle('settings:get', async () => {
+    const settings = await store.getSettings()
+    setInterfaceLanguage(settings.uiLanguage)
+    // Where they could not be read before the window was there, the look that was chosen is known only now.
+    if (nativeTheme.themeSource !== settings.theme) nativeTheme.themeSource = settings.theme
+    return settings
+  })
   // For the About page: the version of the app that is running.
   ipcMain.handle('app:info', () => ({ version: app.getVersion() }))
-  ipcMain.handle('settings:setEffort', (_e, effort: unknown) => store.setReasoningEffort(effort))
-  ipcMain.handle('settings:setFast', (_e, on: unknown) => store.setFastMode(on))
-  ipcMain.handle('settings:setWebSearch', (_e, on: unknown) => store.setWebSearch(on))
-  ipcMain.handle('settings:setWindow', (_e, providerId: unknown, model: unknown, tokens: unknown) => store.setContextWindow(providerId, model, tokens))
-  ipcMain.handle('settings:setStats', (_e, on: unknown) => store.setStats(on))
-  ipcMain.handle('settings:setTheme', async (_e, theme: unknown) => {
+  pageIpc.handle('settings:setEffort', (_e, effort: unknown) => store.setReasoningEffort(effort))
+  pageIpc.handle('settings:setFast', (_e, on: unknown) => store.setFastMode(on))
+  pageIpc.handle('settings:setWebSearch', (_e, on: unknown) => store.setWebSearch(on))
+  pageIpc.handle('settings:setWindow', (_e, providerId: unknown, model: unknown, tokens: unknown) => store.setContextWindow(providerId, model, tokens))
+  pageIpc.handle('settings:setStats', (_e, on: unknown) => store.setStats(on))
+  pageIpc.handle('settings:setUiLanguage', async (_e, language: unknown) => {
+    const saved = await store.setUiLanguage(language)
+    setInterfaceLanguage(saved.uiLanguage)
+    return saved
+  })
+  pageIpc.handle('settings:setTheme', async (_e, theme: unknown) => {
     const settings = await store.setTheme(theme)
     // The page, and whatever is drawn in it, goes by what the window says the look is.
     nativeTheme.themeSource = settings.theme
     return settings
   })
-  ipcMain.handle('settings:setTitles', (_e, on: unknown) => store.setTitles(on))
-  ipcMain.handle('settings:setSessionTimes', (_e, on: unknown) => store.setSessionTimes(on))
-  ipcMain.handle('settings:setEnterKey', (_e, key: unknown) => store.setEnterKey(key))
-  ipcMain.handle('settings:setCompaction', (_e, change: unknown) => store.setCompaction(change))
+  pageIpc.handle('settings:setTitles', (_e, on: unknown) => store.setTitles(on))
+  pageIpc.handle('settings:setSessionTimes', (_e, on: unknown) => store.setSessionTimes(on))
+  pageIpc.handle('settings:setTextLook', (_e, change: unknown) => store.setTextLook(change))
+  pageIpc.handle('settings:setEnterKey', (_e, key: unknown) => store.setEnterKey(key))
+  pageIpc.handle('settings:setCompaction', (_e, change: unknown) => store.setCompaction(change))
   ipcMain.handle('prompt:builtin', () => builtinPrompt())
-  ipcMain.handle('prompt:set', (_e, providerId: string, prompt: unknown) => store.setPrompt(providerId, prompt))
-  ipcMain.handle('providers:save', (_e, input: ProviderInput) => store.saveProvider(input))
-  ipcMain.handle('providers:remove', (_e, id: string) => store.removeProvider(id))
-  ipcMain.handle('models:select', (_e, providerId: string, model: string) => store.selectModel(providerId, model))
-
-  ipcMain.handle('models:list', async (_e, providerId: string) => {
-    const connection = await store.getConnection(providerId)
-    if (!connection) throw new Error('This provider has no API key or sign-in yet.')
-    return adapterFor(connection.kind).listModels(connection)
+  pageIpc.handle('prompt:set', (_e, providerId: string, prompt: unknown) => store.setPrompt(providerId, prompt))
+  pageIpc.handle('providers:save', (_e, input: ProviderInput) => store.saveProvider(input))
+  pageIpc.handle('providers:remove', (_e, id: string) => store.removeProvider(id))
+  pageIpc.handle('models:select', async (_e, providerId: string, model: string, sessionId?: unknown): Promise<Settings> => {
+    const saved = await store.selectModel(providerId, model)
+    // Picked in a saved conversation: it goes on with that model when it is opened again. The pick
+    // itself counts whatever comes of this: the conversation may have been deleted just then.
+    if (typeof sessionId === 'string' && sessionId) {
+      await keepModel(sessionId, { provider: providerId, model: saved.model }).catch((err: unknown) =>
+        console.error('[store] the conversation does not keep the model:', err instanceof Error ? err.message : err)
+      )
+    }
+    return saved
   })
+  pageIpc.handle('models:resume', (_e, model: unknown) => store.resumeModel(model))
+
+  pageIpc.handle('models:list', async (_e, providerId: string) => {
+    const connection = await store.getConnection(providerId)
+    if (!connection) throw new Error(ui('This provider has no API key or sign-in yet.'))
+    return adapterFor(connection.kind)
+      .listModels(connection)
+      .catch((err: unknown) => {
+        throw new Error(problemText(problemOf(err, connection, 'list')))
+      })
+  })
+  pageIpc.handle('models:setPicks', (_e, providerId: string, picks: unknown) => store.setModelPicks(providerId, picks))
+
+  // A provider is tried out as its form has it, unsaved (try-provider.ts). What may be sent where
+  // is settled as it is for saving. There is one form, and so one test at a time.
+  /** Ends the step that is being taken. */
+  let trying: AbortController | undefined
+  pageIpc.handle('providers:test', async (_e, input: ProviderInput, step: unknown): Promise<ProviderTestResult> => {
+    trying?.abort()
+    const { signal } = (trying = new AbortController())
+    const connection = await store.trialConnection(input)
+    if (!connection) return { problem: { reason: addressProblem(input.baseURL) ?? ui('还没有填写 API Key') } }
+    if (step !== 'model') return tryProvider(connection, 'list')
+    if (!connection.model) throw new Error(ui('No model was named.'))
+    const measured = (await store.countsStats()) ? (measure: StepMeasure) => usage.record(measure, connection.providerName) : undefined
+    return tryProvider(connection, 'model', { signal, measured })
+  })
+  ipcMain.on('providers:endTest', () => trying?.abort())
 
   /** A freshly signed-in account has no model chosen; the first one its plan lists is a sensible start. */
   const chooseFirstModel = async (providerId: string): Promise<Settings | null> => {
@@ -652,11 +925,11 @@ function registerIpc(): void {
     return first ? store.setProviderModel(providerId, first.id) : null
   }
 
-  ipcMain.handle('signin:start', async (_e, raw: unknown) => {
+  pageIpc.handle('signin:start', async (_e, raw: unknown) => {
     const options: SignInOptions = typeof raw === 'object' && raw !== null ? raw : {}
     const providerId = typeof options.providerId === 'string' ? options.providerId : undefined
     const stored = providerId ? await store.signInOf(providerId) : null
-    if (stored?.tokens && options.otherAccount === true) throw new Error('Sign out before signing in with another account.')
+    if (stored?.tokens && options.otherAccount === true) throw new Error(ui('Sign out before signing in with another account.'))
     // Signing in to the same account again continues its registration; anything else starts a new one.
     const known = stored && options.otherAccount !== true ? stored : undefined
     signIn?.attempt.cancel()
@@ -690,12 +963,12 @@ function registerIpc(): void {
     signIn = { attempt, outcome }
     return { url: attempt.url }
   })
-  ipcMain.handle(
+  pageIpc.handle(
     'signin:finish',
     (): Promise<SignInResult> | SignInResult => signIn?.outcome ?? { ok: false, reason: 'failed', detail: 'No sign-in is under way.' }
   )
-  ipcMain.handle('signin:cancel', () => signIn?.attempt.cancel())
-  ipcMain.handle('signin:out', async (_e, providerId: string) => {
+  pageIpc.handle('signin:cancel', () => signIn?.attempt.cancel())
+  pageIpc.handle('signin:out', async (_e, providerId: string) => {
     // Requests stop first, then the tokens they were using are given up.
     for (const run of activeRuns.values()) if (run.provider === providerId) stopRun(run)
     return store.signOut(providerId)
@@ -736,7 +1009,7 @@ function registerIpc(): void {
           ? { contextWindow: known, contextSource: 'known' }
           : null
   }
-  ipcMain.handle('models:info', async () => {
+  pageIpc.handle('models:info', async () => {
     const connection = await store.getConnection().catch(() => null)
     if (!connection || !connection.model) return null
     const told = await toldOf(connection)
@@ -770,16 +1043,28 @@ function registerIpc(): void {
     ...(skill && (MEMORY_COMMANDS as readonly string[]).includes(skill) ? { command: true } : {})
   })
 
-  ipcMain.handle('workspace:pick', async () => {
+  pageIpc.handle('workspace:pick', async () => {
     if (!mainWindow) return null
     const result = await dialog.showOpenDialog(mainWindow, { properties: ['openDirectory', 'createDirectory'] })
     if (result.canceled || !result.filePaths[0]) return null
     // Not remembered yet: a folder the app has not been in before is asked about first, and a no leaves no trace of it.
     return result.filePaths[0]
   })
-  // The person's yes to that question, which also remembers the folder.
-  ipcMain.handle('workspace:trust', (_e, folder: unknown) => store.trustFolder(folder))
-  ipcMain.handle('workspace:list', () => store.listWorkspaces())
+  // Whether a folder is to be asked about: before a model reads it for the first time, and again
+  // where it leads somewhere else by now. What is no whole path is asked about as it is.
+  pageIpc.handle('workspace:standing', async (_e, folder: unknown): Promise<FolderTrust> => {
+    const dir = typeof folder === 'string' ? folder.trim() : ''
+    return dir && path.isAbsolute(dir) ? trustTold(await store.standing(dir)) : { kind: 'ask' }
+  })
+  // The person's yes to that question, to where they were shown that the folder leads. It also
+  // remembers the folder. Where it led somewhere else before, what they allowed for the rest of a
+  // conversation there was for that place, and is asked about again.
+  pageIpc.handle('workspace:trust', async (_e, folder: unknown, shown: unknown): Promise<Settings> => {
+    const { settings, moved } = await store.trustFolder(folder, shown)
+    if (moved) for (const { id } of await store.sessionsIn(String(folder))) alwaysAllowed.get(id)?.clear()
+    return settings
+  })
+  pageIpc.handle('workspace:list', () => store.listWorkspaces())
 
   // Files to put with a message: picked in the system dialog, or dropped on the message box or
   // pasted into it. Either way they are read and judged here (attachments.ts).
@@ -802,24 +1087,31 @@ function registerIpc(): void {
     )
   })
 
-  // The files an answer points to. What is read or opened lies in the folder of the conversation.
-  ipcMain.handle('files:image', (_e, workspace: unknown, address: unknown) => readImage(String(workspace ?? ''), String(address ?? '')))
+  // The files an answer points to. What is read or opened lies in the folder of the conversation,
+  // as long as that leads where it is to. Pictures are read by themselves as a conversation is
+  // opened, also an archived one whose folder the person took their yes back for.
+  ipcMain.handle('files:image', async (_e, workspace: unknown, address: unknown) => {
+    const folder = String(workspace ?? '')
+    return readImage(folder, String(address ?? ''), await store.placeFor(folder))
+  })
   ipcMain.handle('files:open', async (_e, workspace: unknown, address: unknown): Promise<OpenOutcome> => {
-    const found = await findNamed(String(workspace ?? ''), String(address ?? ''))
-    if (typeof found === 'string') return { ok: false, reason: found }
-    if (howToOpen(found) === 'reveal') {
-      shell.showItemInFolder(found.full)
-      return { ok: true, how: 'revealed' }
-    }
-    const error = await shell.openPath(found.full)
-    return error ? { ok: false, reason: 'failed', detail: error } : { ok: true, how: 'opened' }
+    const folder = String(workspace ?? '')
+    return openNamed(shell, folder, String(address ?? ''), await store.placeFor(folder))
+  })
+  // A file the person put with a message of theirs, pressed in the conversation. Opened only where
+  // that conversation, as it is kept, has a message of theirs with a file from that very place.
+  ipcMain.handle('attachments:open', async (_e, id: unknown, file: unknown): Promise<OpenOutcome> => {
+    const place = typeof file === 'string' ? file : ''
+    const session = typeof id === 'string' && id !== '' ? await store.loadSession(id).catch(() => null) : null
+    if (!session || !attachedIn(session.messages, place)) return { ok: false, reason: 'missing' }
+    return openAttached(shell, place)
   })
 
   // A page on the web that an answer links to. The words of a link are the model's and may say
   // anything, so the person is shown where it leads and asked before the browser goes there
   // (LinkAsk.tsx), except for the sites they said not to ask about again. Whether a site is one
   // of those is decided here, by the settings as they are kept.
-  ipcMain.handle('links:open', async (_e, address: unknown, answer: unknown): Promise<LinkOutcome> => {
+  pageIpc.handle('links:open', async (_e, address: unknown, answer: unknown): Promise<LinkOutcome> => {
     const place = webPlace(typeof address === 'string' ? address : '')
     if (!place) return { opened: false, reason: 'not-web' }
     const said = typeof answer === 'object' && answer !== null
@@ -833,21 +1125,21 @@ function registerIpc(): void {
     const settings = said && (answer as { remember?: unknown }).remember === true ? await store.trustSite(place.site) : undefined
     return { opened: true, ...(settings ? { settings } : {}) }
   })
-  ipcMain.handle('links:forget', (_e, site: unknown) => store.forgetSite(site))
+  pageIpc.handle('links:forget', (_e, site: unknown) => store.forgetSite(site))
   // The repository on GitHub a workspace is a clone of, for the words of an answer that name a
   // pull request or a commit of it. Looked for only in a folder the person said a model may read.
-  ipcMain.handle('workspace:github', async (_e, workspace: unknown) => {
+  pageIpc.handle('workspace:github', async (_e, workspace: unknown) => {
     const folder = typeof workspace === 'string' ? workspace : ''
     return folder && path.isAbsolute(folder) && (await readable(folder)) ? githubRepoOf(folder) : null
   })
 
   const pluginManager = async (): Promise<PluginManager> => {
-    if (!pluginsReady) throw new Error('Plugins are not available yet.')
+    if (!pluginsReady) throw new Error(ui('Plugins are not available yet.'))
     return pluginsReady
   }
-  ipcMain.handle('plugins:list', async () => (await pluginManager()).list())
+  pageIpc.handle('plugins:list', async () => (await pluginManager()).list())
   ipcMain.handle('plugins:held', () => PLUGINS_HELD)
-  ipcMain.handle('plugins:setEnabled', async (_e, id: string, enabled: boolean) => {
+  pageIpc.handle('plugins:setEnabled', async (_e, id: string, enabled: boolean) => {
     const manager = await pluginManager()
     try {
       await manager.setEnabled(id, enabled)
@@ -857,7 +1149,7 @@ function registerIpc(): void {
     }
     return manager.list()
   })
-  ipcMain.handle('plugins:reload', async (_e, id: string) => {
+  pageIpc.handle('plugins:reload', async (_e, id: string) => {
     const manager = await pluginManager()
     try {
       await manager.reload(id)
@@ -866,30 +1158,57 @@ function registerIpc(): void {
     }
     return manager.list()
   })
+  // The page asks for what nobody caught as it comes up, and when there is more (uncaught.ts). From then on it tells the person.
+  ipcMain.handle('uncaught:take', () => {
+    pageTells = true
+    return uncaught.take()
+  })
   // What the interface of a plugin asks its own code here. A plugin that is off has nobody to answer.
   ipcMain.handle('plugins:call', (_e, plugin: unknown, name: unknown, payload: unknown) => channel.call(String(plugin), String(name), payload))
-  ipcMain.handle('plugins:openFolder', async () => {
+  pageIpc.handle('plugins:openFolder', async () => {
     const error = await shell.openPath((await pluginManager()).dir)
     if (error) throw new Error(error)
   })
 
-  ipcMain.handle('mcp:get', async () => ({
+  pageIpc.handle('mcp:get', async () => ({
     config: await mcp.readConfigText(),
     servers: mcp.status(),
     ...(mcp.loadError ? { error: mcp.loadError } : {})
   }))
-  ipcMain.handle('mcp:save', async (_e, config: string) => {
+  pageIpc.handle('mcp:save', async (_e, config: string) => {
     await mcp.saveConfigText(config)
     return mcp.status()
   })
-  ipcMain.handle('mcp:reconnect', async () => {
+  pageIpc.handle('mcp:reconnect', async () => {
     await mcp.reconnect()
     return mcp.status()
   })
-  ipcMain.handle('mcp:status', () => mcp.status())
+  pageIpc.handle('mcp:status', () => mcp.status())
+  // One server at a time, from the rows and forms of the plugins page. What comes from the page is checked in mcp.ts.
+  pageIpc.handle('mcp:setEnabled', async (_e, name: unknown, enabled: unknown) => {
+    await mcp.setEnabled(name as string, enabled as boolean)
+    return mcp.status()
+  })
+  pageIpc.handle('mcp:saveServer', async (_e, was: unknown, server: unknown) => {
+    await mcp.saveServer(was as string | null, server as McpServerInput)
+    return mcp.status()
+  })
+  pageIpc.handle('mcp:removeServer', async (_e, name: unknown) => {
+    await mcp.removeServer(name as string)
+    return mcp.status()
+  })
+  pageIpc.handle('mcp:reconnectServer', async (_e, name: unknown) => {
+    await mcp.reconnectServer(name as string)
+    return mcp.status()
+  })
+  pageIpc.handle('mcp:readPasted', (_e, text: unknown) => mcp.readPasted(text as string))
+  pageIpc.handle('mcp:addPasted', async (_e, text: unknown, names: unknown) => {
+    await mcp.addPasted(text as string, names as string[])
+    return mcp.status()
+  })
 
   ipcMain.handle('skills:list', () => skills.list())
-  ipcMain.handle('skills:openFolder', async () => {
+  pageIpc.handle('skills:openFolder', async () => {
     await fs.mkdir(skills.userDir, { recursive: true })
     const error = await shell.openPath(skills.userDir)
     if (error) throw new Error(error)
@@ -897,7 +1216,7 @@ function registerIpc(): void {
 
   // The page of the memory: the notes, and how they are used. Which notes a new conversation would
   // be shown is worked out for the model in use, with what its context holds.
-  registerMemoryIpc(ipcMain, memory, {
+  registerMemoryIpc(pageIpc, memory, {
     use: async () => {
       const connection = await store.getConnection().catch(() => null)
       if (!connection || !connection.model) return null
@@ -910,126 +1229,282 @@ function registerIpc(): void {
     }
   })
   // The look for a newer build, for the About page of the settings.
-  registerUpdateIpc(ipcMain, updates)
+  registerUpdateIpc(pageIpc, updates)
   // What was asked of the services, and DeepSeek's balance: the usage page, and the row under the message box.
-  registerUsageIpc(ipcMain, usage)
+  registerUsageIpc(pageIpc, usage)
+  // The app's own files that cannot be read for now, or were broken.
+  registerOwnFilesIpc(pageIpc, own, {
+    show: (file) => shell.showItemInFolder(file),
+    openFolder: async () => {
+      const error = await shell.openPath(app.getPath('userData'))
+      if (error) throw new Error(error)
+    }
+  })
 
   // With which of them are at work just now, so that the list can show it.
   ipcMain.handle('sessions:list', async () => (await store.listSessions()).map((s) => (activeRuns.has(s.id) ? { ...s, running: true as const } : s)))
   // What is typed into the search box of the sidebar. Longer than a search someone types is not one.
   ipcMain.handle('sessions:search', (_e, query: unknown) => (typeof query === 'string' ? store.searchSessions(query.slice(0, 400)) : []))
-  ipcMain.handle('sessions:load', (_e, id: string) => store.loadSession(id))
+  pageIpc.handle('sessions:load', (_e, id: string) => store.loadSession(id))
+  // Which saved conversation the page shows, or none (a new chat, a page of the settings): where a
+  // plugin's message goes that names no conversation (plugin-chat.ts).
+  ipcMain.on('page:conversation', (_e, id: unknown) => {
+    pageConversation = typeof id === 'string' && /^[a-z0-9-]+$/i.test(id) ? id : null
+  })
   // A running session is saved from memory at every step, which would undo a change made to its file.
+  // So is one that a message, or a compaction, is on its way to (`opening`): what it saves then is
+  // what it read of the file, which can have been before the change.
   const notWhileRunning = (id: string): void => {
-    if (activeRuns.has(id)) throw new Error('This session is running. Try again when it has finished.')
+    if (activeRuns.has(id) || opening.has(id)) throw new Error(ui('This session is running. Try again when it has finished.'))
   }
-  ipcMain.handle('sessions:rename', async (_e, id: string, title: unknown) => {
+  pageIpc.handle('sessions:rename', async (_e, id: string, title: unknown) => {
     notWhileRunning(id)
     const clean = typeof title === 'string' ? cutAt(title.replace(/\s+/g, ' ').trim(), 120) : ''
-    if (!clean) throw new Error('A session needs a name.')
+    if (!clean) throw new Error(ui('A session needs a name.'))
     await store.updateSession(id, { title: clean })
   })
-  ipcMain.handle('sessions:archive', async (_e, id: string, archived: unknown) => {
+  // Put away in a category of the person's naming, or in none (GitHub issue #6): the name is taken
+  // as text and nothing else, held to what a name may be (shared/archive-categories.ts). Brought
+  // back to the list, the session stands in none.
+  pageIpc.handle('sessions:archive', async (_e, id: string, archived: unknown, category: unknown) => {
     notWhileRunning(id)
-    await store.updateSession(id, { archived: archived === true })
+    await store.updateSession(id, archived === true ? { archived: true, archiveCategory: cleanCategoryName(category) || null } : { archived: false })
   })
-  ipcMain.handle('sessions:icon', async (_e, id: string, icon: unknown) => {
+  // A category gets another name, or is taken away (`to` null): asked of each archived session
+  // that stands in it, which stays archived. A name that another category has puts the two together.
+  pageIpc.handle('archive:category', async (_e, from: unknown, to: unknown): Promise<void> => {
+    const old = cleanCategoryName(from)
+    const next = to === null ? null : cleanCategoryName(to)
+    // No category goes by no name, and none is given none: a name that is taken away is `null`.
+    if (!old || next === '' || next === old) return
+    const inIt = (await store.listSessions()).filter((s) => categoryOf(s) === old)
+    // All of them or none, as far as that can be told beforehand: none is changed where one cannot be read for now.
+    for (const { id } of inIt) await store.peekSession(id, () => true)
+    for (const { id } of inIt) {
+      // One that a message is on its way to is on its way back to the list, and out of every category with that.
+      if (activeRuns.has(id) || opening.has(id)) continue
+      await store.recategorize(id, old, next)
+    }
+  })
+  pageIpc.handle('sessions:icon', async (_e, id: string, icon: unknown) => {
     notWhileRunning(id)
-    if (icon !== null && !isSessionIcon(icon)) throw new Error('This is not one of the icons a session can have.')
+    if (icon !== null && !isSessionIcon(icon)) throw new Error(ui('This is not one of the icons a session can have.'))
     await store.updateSession(id, { icon })
   })
   /**
    * The worktree a saved session still has: its folder, or its git branch. Told from the folders
    * of the repository, without running git. None for a session that works in no worktree, and
-   * for one whose worktree was taken away already.
+   * for one whose worktree was taken away already. Where the repository is not looked at, nobody
+   * can tell whether it still has one, and why is told in its place (`unchecked`). Where another
+   * conversation works in it than those of `leaving`, that one is told (`by`).
    */
-  const keptWorktree = async (id: string): Promise<WorktreeInfo | null> => {
+  const keptWorktree = async (id: string, leaving: readonly string[]): Promise<{ info: WorktreeInfo; unchecked?: Unchecked; by?: TreeUser } | null> => {
     const info = await store.peekSession(id, (session) => session.worktree ?? null)
-    return info && (await takenNames(info.repo)).includes(info.name) ? info : null
+    if (!info) return null
+    const unchecked = await worktrees.unchecked(info.repo)
+    if (unchecked) return { info, unchecked }
+    if (!(await takenNames(info.repo)).includes(info.name)) return null
+    const by = await usedBy(info, leaving).catch((err: unknown) => {
+      throw saidToPerson(err)
+    })
+    return by ? { info, by } : { info }
   }
   /**
    * Before a session is deleted: a worktree it still has is taken away with it, unless it holds
    * work the main folder does not have. That is thrown away only on the person's own yes, which
-   * the page asks for and acts on before it deletes the session (`worktrees:remove`).
+   * the page asks for and acts on before it deletes the session (`worktrees:remove`). One that
+   * cannot be looked at is left where it is, also only on their yes to that (`leave`). Where it can
+   * be looked at by then, that yes does not stand: it was not given to leaving behind, or taking
+   * away, what it turns out to hold. One that another conversation works in stays with nothing
+   * asked, as nothing is lost by that. Resolves with it then, and with null otherwise.
    */
-  const dropWorktree = async (id: string): Promise<void> => {
-    const info = await keptWorktree(id)
-    if (!info) return
+  const dropWorktree = async (id: string, leave: boolean): Promise<LeftTree | null> => {
+    const kept = await keptWorktree(id, [id])
+    if (!kept) return null
+    const { info, unchecked, by } = kept
+    if (by) return { name: info.name, by }
     // What stops it is said to the person, who asked for the conversation to be deleted: in the language of the app.
+    if (unchecked) {
+      if (leave) return null
+      throw new Error(uncheckedText(unchecked, info.name))
+    }
+    if (leave) throw new Error(checkedAgainText(info.name))
     // A yes to git taken back is asked about before git is, which would refuse in English (`notAllowedText`).
     if (!(await store.allowsGit(info.repo))) throw new Error(notAllowedText(info.name))
-    const removed = await worktrees.remove(info).catch((err: unknown) => {
+    const removed = await worktrees.remove(info, { leaving: [id] }).catch((err: unknown) => {
       throw saidToPerson(err)
     })
+    if (removed.kind === 'used') return { name: info.name, by: removed.by }
+    if (removed.kind === 'unchecked') throw new Error(uncheckedText(removed, info.name))
     if (removed.kind === 'unmerged') {
-      throw new Error(`这个会话的 worktree「${info.name}」里有还没合并的改动（${removed.files} 个文件，${removed.commits} 个提交）。先合并，或者从这个会话自己的菜单里删除它：那里会问你要不要丢弃这些改动。`)
+      const modules = removed.modules ? ui(MODULES_HELD) : ''
+      const changed = removed.files + removed.commits > 0
+      // Commits that refs of the worktree alone may name, not counted where git keeps refs in a table.
+      const uncounted = removed.uncounted ? ui(changed || modules ? REFS_UNCOUNTED_TOO : REFS_UNCOUNTED) : ''
+      if (modules && !changed) {
+        throw new Error(ui('这个会话的 worktree「{0}」里有{1}从这个会话自己的菜单里删除它：那里会问你要不要连同这些内容一起删除。', info.name, `${modules}${uncounted}`))
+      }
+      if (!changed) throw new Error(ui('这个会话的 worktree「{0}」{1}从这个会话自己的菜单里删除它：那里会问你要不要一起删除。', info.name, uncounted))
+      throw new Error(
+        ui('这个会话的 worktree「{0}」里有还没合并的改动（{1} 个文件，{2} 个提交）。{3}{4}{5}先合并，或者从这个会话自己的菜单里删除它：那里会问你要不要丢弃这些改动。', info.name, removed.files, removed.commits, unseenText(removed.unseen), missedText(removed.missed), `${modules && ui('里面还有{0}', modules)}${uncounted}`)
+      )
     }
     // Nothing of it can be merged any more: files are left in its folder, which git cannot tell from changes.
     if (removed.kind === 'left') {
-      const commits = removed.commits > 0 ? `，它的 git 分支上还有 ${removed.commits} 个还没合并的提交` : ''
-      throw new Error(`这个会话的 worktree「${info.name}」已经失效，但它的文件夹里还留着 ${leftFiles(removed.files)}${commits}。从这个会话自己的菜单里删除它：那里会问你要不要连同${removed.commits > 0 ? '这些文件和提交' : '这些文件'}一起删掉。`)
+      const commits = removed.commits > 0 ? ui('，它的 git 分支上还有 {0} 个还没合并的提交', removed.commits) : ''
+      throw new Error(ui('这个会话的 worktree「{0}」已经失效，但它的文件夹里还留着 {1}{2}。从这个会话自己的菜单里删除它：那里会问你要不要连同{3}一起删掉。', info.name, leftFiles(removed.files), commits, removed.commits > 0 ? ui('这些文件和提交') : ui('这些文件')))
     }
     if (removed.kind === 'locked') {
-      throw new Error(`这个会话的 worktree「${info.name}」被你用 git worktree lock 锁住了。从这个会话自己的菜单里删除它：那里会问你要不要解锁并删除。`)
+      throw new Error(ui('这个会话的 worktree「{0}」被你用 git worktree lock 锁住了。从这个会话自己的菜单里删除它：那里会问你要不要解锁并删除。', info.name))
     }
+    return null
   }
-  /** Deletes a saved session, and with it what is kept of it for as long as the app runs. */
-  const dropSession = async (id: string): Promise<void> => {
-    const run = activeRuns.get(id)
-    if (run) stopRun(run)
-    await dropWorktree(id)
+  /**
+   * Deletes a saved session, and with it what is kept of it for as long as the app runs. `leave` is
+   * as for `dropWorktree`, and so is what this resolves with. Sessions whose worktrees have the same
+   * name are deleted one after the other: of two that work in the same one, each would otherwise
+   * leave it to the other, which goes as well.
+   */
+  const dropSession = async (id: string, leave = false): Promise<LeftTree | null> => {
+    stopSession(id)
+    const name = await store.peekSession(id, (session) => session.worktree?.name)
+    // No session has such an id.
+    return name ? oneByOne(`worktree ${name}`, () => dropInTurn(id, leave)) : dropInTurn(id, leave)
+  }
+  const dropInTurn = async (id: string, leave: boolean): Promise<LeftTree | null> => {
+    const left = await dropWorktree(id, leave)
     alwaysAllowed.delete(id)
     textTools.delete(id)
     wholeReplies.delete(id)
     noImages.delete(id)
     noDocuments.delete(id)
     await store.deleteSession(id)
+    own.clearCheckpoint(id)
     // What the memory kept of it: the notes it saw. The notes themselves stay.
     await memory.dropSession(id).catch((err) => console.error('[memory] could not forget a deleted session:', err))
+    return left
   }
-  ipcMain.handle('sessions:delete', (_e, id: string) => dropSession(id))
+  pageIpc.handle('sessions:delete', (_e, id: string, opts: unknown) =>
+    dropSession(id, typeof opts === 'object' && opts !== null && (opts as { leaveWorktree?: unknown }).leaveWorktree === true)
+  )
 
   // A workspace is known by its folder. What is asked of one is asked of the sessions the list
   // shows under it, which are those not archived; nothing in the folder itself is touched.
-  ipcMain.handle('workspace:rename', (_e, folder: unknown, name: unknown) => store.nameWorkspace(String(folder ?? ''), name))
-  /** All of them or none: a workspace half put away, or half deleted, would have to be explained. */
-  const noneRunning = (sessions: readonly { id: string }[]): void => {
-    if (sessions.some((s) => activeRuns.has(s.id))) throw new Error('A session of this workspace is running. Try again when it has finished.')
+  pageIpc.handle('workspace:rename', (_e, folder: unknown, name: unknown) => store.nameWorkspace(String(folder ?? ''), name))
+
+  /**
+   * Where a conversation can be put in the list: a folder that is there, that the person said a
+   * model may read, where it leads now, and that is no worktree's (a worktree belongs to its
+   * repository). The page asks them first where it has to (`workspace:standing`). Said to the
+   * person, in the language of the app. Resolves with the folder as it was named.
+   */
+  const workspaceFolder = async (folder: unknown): Promise<string> => {
+    const dir = typeof folder === 'string' ? folder.trim() : ''
+    const gone = (): Error => new Error(ui('这个文件夹已经不在了（可能被删掉或改了名字）。'))
+    if (!path.isAbsolute(dir)) throw gone()
+    const how = await store.standing(dir)
+    if (how.way.kind === 'missing') throw gone()
+    if (worktreeOfFolder(dir, process.platform === 'win32')) throw new Error(ui('这是 StarBench 为一个对话建的 worktree 的文件夹，它属于所在的仓库，不能单独作为工作区。'))
+    if (how.way.kind === 'unclear') throw new Error(ui(UNCLEAR))
+    if (!how.said) throw new Error(ui('这个文件夹还没有被信任。用“工作区”旁边的 + 选它，会问你是否允许模型读取里面的文件。'))
+    if (!how.holds) throw new Error(ui('这个文件夹现在通向别处，和你信任它时不一样。用“工作区”旁边的 + 重新选它，会让你看到它现在的实际位置，再问你是否信任。'))
+    if (!(await fs.stat(dir).then((s) => s.isDirectory(), () => false))) throw gone()
+    return dir
   }
-  ipcMain.handle('workspace:archive', async (_e, folder: unknown): Promise<string[]> => {
+  // The + beside 工作区: a workspace in the list before any conversation is in it.
+  pageIpc.handle('workspace:add', async (_e, folder: unknown): Promise<Settings> => store.listWorkspace(await workspaceFolder(folder)))
+  // A conversation goes on in another workspace (dragged there, or 移到… in its menu). Not one at work: its turn saves it as it was.
+  pageIpc.handle('sessions:move', async (_e, id: unknown, folder: unknown): Promise<Settings> => {
+    const sessionId = String(id ?? '')
+    // At work from the moment a message, or a compaction, is on its way to it (`opening`): it is
+    // read from its file then, and what is saved of it afterwards would write that over the move.
+    const notAtWork = (): void => {
+      if (activeRuns.has(sessionId) || opening.has(sessionId)) throw new Error(ui('这个对话正在工作，等这一轮结束再移动。'))
+    }
+    notAtWork()
+    const dir = await workspaceFolder(folder)
+    // It can have begun to work while that folder was looked at.
+    notAtWork()
+    // What the person allowed for the rest of the conversation was allowed in the folder it was in,
+    // and is asked again in the other one, as where a folder leads elsewhere (`workspace:trust`).
+    // Forgotten as the move is written: a message that is on its way to it by then reads it after.
+    return store.moveSession(sessionId, dir, () => alwaysAllowed.get(sessionId)?.clear())
+  })
+  /** All of them or none: a workspace half put away, or half deleted, would have to be explained. One that a message is on its way to is at work as well. */
+  const noneRunning = (sessions: readonly { id: string }[]): void => {
+    if (sessions.some((s) => activeRuns.has(s.id) || opening.has(s.id))) throw new Error(ui('A session of this workspace is running. Try again when it has finished.'))
+  }
+  pageIpc.handle('workspace:archive', async (_e, folder: unknown): Promise<string[]> => {
     const shown = (await store.sessionsIn(String(folder ?? ''))).filter((s) => !s.archived)
     noneRunning(shown)
+    // Nor is any put away where one of them cannot be read for now, as that one could not be.
+    for (const { id } of shown) await store.peekSession(id, () => true)
     for (const { id } of shown) await store.updateSession(id, { archived: true })
     return shown.map((s) => s.id)
   })
-  ipcMain.handle('workspace:remove', async (_e, folder: unknown, named: unknown): Promise<Settings> => {
+  pageIpc.handle('workspace:remove', async (_e, folder: unknown, named: unknown, opts: unknown): Promise<WorkspaceRemoval> => {
     const dir = String(folder ?? '')
+    const leave = typeof opts === 'object' && opts !== null && (opts as { leaveWorktrees?: unknown }).leaveWorktrees === true
     const asked = new Set(Array.isArray(named) ? named.filter((id): id is string => typeof id === 'string') : [])
     const all = await store.sessionsIn(dir)
     // Deleted is what the person was shown and said yes to, and of that only what is of this
     // workspace and in the list: not a session that came since, and none that is archived.
     const going = all.filter((s) => !s.archived && asked.has(s.id))
     noneRunning(going)
+    /** Why nobody can tell what their worktrees hold, and which those are. All of them are of one repository, whose folder the workspace is. */
+    let unchecked: Unchecked | undefined
+    const names: string[] = []
+    const leaving = going.map((s) => s.id)
     // All of them or none here as well: a worktree with work that was not merged is not thrown away in passing.
     for (const { id, title } of going) {
-      const info = await keptWorktree(id)
-      if (!info) continue
+      const kept = await keptWorktree(id, leaving)
+      // One that another conversation works in, which does not go, stays with that one.
+      if (!kept || kept.by) continue
+      const { info } = kept
+      if (kept.unchecked) {
+        unchecked = kept.unchecked
+        names.push(info.name)
+        continue
+      }
+      // As for one conversation (`dropWorktree`): a yes to leaving them does not stand where they can be looked at.
+      if (leave) throw new Error(checkedAgainText(info.name, title))
       // The same where the person took back their yes to git in its repository: told before git is asked, with the conversation named.
       if (!(await store.allowsGit(info.repo))) throw new Error(notAllowedText(info.name, title))
-      const would = await worktrees.removable(info).catch((err: unknown) => {
+      const would = await worktrees.removable(info, { leaving }).catch((err: unknown) => {
         throw saidToPerson(err)
       })
-      if (would.kind === 'removed') continue
-      const why = would.kind === 'locked' ? '它被你用 git worktree lock 锁住了' : would.kind === 'left' ? `它已经失效，但文件夹里还留着 ${leftFiles(would.files)}` : '里面有还没合并的改动'
+      if (would.kind === 'unchecked') {
+        unchecked = would
+        names.push(info.name)
+        continue
+      }
+      if (would.kind === 'removed' || would.kind === 'used') continue
+      const work = would.kind === 'unmerged' && would.files + would.commits > 0
+      // Where there is no work to merge, what keeps it is modules, or commits that refs of its own may name and nobody can count (`uncounted`).
+      const uncounted = would.kind === 'unmerged' && would.uncounted === true && !would.modules
+      const held = work
+        ? ui('里面有还没合并的改动')
+        : uncounted
+          ? ui('它所在的仓库用 reftable 保存 git 引用，应用数不到只属于它的引用（例如 bisect、rebase 留下的）指着哪些提交，可能有只在这里的提交')
+          : ui('里面有子模块的内容，或者已经暂存的子模块改动')
+      const why = would.kind === 'locked' ? ui('它被你用 git worktree lock 锁住了') : would.kind === 'left' ? ui('它已经失效，但文件夹里还留着 {0}', leftFiles(would.files)) : held
       // Merging is offered only where there is work to merge.
-      const how = would.kind === 'unmerged' ? '合并，或者从它自己的菜单里删除' : '从它自己的菜单里删除'
-      throw new Error(`会话“${title}”在 worktree「${info.name}」里进行，${why}。先单独处理这个会话（${how}），再删除这个工作区。`)
+      const how = work ? ui('合并，或者从它自己的菜单里删除') : ui('从它自己的菜单里删除')
+      throw new Error(ui('会话“{0}”在 worktree「{1}」里进行，{2}。先单独处理这个会话（{3}），再删除这个工作区。', title, info.name, why, how))
     }
-    for (const { id } of going) await dropSession(id)
+    // Asked about once for all of them, and nothing has been changed yet.
+    if (unchecked && !leave) return { ...unchecked, names }
+    /** The worktrees that stay, each named once. Of several that go from the same one, the last takes it away. */
+    const left = new Map<string, LeftTree>()
+    for (const { id } of going) {
+      const stays = await dropSession(id, leave)
+      if (stays && !leaving.includes(stays.by.id)) left.set(stays.name, stays)
+    }
+    const removed = { kind: 'removed' as const, left: [...left.values()] }
     // A session that came since keeps the workspace in the list, and its folder is then still one to offer.
-    if (all.some((s) => !s.archived && !going.includes(s))) return store.getSettings()
+    if (all.some((s) => !s.archived && !going.includes(s))) return { ...removed, settings: await store.getSettings() }
     // What is archived of it stays, and says from then on which folder it ran in.
-    return store.forgetWorkspace(dir)
+    return { ...removed, settings: await store.forgetWorkspace(dir) }
   })
 
   /**
@@ -1038,53 +1513,121 @@ function registerIpc(): void {
    * is still no connection to be had (a key that cannot be read on this computer), that is said.
    */
   const notReady = async (connection: Connection | null): Promise<string> =>
-    notReadyText(await store.getSettings()) || (connection ? '请先在右下角选择模型' : '当前的模型服务还不能用。打开设置，检查它的 API Key 或登录。')
+    notReadyText(await store.getSettings()) || (connection ? ui('请先在右下角选择模型') : ui('当前的模型服务还不能用。打开设置，检查它的 API Key 或登录。'))
 
-  /** Takes a message into its session and starts the turn that answers it. Resolves, with the session's id, once the turn has begun. */
-  const beginTurn = async (sessionId: string | null, workspace: string, text: string, skill?: string, extras?: unknown): Promise<Sent> => {
+  /**
+   * Looks at the folder a message is answered in: `kept`, the one of its conversation, or, where
+   * that is null, `chosen` for a new chat. Either way the message needs the person's yes to it,
+   * where it leads now. Where there is none, the page asks them (TrustDialog.tsx), and sends the
+   * message again on their yes. Where it leads cannot be told, they are told so there, and there
+   * is no yes to give.
+   */
+  const folderFor = async (kept: string | null, chosen: unknown): Promise<AnswerFolder | AskFirst> => {
+    if (kept !== null) {
+      const { folder, standing: how, place } = await store.standingFor(kept)
+      // A folder that is not there is none to ask about: the conversation goes on without it. One
+      // without a yes is not read either should it come to be there before the turn is over.
+      if (how.way.kind !== 'missing' && !mayRead(how)) return { ask: folder }
+      return { asked: folder, how, place: how.said ? place : null }
+    }
+    // A new chat needs a folder that is there, named in full. Said to the person, in the language
+    // of the app: it may have been deleted or renamed after it was chosen and before the first
+    // message went.
+    const gone = (): Error => new Error(ui('这个文件夹已经不在了（可能被删掉或改了名字）。重新选择工作文件夹，再发送。'))
+    if (typeof chosen !== 'string' || !path.isAbsolute(chosen)) throw gone()
+    const how = await store.standing(chosen)
+    if (how.way.kind === 'missing') throw gone()
+    if (!mayRead(how)) return { ask: chosen }
+    if (!(await fs.stat(chosen).then((s) => s.isDirectory(), () => false))) throw gone()
+    return { asked: chosen, how, place: how.due }
+  }
+
+  /**
+   * Takes a message into its session and starts the turn that answers it. Resolves, with the
+   * session's id, once the turn has begun; or, with nothing done, with the folder the person has
+   * to say yes to first. Called by way of `beginTurn` below, which tells what `first` is.
+   */
+  const beginTurnWith = async (first: { begun: () => void }, sessionId: string | null, workspace: string, text: string, skill?: string, extras?: unknown): Promise<Sent | AskFirst> => {
+    // Before anything that can take a while. It goes to the model in use as it is sent, and a
+    // conversation the person opens meanwhile can bring another one with it, of another service.
     const connection = await store.getConnection()
     if (!connection?.model) throw new Error(await notReady(connection))
-    if (sessionId && activeRuns.has(sessionId)) throw new Error('This session is already running.')
+    if (sessionId && activeRuns.has(sessionId)) throw new Error(ui('This session is already running.'))
     // Whether the message goes out as a plain chat, with no tools and nothing of the app's beside
     // it (`TurnOptions.plain`): a plugin says so, for this model, and the page has no say in it.
     // Asked once, as the message is sent, and that is what the turn is.
-    const plain = sampling.plainFor(targetOf(connection))
+    const plain = forModel(() => sampling.plainFor(targetOf(connection)))
     // The memory's commands are carried out with the memory's tools, and a plain chat has none: sent
     // all the same, the model would be told to keep a note it cannot keep, and might say it did.
     if (plain && skill && (MEMORY_COMMANDS as readonly string[]).includes(skill)) {
-      throw new Error('This message would go out as a plain chat, which has no tools, and the memory commands need tools to read or change a note. Switch the plain chat off in the debug panel, or send the message without the command.')
+      throw new Error(ui('This message would go out as a plain chat, which has no tools, and the memory commands need tools to read or change a note. Switch the plain chat off in the debug panel, or send the message without the command.'))
     }
     // Loaded before anything is saved, so a skill that vanished fails the send instead of the turn.
-    const pickedSkill = skill ? { name: skill, prompt: selectedSkillPrompt(skill, await skills.load(skill)) } : undefined
+    const pickedSkill = skill ? await forModel(async () => ({ name: skill, prompt: selectedSkillPrompt(skill, await skills.load(skill)) })) : undefined
     // A plain chat is told of no skills. One the person picked for the message is part of what they say, and goes.
-    const skillsText = plain ? undefined : skillsPrompt(await skills.list())
+    const skillsText = plain ? undefined : await forModel(async () => skillsPrompt(await skills.list()))
     // What goes with the message arrives from the page, and is checked like everything that does.
-    const { mode: askedMode, attachments: given, worktree: askedTree } =
-      typeof extras === 'object' && extras !== null ? (extras as { mode?: unknown; attachments?: unknown; worktree?: unknown }) : {}
+    const { mode: askedMode, attachments: given, worktree: askedTree, again: askedAgain } =
+      typeof extras === 'object' && extras !== null ? (extras as { mode?: unknown; attachments?: unknown; worktree?: unknown; again?: unknown }) : {}
     const attachments = readAttachments(given)
-    if (typeof text !== 'string' || (!text.trim() && attachments.length === 0)) throw new Error('There is nothing to send.')
+    // 重新发送 and 修改 (shared/again.ts): a message of the conversation goes once more, with the files and the skill it had.
+    const again = readAgain(askedAgain)
+    if (again && (!sessionId || attachments.length > 0 || skill || askedTree !== undefined)) throw new Error('A message is sent again in its own conversation, with what it had.')
+    if (typeof text !== 'string' || (!again && !text.trim() && attachments.length === 0)) throw new Error(ui('There is nothing to send.'))
 
-    let session: Session | null = sessionId ? await store.loadSession(sessionId) : null
+    // The folder is looked at before the conversation is read, as that can take a while, on another
+    // computer for one. Read before it, the conversation could be out of date as the turn begins,
+    // and what was changed of it since would be undone by the first save.
+    let session: Session | null
+    let where: AnswerFolder
+    // Where the conversation cannot be read for now, it is there all the same, and no new chat takes its place.
+    const unsent = (err: unknown): never => {
+      const problem = errorForPage(err)
+      throw new Error(UNSENT + (problem instanceof Error ? problem.message : String(problem)))
+    }
+    for (let known = false; ; ) {
+      const kept = sessionId ? await store.peekSession(sessionId, (saved) => saved.workspace).catch(unsent) : null
+      // Deleted while its folder was looked at: no new chat takes its place.
+      if (known && kept === null) throw new Error(ui('这个对话已经被删掉了，消息没有发送。'))
+      known = kept !== null
+      const looked = await folderFor(kept, workspace)
+      if ('ask' in looked) return looked
+      where = looked
+      session = sessionId ? await store.loadSession(sessionId).catch(unsent) : null
+      // Moved by now, it is answered in another folder, which was not looked at. Or it was deleted.
+      if ((session?.workspace ?? null) === kept) break
+    }
+    // A message sent again goes in its conversation or nowhere: no new chat takes the place of one that is gone.
+    if (again && !session) throw new Error(ui('这个对话已经被删掉了，消息没有发送。'))
+    // Nor does it go to a service that was signed out of, or taken away, while that went on: a
+    // sign-out stops what is at work, which this was not yet.
+    if (!(await store.getConnection(connection.provider))) throw new Error(await notReady(null))
+    const remoteProviders = await forModel(knownRemoteProviders)
     /** The worktree made for a new chat that is to work in one. */
     let made: WorktreeInfo | undefined
+    let { place } = where
     if (!session) {
-      // The page asks before a new chat goes into a folder (TrustDialog.tsx); a message that comes
-      // from anywhere else is held to the same: a folder that is there, named in full, and trusted.
-      // Said to the person, in the language of the app: the folder may have been deleted or renamed
-      // after it was chosen and before the first message went.
-      const there = typeof workspace === 'string' && path.isAbsolute(workspace) && (await fs.stat(workspace).then((s) => s.isDirectory(), () => false))
-      if (!there) throw new Error('这个文件夹已经不在了（可能被删掉或改了名字）。重新选择工作文件夹，再发送。')
-      if (!(await store.trusts(workspace))) throw new Error('这个文件夹还没有被信任。重新选择这个文件夹，会问你是否允许模型读取里面的文件。')
       if (askedTree !== undefined && askedTree !== null) {
         // The chat is to work in a worktree of the repository in that folder. It is made first: one
         // that cannot be made leaves no conversation behind. Git is run for it, which the person
         // was asked about for this repository (GitDialog.tsx); where they said no, nothing is made.
         const name = typeof askedTree === 'object' ? (askedTree as { name?: unknown }).name : undefined
         // What stops a worktree from being made is said to the person, in the language of the app (`Explained`).
-        if (!isWorktreeName(name)) throw new Error('worktree 的名字只能用小写字母、数字和连字符，最多 40 个字符，开头和结尾要是字母或数字。')
+        if (!isWorktreeName(name)) throw new Error(ui('worktree 的名字只能用小写字母、数字和连字符，最多 40 个字符，开头和结尾要是字母或数字。'))
+        const soon: TreeWorker = { id: '', title: '', workspace: worktrees.folderOf({ repo: workspace, name }), worktree: { repo: workspace, name } }
+        beginning.add(soon)
+        // The making of it is one piece of work with the first save of the chat, for the app that is
+        // told to quit meanwhile (git-work.ts): it does not quit between the two, which would leave
+        // a worktree that no conversation tells of.
+        const inFile = gitWork.hold()
+        first.begun = () => {
+          beginning.delete(soon)
+          inFile()
+        }
         made = await worktrees.create(workspace, name).catch((err: unknown) => {
           throw saidToPerson(err)
         })
+        place = worktreeFolder(where.how.due, made.name, process.platform === 'win32')
       }
       session = {
         id: randomUUID(),
@@ -1098,27 +1641,60 @@ function registerIpc(): void {
       }
     }
     const current = session
+    // Sent again (shared/again.ts): the conversation goes back to that message first. All is checked
+    // before anything of it changes, and nothing is written before the turn's first save below: a
+    // message that does not go leaves the conversation in its file as it was.
+    let before: Extract<Session['messages'][number], { role: 'user' }> | undefined
+    /** Sent again: the conversation has a name of the model's or the person's, which it keeps. */
+    let keepsName = false
+    if (again) {
+      const index = againIndex(current.messages, again)
+      if (index === 'gone') throw new Error(ui('这条消息和你看到的不一样了（可能刚改过或删掉了），没有重新发送。'))
+      if (index === 'summed-up') throw new Error(ui('这条消息已经压缩进摘要，不能再修改或重新发送。'))
+      const kept = current.messages[index]
+      if (kept.role !== 'user' || (!text.trim() && !kept.attachments?.length)) throw new Error(ui('There is nothing to send.'))
+      if (plain && kept.skill && (MEMORY_COMMANDS as readonly string[]).includes(kept.skill.name)) {
+        throw new Error(ui('This message would go out as a plain chat, which has no tools, and the memory commands need tools to read or change a note. Switch the plain chat off in the debug panel, or send the message without the command.'))
+      }
+      // Named only where it still has the name a new chat is given, its first words (as above): one
+      // the model named, or the person renamed, is not named anew when its first message goes again.
+      keepsName = current.title !== (cutAt(kept.content.trim().replace(/\s+/g, ' '), 60) || cutAt(kept.attachments?.[0]?.name ?? '', 60) || 'New chat')
+      before = takeBackTo(current, index)
+    }
+    // The skill the message goes with: the one picked for it, or, sent again, the one it went with first.
+    // A memory command sent again is one as it was the first time (`memoryTurnOf` below).
+    const skillOfTurn = pickedSkill ?? before?.skill
     // Nothing has been answered in it yet: once this turn is over, the model names the conversation by what it is about.
-    const unnamed = !current.messages.some((message) => message.role === 'assistant')
+    const unnamed = !keepsName && !current.messages.some((message) => message.role === 'assistant')
     // What the page shows as the mode of the conversation at this moment is what counts; where it says nothing, what the conversation had.
     const mode: PermissionMode = isPermissionMode(askedMode) ? askedMode : (current.permissionMode ?? DEFAULT_PERMISSION_MODE)
-    // Writing in an archived session brings it back to the list.
+    // Writing in an archived session brings it back to the list, and out of its category among the archived.
     delete current.archived
+    delete current.archiveCategory
+    // The model it goes on with is the one this turn goes to (GitHub issue #2). A model the person
+    // picked in it while this message was on its way comes after, and wins (`takeChanges` below).
+    current.model = { provider: connection.provider, model: connection.model }
     // Counted from the first message sent while the counting is on. A conversation that was
     // already under way says so, since its numbers then leave out what came before.
     const counting = await store.countsStats()
     if (counting) current.stats = addTurn(current.stats ?? emptyStats(current.messages.length > 0))
-    // Keeps the folder list in order of use. Not worth failing the message over.
+    // Keeps the folder list in order of use, and where the folder leads, for one the person said yes
+    // to before that was written down. Not worth failing the message over.
     store.rememberWorkspace(projectFolder(current)).catch((err) => console.error('[store] could not remember the folder:', err))
-    current.messages.push({
+    store.notePlace(where.asked, where.how).catch((err) => console.error('[store] could not write down where the folder leads:', err))
+    const sentAt = Date.now()
+    const userMessage: Extract<Session['messages'][number], { role: 'user' }> = {
       role: 'user',
+      memoryContext: 'none',
       content: text,
-      ...(pickedSkill ? { skill: pickedSkill } : {}),
-      ...(attachments.length ? { attachments } : {}),
-      at: Date.now(),
+      // Sent again, it keeps the skill and the files it went with first.
+      ...(skillOfTurn ? { skill: skillOfTurn } : {}),
+      ...(attachments.length ? { attachments } : before?.attachments?.length ? { attachments: before.attachments } : {}),
+      at: sentAt,
       // Kept with the message: the conversation shows which of its messages went out that way.
       ...(plain ? { plain: true as const } : {})
-    })
+    }
+    current.messages.push(userMessage)
     // Its pictures go into files of their own, once; so do those of a session saved before that was done.
     // Where that fails, they stay in the session's file as before.
     await keepPictures(current, store.picturesRoot()).catch((err: unknown) => console.error('[store] pictures stay in the session file:', err instanceof Error ? err.message : err))
@@ -1126,11 +1702,14 @@ function registerIpc(): void {
     const run: ActiveRun = { controller: new AbortController(), provider: connection.provider, pending: new Set(), mode }
     activeRuns.set(current.id, run)
     takeMode(current.id, run)
+    takeStop(current.id, run)
     let allowed = alwaysAllowed.get(current.id)
     if (!allowed) alwaysAllowed.set(current.id, (allowed = new Set()))
 
-    // Saves are chained so an older snapshot can never land after a newer one.
-    let saving: Promise<void> = Promise.resolve()
+    // Each save goes into the queue of the session's file as it is made (session-queue.ts): an older
+    // snapshot can never land after a newer one, and what is asked of the file once the turn is
+    // over, such as the name the model writes for the conversation, comes after all of them.
+    const saves = saver((text) => own.checkpoint(current.id, current.title, store.saveSessionText(current.id, text)).catch((err) => console.error('save failed', err)))
     const checkpoint = (): void => {
       current.updatedAt = Date.now()
       // The mode as it is now: the person may have changed it while the turn ran. The one a conversation starts with is not written down.
@@ -1138,118 +1717,176 @@ function registerIpc(): void {
       else current.permissionMode = run.mode
       // Written out now, as it is now. The pictures of the session are named, not copied: they are
       // in files of their own, written once (session-files.ts), and not again at every step.
-      const text = sessionText(current)
-      saving = saving.then(() => store.saveSessionText(current.id, text)).catch((err) => console.error('save failed', err))
+      saves.save(sessionText(current))
     }
-    liveSessions.set(current.id, { session: current, checkpoint, saved: () => saving })
+    liveSessions.set(current.id, { session: current, checkpoint, saved: saves.saved })
     // A name the model wrote for the session while this message was on its way is taken up with it,
     // and said to the page once it is in the file, where the list is read from. So is what else
     // was to be changed of it meanwhile (`pendingChanges`).
     const named = takeTitle(current)
     takeChanges(current)
     checkpoint()
-    if (named) void saving.then(() => send({ sessionId: current.id, event: { type: 'titled', title: current.title } }))
+    // From here on the save says that the chat is in its file, whatever becomes of the turn.
+    void saves.saved().finally(first.begun)
+    first.begun = () => {}
+    if (named) void saves.saved().then(() => send({ sessionId: current.id, event: { type: 'titled', title: current.title } }))
+    // Preparation, plugin events and the title request after the turn all use the original wording.
+    return forModel(async () => {
+      // What the person said, for the plugins that listen (plugin-chat.ts): once it is kept, and with the
+      // turn counted as running, so that what a plugin writes back goes in after the turn.
+      chat.emit({ type: 'message', conversation: current.id, role: 'user', text, at: sentAt })
 
-    const room = await roomFor(current, connection)
-    // What the memory tells the model in this conversation, and the tools it adds: nothing of it while the memory is off for this service.
-    // And nothing of it in a plain chat, where the memory is not asked at all: no note is read for the turn, and none can be written in it.
-    const remembered = plain
-      ? { prompt: undefined, tools }
-      : await memory.forTurn(memoryTurnOf(current, connection, room, pickedSkill?.name), tools).catch((err: unknown) => {
-          console.error('[memory] left out of this turn:', err instanceof Error ? err.message : err)
-          return { prompt: undefined, tools }
-        })
-    // In a worktree the model is told where it is, and has the worktree's tools. Not in a plain chat, which has nothing of the app's.
-    const tree = plain ? { prompt: undefined, tools: remembered.tools } : worktreeParts(current, remembered.tools)
-    const systemExtra = [skillsText, tree.prompt].filter(Boolean).join('\n\n') || undefined
-    /** Set when the service turned out not to take the level of thinking chosen for the model: what is asked of it after the turn names none either. */
-    let levelRefused = false
+      const room = await roomFor(current, connection)
+      // What the memory tells the model in this conversation, and the tools it adds: nothing of it while the memory is off for this service.
+      // And nothing of it in a plain chat, where the memory is not asked at all: no note is read for the turn, and none can be written in it.
+      const remembered = await memory.forRequest({
+        ...memoryTurnOf(current, connection, room, skillOfTurn?.name),
+        onMemoryRead: (visibility) => {
+          if (userMessage.memoryContext !== 'local') userMessage.memoryContext = visibility
+        }
+      }, tools, plain)
+      if (!remembered.prompt) userMessage.memoryContext = 'none'
+      // In a worktree the model is told where it is, and has the worktree's tools. Not in a plain chat, which has nothing of the app's.
+      const tree = plain ? { prompt: undefined, tools: remembered.tools } : worktreeParts(current, remembered.tools)
+      // A conversation moved from another folder says so as well (main/moves.ts), and one that plugins
+      // wrote into says what their messages are (plugin-chat.ts); a plain chat has nothing of the app's.
+      const systemExtra = [skillsText, tree.prompt, plain ? undefined : movedNote(current.moves), plain ? undefined : pluginNoteOf(current)].filter(Boolean).join('\n\n') || undefined
+      /** Set when the service turned out not to take the level of thinking chosen for the model: what is asked of it after the turn names none either. */
+      let levelRefused = false
+      /** Set when the turn ended in an error: the plugins that listen are told so (plugin-chat.ts). */
+      let failed = false
 
-    void runTurn({
-      connection: asLearned(current.id, connection),
-      workspace: current.workspace,
-      messages: current.messages,
-      systemExtra,
-      memory: remembered.prompt,
-      conversation: conversationName(current.id),
-      room,
-      plain,
-      signal: run.controller.signal,
-      tools: tree.tools,
-      sampling,
-      // Read anew before every request: a plugin that begins to watch in the middle of a turn sees the rest of it.
-      trace: {
-        get active() {
-          return trace.active
+      void runTurn({
+        connection: asLearned(current.id, connection),
+        workspace: current.workspace,
+        place,
+        // For a summary made in the course of the turn (agent.ts).
+        moves: current.moves,
+        messages: current.messages,
+        systemExtra,
+        memory: remembered.prompt,
+        memoryHistory: remembered.memoryHistory,
+        remoteProviders,
+        conversation: conversationName(current.id),
+        room,
+        plain,
+        signal: run.controller.signal,
+        // Once the app is about to quit, the turn begins no call of a tool and asks the model nothing more (`before-quit` at the end of this file).
+        quitting: () => gitWork.quitting,
+        tools: tree.tools,
+        sampling,
+        // Read anew before every request: a plugin that begins to watch in the middle of a turn sees the rest of it.
+        trace: {
+          get active() {
+            return trace.active
+          },
+          record: (exchange) => trace.emit(exchange, current.id)
         },
-        record: (exchange) => trace.emit(exchange, current.id)
-      },
-      alwaysAllowed: allowed,
-      permissionMode: () => run.mode,
-      emit: (event) => {
-        // What ended the turn in an error is written down with the conversation (shared/failures.ts):
-        // the turn saves it once more as it ends, right after it has said so. Until this was kept,
-        // the reason was gone once the person went to another conversation and came back.
-        if (event.type === 'error') current.failures = withFailure(current.failures, failureOf(event, turnsOf(current), Date.now()))
-        send({ sessionId: current.id, event })
-      },
-      checkpoint,
-      // The numbers are kept with the conversation, so the next checkpoint saves them; the page is told at once.
-      stats: counting
-        ? {
-            step: (measure) => {
-              current.stats = addStep(current.stats ?? emptyStats(), measure)
-              send({ sessionId: current.id, event: { type: 'stats', stats: current.stats } })
-              usage.record(measure, connection.providerName)
-            },
-            tool: (ms) => {
-              current.stats = addToolTime(current.stats ?? emptyStats(), ms)
-              send({ sessionId: current.id, event: { type: 'stats', stats: current.stats } })
-            },
-            compacted: (done) => {
-              current.stats = addCompaction(current.stats ?? emptyStats(), done)
-              send({ sessionId: current.id, event: { type: 'stats', stats: current.stats } })
-              if (done.cost) usage.record(done.cost, connection.providerName)
+        alwaysAllowed: allowed,
+        permissionMode: () => run.mode,
+        emit: (event) => {
+          // What ended the turn in an error is written down with the conversation (shared/failures.ts):
+          // the turn saves it once more as it ends, right after it has said so. Until this was kept,
+          // the reason was gone once the person went to another conversation and came back.
+          if (event.type === 'error') {
+            failed = true
+            current.failures = withFailure(current.failures, failureOf(event, turnsOf(current), Date.now()))
+          }
+          send({ sessionId: current.id, event })
+          // What the model said, for the plugins that listen (plugin-chat.ts): each reply once it is
+          // finished and kept, in its words. A reply that is calls and no words says nothing to them.
+          if (event.type === 'assistant_done') {
+            const reply = current.messages.at(-1)
+            if (reply?.role === 'assistant' && reply.content.trim()) {
+              chat.emit({ type: 'message', conversation: current.id, role: 'assistant', text: reply.content, at: reply.at ?? Date.now() })
             }
           }
-        : undefined,
-      onFastRefused: () => {
-        store.dropFastMode(connection.provider, connection.model).catch((err) => console.error('[store] could not switch fast mode off:', err))
-      },
-      onEffortRefused: () => {
-        levelRefused = true
-        store.dropEffort(connection.provider, connection.model).catch((err) => console.error('[store] could not take the level of thinking back:', err))
-      },
-      onToolsRefused: () => textTools.set(current.id, modelKey(connection)),
-      onStreamRefused: () => wholeReplies.set(current.id, modelKey(connection)),
-      onImagesRefused: () => noImages.set(current.id, modelKey(connection)),
-      onDocumentsRefused: () => noDocuments.set(current.id, modelKey(connection)),
-      requestPermission: (call) =>
-        new Promise<PermissionDecision>((resolve) => {
-          const id = randomUUID()
-          run.pending.add(id)
-          permissionResolvers.set(id, (decision) => {
-            run.pending.delete(id)
-            permissionResolvers.delete(id)
-            resolve(decision)
+        },
+        checkpoint,
+        // The numbers are kept with the conversation, so the next checkpoint saves them; the page is told at once.
+        stats: counting
+          ? {
+              step: (measure) => {
+                current.stats = addStep(current.stats ?? emptyStats(), measure)
+                send({ sessionId: current.id, event: { type: 'stats', stats: current.stats } })
+                usage.record(measure, connection.providerName)
+              },
+              tool: (ms) => {
+                current.stats = addToolTime(current.stats ?? emptyStats(), ms)
+                send({ sessionId: current.id, event: { type: 'stats', stats: current.stats } })
+              },
+              compacted: (done) => {
+                current.stats = addCompaction(current.stats ?? emptyStats(), done)
+                send({ sessionId: current.id, event: { type: 'stats', stats: current.stats } })
+                if (done.cost) usage.record(done.cost, connection.providerName)
+              }
+            }
+          : undefined,
+        onFastRefused: () => {
+          store.dropFastMode(connection.provider, connection.model).catch((err) => console.error('[store] could not switch fast mode off:', err))
+        },
+        onEffortRefused: () => {
+          levelRefused = true
+          store.dropEffort(connection.provider, connection.model).catch((err) => console.error('[store] could not take the level of thinking back:', err))
+        },
+        onToolsRefused: () => textTools.set(current.id, modelKey(connection)),
+        onStreamRefused: () => wholeReplies.set(current.id, modelKey(connection)),
+        onImagesRefused: () => noImages.set(current.id, modelKey(connection)),
+        onDocumentsRefused: () => noDocuments.set(current.id, modelKey(connection)),
+        requestPermission: (call) =>
+          new Promise<PermissionDecision>((resolve) => {
+            const id = randomUUID()
+            run.pending.add(id)
+            permissionResolvers.set(id, (decision) => {
+              run.pending.delete(id)
+              permissionResolvers.delete(id)
+              resolve(decision)
+            })
+            send({ sessionId: current.id, event: { type: 'permission_request', id, call } })
           })
-          send({ sessionId: current.id, event: { type: 'permission_request', id, call } })
-        })
-    })
-      .finally(() => {
-        activeRuns.delete(current.id)
-        liveSessions.delete(current.id)
-        keepMode(current.id, run, current.permissionMode, saving)
-        // DeepSeek's balance after what the turn cost, where something shows it or waits on it.
-        void usage.turnEnded(connection.provider, counting)
       })
-      // By itself and after the turn: the person can go on with the conversation meanwhile.
-      .then(() => (unnamed ? nameConversation(current, levelRefused ? { ...connection, reasoningEffort: 'default' } : connection) : undefined))
+        .finally(() => {
+          // What plugins wrote into the conversation meanwhile goes in after the turn, saved after what
+          // the turn saved (`pendingPluginMessages`).
+          const waiting = takeWaitingPluginMessages(current.id)
+          if (waiting.length > 0) {
+            current.messages.push(...waiting)
+            checkpoint()
+          }
+          activeRuns.delete(current.id)
+          liveSessions.delete(current.id)
+          keepMode(current.id, run, current.permissionMode, saves.saved())
+          // The plugins that listen hear that the turn is over, and then of the messages written after it.
+          chat.emit({ type: 'turn-end', conversation: current.id, reason: run.controller.signal.aborted ? 'stopped' : failed ? 'error' : 'done' })
+          toldOfPluginMessages(current.id, waiting)
+          // DeepSeek's balance after what the turn cost, where something shows it or waits on it.
+          void usage.turnEnded(connection.provider, counting)
+        })
+        // By itself and after the turn: the person can go on with the conversation meanwhile.
+        .then(() => (unnamed ? nameConversation(current, levelRefused ? { ...connection, reasoningEffort: 'default' } : connection) : undefined))
 
-    return { id: current.id, ...(plain ? { plain: true as const } : {}), ...(made ? { worktree: { ...made, folder: current.workspace } } : {}) }
+      return { id: current.id, ...(plain ? { plain: true as const } : {}), ...(made ? { worktree: { ...made, folder: current.workspace } } : {}) }
+    })
   }
 
-  ipcMain.handle('agent:send', async (_e, sessionId: string | null, workspace: string, text: string, skill?: string, extras?: unknown) => {
+  /**
+   * Begins a turn (`beginTurnWith`). A new chat that is to work in a worktree sets `first.begun`,
+   * which is called once the chat is in its file, which tells of its worktree from then on
+   * (`beginning`). Until then the worktree counts as used, and the app that is told to quit waits
+   * (git-work.ts). A chat that does not begin has it called here, whatever stopped it: no save of
+   * it is to come.
+   */
+  const beginTurn = (sessionId: string | null, workspace: string, text: string, skill?: string, extras?: unknown): Promise<Sent | AskFirst> => {
+    const first = { begun: (): void => {} }
+    return beginTurnWith(first, sessionId, workspace, text, skill, extras).catch((err: unknown) => {
+      first.begun()
+      throw err
+    })
+  }
+
+  pageIpc.handle('agent:send', async (_e, sessionId: string | null, workspace: string, text: string, skill?: string, extras?: unknown) => {
+    // One at a time: of two messages on their way at once, each would be saved without the other.
+    if (sessionId && opening.has(sessionId)) throw new Error(ui('This session is already running.'))
     // From here until its turn has begun the session is on its way into memory: a name that
     // arrives for it meanwhile waits for it there, and is not written into a file it is being read from.
     if (sessionId) opening.add(sessionId)
@@ -1259,7 +1896,11 @@ function registerIpc(): void {
       if (sessionId) {
         opening.delete(sessionId)
         pendingModes.delete(sessionId)
+        pendingStops.delete(sessionId)
         settleChanges(sessionId)
+        // What plugins wrote into it while it was on its way, where no turn is there to write it in:
+        // its turn did not begin, or is over already (a turn writes in what came before it ended).
+        if (!activeRuns.has(sessionId)) writeWaitingPluginMessages(sessionId)
       }
     }
   })
@@ -1271,88 +1912,106 @@ function registerIpc(): void {
     // Compacting now is not stopped by the page where there is no key or no model, as a message is: said here, in the same words.
     if (!connection?.model) throw new Error(await notReady(connection))
     const session = await store.loadSession(id)
-    if (!session) throw new Error('This session no longer exists.')
-    // No tool runs while a conversation is compacted, so its mode has nothing to say here; it is kept as the session has it.
-    const run: ActiveRun = { controller: new AbortController(), provider: connection.provider, pending: new Set(), mode: session.permissionMode ?? DEFAULT_PERMISSION_MODE }
-    activeRuns.set(id, run)
-    takeMode(id, run)
-    let saving: Promise<void> = Promise.resolve()
-    try {
-      const counting = await store.countsStats()
-      const checkpoint = (): void => {
-        session.updatedAt = Date.now()
-        // A mode the person chose meanwhile is saved with it, as a turn saves it.
-        if (run.mode === DEFAULT_PERMISSION_MODE) delete session.permissionMode
-        else session.permissionMode = run.mode
-        // Written out now, as it is now; its pictures are named, not copied (session-files.ts).
-        const text = sessionText(session)
-        saving = saving.then(() => store.saveSessionText(id, text))
-      }
-      liveSessions.set(id, { session, checkpoint, saved: () => saving })
-      // A name the model wrote for the session just now is taken up with it, and so is what else
-      // was to be changed of it meanwhile (`pendingChanges`). Saved as it is: neither is a reason
-      // for the session to move up the list. The page is told of a name once it is in the file.
-      const changed = takeChanges(session)
-      const named = takeTitle(session)
-      if (named || changed) {
-        const text = sessionText(session)
-        const title = session.title
-        const written = (saving = saving.then(() => store.saveSessionText(id, text)))
-        if (named) {
-          void written.then(
-            () => send({ sessionId: id, event: { type: 'titled', title } }),
-            () => {}
-          )
+    if (!session) throw new Error(ui('This session no longer exists.'))
+    return forModel(async () => {
+      // No tool runs while a conversation is compacted, so its mode has nothing to say here; it is kept as the session has it.
+      const run: ActiveRun = { controller: new AbortController(), provider: connection.provider, pending: new Set(), mode: session.permissionMode ?? DEFAULT_PERMISSION_MODE }
+      activeRuns.set(id, run)
+      takeMode(id, run)
+      takeStop(id, run)
+      // Each save goes into the queue of the session's file as it is made, as in a turn (session-queue.ts).
+      const saves = saver((text) => own.checkpoint(id, session.title, store.saveSessionText(id, text)))
+      try {
+        const counting = await store.countsStats()
+        const checkpoint = (): void => {
+          session.updatedAt = Date.now()
+          // A mode the person chose meanwhile is saved with it, as a turn saves it.
+          if (run.mode === DEFAULT_PERMISSION_MODE) delete session.permissionMode
+          else session.permissionMode = run.mode
+          // Written out now, as it is now; its pictures are named, not copied (session-files.ts).
+          saves.save(sessionText(session))
+        }
+        liveSessions.set(id, { session, checkpoint, saved: saves.saved })
+        // A name the model wrote for the session just now is taken up with it, and so is what else
+        // was to be changed of it meanwhile (`pendingChanges`). Saved as it is: neither is a reason
+        // for the session to move up the list. The page is told of a name once it is in the file.
+        const changed = takeChanges(session)
+        const named = takeTitle(session)
+        if (named || changed) {
+          const title = session.title
+          saves.save(sessionText(session))
+          if (named) {
+            void saves.saved().then(
+              () => send({ sessionId: id, event: { type: 'titled', title } }),
+              () => {}
+            )
+          }
+        }
+        const room = await roomFor(session, connection)
+        const remembered = await memory.forRequest(memoryTurnOf(session, connection, room), tools)
+        const tree = worktreeParts(session, remembered.tools)
+        const report = await compactConversation({
+          connection: asLearned(id, connection),
+          workspace: session.workspace,
+          // The model that writes the summary is told where the conversation was moved (agent.ts).
+          moves: session.moves,
+          messages: session.messages,
+          // The same instructions and tools a message would go out with: they take their part of the context.
+          systemExtra: [skillsPrompt(await skills.list()), tree.prompt, movedNote(session.moves), pluginNoteOf(session)].filter(Boolean).join('\n\n') || undefined,
+          memory: remembered.prompt,
+          memoryHistory: remembered.memoryHistory,
+          remoteProviders: await knownRemoteProviders(),
+          room,
+          signal: run.controller.signal,
+          tools: tree.tools,
+          sampling,
+          trace: {
+            get active() {
+              return trace.active
+            },
+            record: (exchange) => trace.emit(exchange, id)
+          },
+          alwaysAllowed: new Set(),
+          emit: (event) => send({ sessionId: id, event }),
+          checkpoint,
+          stats: counting
+            ? {
+                step: () => {},
+                tool: () => {},
+                compacted: (done) => {
+                  session.stats = addCompaction(session.stats ?? emptyStats(session.messages.length > 0), done)
+                  send({ sessionId: id, event: { type: 'stats', stats: session.stats } })
+                  if (done.cost) usage.record(done.cost, connection.providerName)
+                }
+              }
+            : undefined,
+          // No tool runs here, so there is nothing to ask.
+          requestPermission: async () => 'deny'
+        })
+        await saves.saved()
+        return report
+      } finally {
+        // What plugins wrote into the conversation meanwhile goes in after the summary, saved after what
+        // was saved of it (`pendingPluginMessages`); where it never came into memory, into its file.
+        const waiting = takeWaitingPluginMessages(id)
+        const live = liveSessions.get(id)
+        if (waiting.length > 0 && live) {
+          live.session.messages.push(...waiting)
+          live.checkpoint()
+        }
+        activeRuns.delete(id)
+        liveSessions.delete(id)
+        keepMode(id, run, session.permissionMode, saves.saved().catch(() => {}))
+        if (live) toldOfPluginMessages(id, waiting)
+        else if (waiting.length > 0) {
+          putPluginMessages(id, waiting).catch((err: unknown) => console.error('[chat] what plugins wrote was not kept:', err instanceof Error ? err.message : err))
         }
       }
-      const room = await roomFor(session, connection)
-      const remembered = await memory.forTurn(memoryTurnOf(session, connection, room), tools).catch(() => ({ prompt: undefined, tools }))
-      const tree = worktreeParts(session, remembered.tools)
-      const report = await compactConversation({
-        connection: asLearned(id, connection),
-        workspace: session.workspace,
-        messages: session.messages,
-        // The same instructions and tools a message would go out with: they take their part of the context.
-        systemExtra: [skillsPrompt(await skills.list()), tree.prompt].filter(Boolean).join('\n\n') || undefined,
-        memory: remembered.prompt,
-        room,
-        signal: run.controller.signal,
-        tools: tree.tools,
-        sampling,
-        trace: {
-          get active() {
-            return trace.active
-          },
-          record: (exchange) => trace.emit(exchange, id)
-        },
-        alwaysAllowed: new Set(),
-        emit: (event) => send({ sessionId: id, event }),
-        checkpoint,
-        stats: counting
-          ? {
-              step: () => {},
-              tool: () => {},
-              compacted: (done) => {
-                session.stats = addCompaction(session.stats ?? emptyStats(session.messages.length > 0), done)
-                send({ sessionId: id, event: { type: 'stats', stats: session.stats } })
-                if (done.cost) usage.record(done.cost, connection.providerName)
-              }
-            }
-          : undefined,
-        // No tool runs here, so there is nothing to ask.
-        requestPermission: async () => 'deny'
-      })
-      await saving
-      return report
-    } finally {
-      activeRuns.delete(id)
-      liveSessions.delete(id)
-      keepMode(id, run, session.permissionMode, saving.catch(() => {}))
-    }
+    })
   }
-  ipcMain.handle('sessions:compact', async (_e, sessionId: unknown): Promise<CompactionReport> => {
+  pageIpc.handle('sessions:compact', async (_e, sessionId: unknown): Promise<CompactionReport> => {
     const id = String(sessionId ?? '')
-    if (activeRuns.has(id)) throw new Error('This session is running. Try again when it has finished.')
+    if (activeRuns.has(id) || opening.has(id)) throw new Error(ui('This session is running. Try again when it has finished.'))
     // On its way into memory from here on, as with a message that arrives for it (see `agent:send`).
     opening.add(id)
     try {
@@ -1360,14 +2019,18 @@ function registerIpc(): void {
     } finally {
       opening.delete(id)
       pendingModes.delete(id)
+      pendingStops.delete(id)
       settleChanges(id)
+      // What plugins wrote into it while it was on its way, where the compaction did not begin.
+      writeWaitingPluginMessages(id)
     }
   })
 
   // The worktrees of repositories (worktree-ipc.ts): what a folder is to git, the person's yes to
   // git there, and the state, the merging and the taking away of a conversation's worktree.
-  registerWorktreeIpc(ipcMain, {
+  registerWorktreeIpc(pageIpc, {
     worktrees,
+    work: gitWork,
     hasGit: () => git.program() !== null,
     trusts: (folder) => store.trusts(folder),
     allows: (folder) => store.allowsGit(folder),
@@ -1388,10 +2051,7 @@ function registerIpc(): void {
     undone: recordUndo
   })
 
-  ipcMain.handle('agent:stop', (_e, sessionId: string) => {
-    const run = activeRuns.get(sessionId)
-    if (run) stopRun(run)
-  })
+  ipcMain.handle('agent:stop', (_e, sessionId: string) => stopSession(sessionId))
 
   ipcMain.handle('permission:respond', (_e, id: string, decision: unknown) => {
     // One of the three answers there are; anything else from the page answers nothing, and the question waits on.
@@ -1402,8 +2062,8 @@ function registerIpc(): void {
   // What the model may do in a conversation without asking. In one that is at work it counts from
   // the next tool call, and is saved with the conversation at its next step: written into the
   // file now, it would be undone by that save. A question that already waits still waits.
-  ipcMain.handle('permission:setMode', async (_e, sessionId: unknown, mode: unknown) => {
-    if (!isPermissionMode(mode)) throw new Error('This is not one of the permission modes.')
+  pageIpc.handle('permission:setMode', async (_e, sessionId: unknown, mode: unknown) => {
+    if (!isPermissionMode(mode)) throw new Error(ui('This is not one of the permission modes.'))
     const id = String(sessionId ?? '')
     const run = activeRuns.get(id)
     if (run) {
@@ -1429,12 +2089,32 @@ if (!isPrimaryInstance) {
   })
 
   void app.whenReady().then(async () => {
+    const recoveryFolder = path.join(app.getPath('userData'), 'workspace-write-recovery')
+    let showingRecovery = false
+    const showRecovery = (): void => {
+      if (showingRecovery) return
+      showingRecovery = true
+      void dialog.showMessageBox(forInterface(() => ({
+        type: 'warning' as const, message: ui('文件写入中断，已保留恢复副本'), detail: ui('恢复文件夹里的 destination.txt 记录了文件位置。original 是写入前的完整内容，new-content 是新建文件的完整内容。请先核对，再把需要的内容复制回去。恢复后可以删除这份副本。') + '\n\n' + recoveryFolder,
+        buttons: [ui('打开恢复文件夹'), ui('稍后处理')], cancelId: 1
+      }))).then(({ response }) => response === 0 ? shell.openPath(recoveryFolder) : undefined)
+        .catch(err => console.error('File recovery notice failed', err))
+        .finally(() => { showingRecovery = false })
+    }
+    const workspaceWrites = new WorkspaceWrites(recoveryFolder, showRecovery)
+    useWorkspaceWrites(workspaceWrites)
     setAppMenu(app.isPackaged)
     registerIpc()
     servePluginUi()
     confinePageFiles()
-    // The look that was chosen holds from the first thing the window shows. Settings that cannot be read are no reason not to open.
+    // The look that was chosen holds from the first thing the window shows. Settings that cannot be
+    // read are no reason not to open: the window says so then (OwnFiles.tsx).
     nativeTheme.themeSource = await store.themeChoice().catch(() => DEFAULT_THEME)
+    const recovery = await workspaceWrites.hasRecovery().catch(err => {
+      console.error('File recovery check failed', err)
+      return false
+    })
+    if (recovery) showRecovery()
     // The system's buttons over the page go by the look as the page does: when another is chosen in the settings, and when the system changes its own.
     nativeTheme.on('updated', () => {
       if (mainWindow && barless(process.platform)) mainWindow.setTitleBarOverlay(windowButtons(nativeTheme.shouldUseDarkColors))
@@ -1455,17 +2135,29 @@ if (!isPrimaryInstance) {
   })
 }
 
-// Give plugins a chance to release what they hold (child processes, files) before exiting.
-let shuttingDown = false
+/** As long as the app waits for its own git work before it quits. A merge takes a second or less, and some seconds where the files are many. */
+const GIT_QUIT_MS = 30_000
+/** As long as plugins and the like are given to release what they hold. */
+const RELEASE_QUIT_MS = 3000
+
+// Before exiting, the app's own git work that is under way is waited for: a git that ends with
+// the app leaves the main folder in the middle of a merge, and one that goes on without the app
+// finishes a merge whose record is never written down (git-work.ts says which does what).
+// Meanwhile none of it is begun, and no conversation begins a call of a tool. Then plugins get a
+// chance to release what they hold (child processes, files). A window that was closed is gone
+// meanwhile, and starting the app again does nothing until this one has quit.
+//
+// Windows does not tell an app of this when it shuts down or the person logs off: nothing is
+// waited for then.
+const heldForNow = quitHeld(
+  () => beforeQuitting(gitWork, shutdown, { gitMs: GIT_QUIT_MS, releaseMs: RELEASE_QUIT_MS }),
+  () => app.quit()
+)
 app.on('before-quit', (event) => {
-  // A copy that never started has nothing to release.
-  if (shuttingDown || !isPrimaryInstance) return
-  shuttingDown = true
-  event.preventDefault()
-  const giveUp = new Promise((resolve) => setTimeout(resolve, 3000))
-  void Promise.race([shutdown(), giveUp])
-    .catch((err) => console.error('[main] shutdown failed:', err))
-    .finally(() => app.quit())
+  // A copy that never started has nothing to wait for, or to release.
+  if (!isPrimaryInstance) return
+  // Asked to quit once more while it waits, as by the window being closed then, it goes on waiting.
+  if (heldForNow()) event.preventDefault()
 })
 
 app.on('window-all-closed', () => {

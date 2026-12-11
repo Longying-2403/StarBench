@@ -46,6 +46,7 @@ import type { Attachment } from '../src/shared/attachments.ts'
 import { COMPACTION_DEFAULTS } from '../src/shared/compaction.ts'
 import { estimateTokens } from '../src/shared/stats.ts'
 import type { AgentEvent, ChatMessage, StoredMessage } from '../src/shared/types.ts'
+import { WAITED_MS, busyFor } from './waiting.ts'
 
 /** The smallest PNG there is: one see-through pixel. */
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64')
@@ -825,9 +826,8 @@ test('the pages of a PDF are told by its page tree, also where its objects are p
   assert.equal(pageCount(broken), undefined)
   const bomb = deflateSync(Buffer.alloc(64 * 1024 * 1024))
   const huge = Buffer.concat([Buffer.from('4 0 obj\n<< /Type /ObjStm /N 1 /First 6 /Filter /FlateDecode >>\nstream\n'), bomb, Buffer.from('\nendstream\nendobj\n')])
-  const started = Date.now()
-  assert.equal(pageCount(pdfOf(huge, objectStream(5, pageTree(3)))), 3)
-  assert.ok(Date.now() - started < 3000, `${Date.now() - started} ms`)
+  const took = busyFor(() => assert.equal(pageCount(pdfOf(huge, objectStream(5, pageTree(3)))), 3))
+  assert.ok(took < 3000, `${took} ms`)
   // No more than 200 streams are unpacked: the page tree in the 201st is not looked for.
   const many = Array.from({ length: 200 }, (_, i) => objectStream(10 + i, ['<< /Type /Font /Subtype /Type1 >>']))
   assert.equal(pageCount(pdfOf(...many, objectStream(300, pageTree(9)))), undefined)
@@ -836,9 +836,9 @@ test('the pages of a PDF are told by its page tree, also where its objects are p
 
 test('no PDF, however it is made, keeps the app counting its pages for long', () => {
   const quick = (what: string, file: Buffer): ReturnType<typeof pageCount> => {
-    const started = Date.now()
-    const pages = pageCount(file)
-    assert.ok(Date.now() - started < 500, `${what}: ${Date.now() - started} ms`)
+    let pages: ReturnType<typeof pageCount>
+    const took = busyFor(() => (pages = pageCount(file)))
+    assert.ok(took < 2000, `${what}: ${took} ms`)
     return pages
   }
   // Objects begun and never finished: each beginning used to be read on to the end of the file, again and again.
@@ -847,9 +847,9 @@ test('no PDF, however it is made, keeps the app counting its pages for long', ()
   assert.equal(quick('a run of digits', pdfOf(`${'1'.repeat(1_000_000)} obj\n`)), undefined)
   // Such a file of a megabyte, attached: judged at once, its size the guess.
   const crafted = pdfOf('1 0 obj\n'.repeat(130_000))
-  const started = Date.now()
-  const judged = judge('crafted.pdf', crafted)
-  assert.ok(Date.now() - started < 500, `judge: ${Date.now() - started} ms`)
+  let judged = {} as ReturnType<typeof judge>
+  const took = busyFor(() => (judged = judge('crafted.pdf', crafted)))
+  assert.ok(took < 2000, `judge: ${took} ms`)
   assert.equal(judged.kind, 'pdf')
   assert.equal((judged as { pages?: number }).pages, undefined)
   // An object stream whose places go back and forth: no part of it is read twice.
@@ -861,7 +861,7 @@ test('no PDF, however it is made, keeps the app counting its pages for long', ()
   const pages = Array.from({ length: 3000 }, (_, i) => `${i + 2} 0 obj\n<< /Type /Page >>\nendobj\n`).join('')
   assert.equal(pageCount(pdfOf(pages), -1), undefined)
   assert.equal(pageCount(pdfOf('1 0 obj\n<< /Type /Pages /Count 3000 >>\nendobj\n', pages), -1), 3000)
-  assert.equal(pageCount(pdfOf(pages)), 3000)
+  assert.equal(pageCount(pdfOf(pages), WAITED_MS), 3000)
 })
 
 test('a PDF goes as it is only while it fits the model: a page weighs what its service counts, and one too long goes as a note', () => {

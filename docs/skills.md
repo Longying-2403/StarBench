@@ -18,7 +18,7 @@ Skill 用来教模型按某种流程或规范做事。它不是代码，而是�
 
 ### 安装
 
-1. 打开"设置 → Skills → 打开 Skills 文件夹"。
+1. 打开侧栏的"插件"页，切到"Skills"标签，点"打开 Skills 文件夹"。
 2. 把 Skill 文件夹放进去。
 
 放进去就生效，不需要重启。仓库里的 [`examples/skills/commit-message`](../examples/skills/commit-message) 是一个示例。
@@ -57,7 +57,7 @@ description: 审查代码改动。用户要求 review、检查 diff 或在提交
 
 - 它不放进发给模型的 Skills 清单，模型不会自己读取它，`load_skill` 也读不了它。
 - 你在输入框里输入 `/` 时，它列在"指令"一组里；"+"菜单里也多一项"指令"。选了之后，正文照常随消息发出。
-- 适合只在你开口时才做的事，比如清理、发布这类步骤；"设置 → Skills"里它带着"指令"标记。
+- 适合只在你开口时才做的事，比如清理、发布这类步骤；"插件"页的"Skills"标签里，它带着"指令"标记。
 
 Claude Code 的写法 `disable-model-invocation: true` 也认。[记忆](memory.md)自带的四个指令（`memory`、`memory-add`、`memory-edit`、`memory-del`）就是这样写的，只在记忆开着时出现。
 
@@ -77,7 +77,7 @@ Skill 文件夹里的其他文件不会自动发给模型。读取正文时，�
 
 ### 随应用安装的 Skill
 
-StarBench 自带两个 Skill（[`skills/`](../skills)），不用安装，一直可用，在"设置 → Skills"里带着"内置"标记：
+StarBench 自带两个 Skill（[`skills/`](../skills)），不用安装，一直可用，在"插件"页的"Skills"标签里带着"内置"标记：
 
 - `create-skill`：帮你写 Skill。
 - `create-plugin`：帮你写 StarBench 插件。
@@ -104,7 +104,7 @@ The description determines whether the model picks the Skill. The body determine
 
 ### Installation
 
-1. Open **Settings → Skills → Open Skills folder** (设置 → Skills → 打开 Skills 文件夹).
+1. Open **Plugins** (插件) in the sidebar, switch to the **Skills** tab, and select **Open Skills folder** (打开 Skills 文件夹).
 2. Put the Skill folder there.
 
 The Skill is available immediately, without restarting. The repository includes an example at [`examples/skills/commit-message`](../examples/skills/commit-message).
@@ -143,7 +143,7 @@ Add `user-only: true` to the metadata to turn a Skill into a command.
 
 - It is omitted from the Skill list sent to the model. The model will not read it on its own, and `load_skill` cannot read it.
 - Type `/` in the composer to find it in the **Commands** (指令) group. The **+** menu also gains a **Commands** entry. After you select one, the body is sent with the message as usual.
-- Use a command for work that should happen only when you ask, such as cleanup or a release. It is marked **Command** (指令) in Settings → Skills (设置 → Skills).
+- Use a command for work that should happen only when you ask, such as cleanup or a release. It is marked **Instructions** (指令) on the **Skills** tab of the Plugins page.
 
 StarBench also recognizes Claude Code's `disable-model-invocation: true`. The four built-in [memory](memory.md#english) commands (`memory`, `memory-add`, `memory-edit`, and `memory-del`) use this mechanism and appear only while memory is enabled.
 
@@ -163,7 +163,7 @@ A plugin can include a `skills/` directory in its own folder. Each subfolder is 
 
 ### Bundled Skills
 
-StarBench comes with two built-in Skills ([`skills/`](../skills)). They are always available, require no installation, and are marked **Built-in** (内置) in Settings → Skills (设置 → Skills).
+StarBench comes with two built-in Skills ([`skills/`](../skills)). They are always available, require no installation, and are marked **Built-in** (内置) on the **Skills** tab of the Plugins page.
 
 - `create-skill` helps you write a Skill.
 - `create-plugin` helps you write a StarBench plugin.
@@ -172,4 +172,4 @@ Both know the format StarBench reads. They put the finished folder in your works
 
 ### Security notes
 
-The body of a Skill contains instructions for the model. A Skill of unknown origin could get the model to do things you do not want it to do, and its scripts are just ordinary programs. Read it before installing it. A Skill gives the model no extra permissions: whether StarBench asks before the model runs commands or changes files still depends on the conversation's permission mode. For example, Workspace edits (工作区内修改) writes files without asking, and in Full access (完全权限) neither is asked about. See [Permission modes and trusted folders](../README.en.md#permission-modes-and-trusted-folders) in the README. If you choose “Don't ask again in this conversation” (本次会话不再询问) in an approval dialog, subsequent operations of that type in the conversation proceed without asking.
+The body of a Skill contains instructions for the model. A Skill of unknown origin could get the model to do things you do not want it to do, and its scripts are just ordinary programs. Read it before installing it. A Skill gives the model no extra permissions: whether StarBench asks before the model runs commands or changes files still depends on the conversation's permission mode. For example, Workspace write (工作区内修改) writes files without asking, and in Full access (完全权限) neither is asked about. See [Permission modes and trusted folders](../README.en.md#permission-modes-and-trusted-folders) in the README. If you choose “Don't ask again in this conversation” (本次会话不再询问) in an approval dialog, subsequent operations of that type in the conversation proceed without asking.

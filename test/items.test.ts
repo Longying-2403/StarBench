@@ -8,9 +8,9 @@ import { chatMessages } from '../src/main/providers/chat.ts'
 import { geminiContents } from '../src/main/providers/gemini.ts'
 import type { Connection } from '../src/main/providers/index.ts'
 import { responsesInput } from '../src/main/providers/responses.ts'
-import { itemsFromMessages, itemsReducer, turnEnds } from '../src/renderer/src/items.ts'
+import { answerOf, hasAnswer, itemsFromMessages, itemsReducer, turnEnds } from '../src/renderer/src/items.ts'
 import type { Item, ItemsAction } from '../src/renderer/src/items.ts'
-import type { StoredMessage } from '../src/shared/types.ts'
+import type { PluginMessage, StoredMessage } from '../src/shared/types.ts'
 
 const stored: StoredMessage[] = [
   { role: 'user', content: '看一下 notes.txt', at: 1000 },
@@ -75,6 +75,31 @@ test('the turn that is under way has no end yet, and one in which the model wrot
   assert.deepEqual([...turnEnds(two, false)], [[3, 90]])
 })
 
+test('复制 under a turn takes what the model wrote in that turn alone, as written, without its thinking or its tools', () => {
+  const items: Item[] = [
+    { kind: 'user', text: 'a', at: 10 },
+    { kind: 'assistant', reasoning: 'thinking that is not copied', text: 'Earlier turn.', open: false, at: 20 },
+    { kind: 'user', text: 'b', at: 30 },
+    { kind: 'assistant', reasoning: 'more thinking', text: '  First I look.\n', open: false, at: 40 },
+    { kind: 'tool', call: { id: 'c1', name: 'read_file', arguments: '{"path":"a.ts"}' }, output: 'the file', at: 50 },
+    // Thinking and no words: nothing to copy of it.
+    { kind: 'assistant', reasoning: 'only thinking', text: '', open: false, at: 55 },
+    { kind: 'assistant', reasoning: '', text: '## Done\n\n```ts\nconst a = 1\n```', open: false, at: 60 },
+    { kind: 'notice', text: 'something worth knowing' },
+    { kind: 'user', text: 'c', at: 70 },
+    { kind: 'tool', call: { id: 'c2', name: 'list_dir', arguments: '{}' }, at: 80 }
+  ]
+  const ends = turnEnds(items, false)
+  assert.deepEqual([...ends.keys()], [1, 6, 9])
+  assert.equal(answerOf(items, 1), 'Earlier turn.')
+  assert.equal(answerOf(items, 6), 'First I look.\n\n## Done\n\n```ts\nconst a = 1\n```')
+  // A turn in which the model only called a tool has nothing to copy, and its row gets no button.
+  assert.equal(answerOf(items, 9), '')
+  assert.deepEqual([1, 6, 9].map((end) => hasAnswer(items, end)), [true, true, false])
+  // Words of white space alone are none.
+  assert.equal(hasAnswer([{ kind: 'user', text: 'd' }, { kind: 'assistant', reasoning: 'x', text: ' \n ', open: false, at: 90 }], 1), false)
+})
+
 test('as a turn goes by on the page, each thing in it is given the time it happened', () => {
   const steps: ItemsAction[] = [
     { type: 'user', text: '看一下 notes.txt', at: 100 },
@@ -110,7 +135,7 @@ test('as a turn goes by on the page, each thing in it is given the time it happe
 
 test('the times of the messages are sent to no service', () => {
   const connection: Connection = { provider: 'test', kind: 'openai-chat', apiKey: 'k', baseURL: 'https://example.invalid/v1', model: 'm', reasoningEffort: 'default' }
-  const messages = stored.filter((message): message is Exclude<StoredMessage, { role: 'compaction' }> => message.role !== 'compaction')
+  const messages = stored.filter((message): message is Exclude<StoredMessage, { role: 'compaction' | 'plugin' }> => message.role !== 'compaction' && message.role !== 'plugin')
   const sent = {
     chat: chatMessages({ messages, connection, system: 's' }),
     responses: responsesInput({ messages, connection: { ...connection, kind: 'openai-responses' } }),
@@ -155,7 +180,7 @@ test('a message that went out as a plain chat says so: in a conversation that wa
 
   // The mark is the app's own, like the times: a later turn with tools sends it to no service.
   const connection: Connection = { provider: 'test', kind: 'openai-chat', apiKey: 'k', baseURL: 'https://example.invalid/v1', model: 'm', reasoningEffort: 'default' }
-  const messages = kept.filter((message): message is Exclude<StoredMessage, { role: 'compaction' }> => message.role !== 'compaction')
+  const messages = kept.filter((message): message is Exclude<StoredMessage, { role: 'compaction' | 'plugin' }> => message.role !== 'compaction' && message.role !== 'plugin')
   const sent = {
     chat: chatMessages({ messages, connection, system: 's' }),
     responses: responsesInput({ messages, connection: { ...connection, kind: 'openai-responses' } }),
@@ -167,4 +192,20 @@ test('a message that went out as a plain chat says so: in a conversation that wa
     assert.ok(text.includes('你好'), `${format}: the messages are there`)
     assert.doesNotMatch(text, /"plain"|"at":/, `${format}: without the mark, and without the times`)
   }
+})
+
+test('what a plugin wrote shows under its name, in a conversation that was kept and as the page is told of it, and is no part of a turn', () => {
+  const written: PluginMessage = { role: 'plugin', plugin: 'bot-guests', name: '小美', content: '大家好', at: 2500 }
+  const kept: StoredMessage[] = [{ role: 'user', content: 'hi', at: 1000 }, { role: 'assistant', content: 'hello', at: 2000 }, written]
+  const items = itemsFromMessages(kept)
+  assert.deepEqual(items[2], { kind: 'plugin', plugin: 'bot-guests', name: '小美', text: '大家好', at: 2500 })
+  // The turn still ends with the model's reply, and says its time there.
+  assert.deepEqual([...turnEnds(items, false)], [[1, 2000]])
+
+  let live = itemsReducer([], { type: 'user', text: 'hi', at: 1 })
+  live = itemsReducer(live, { type: 'event', event: { type: 'text_delta', text: 'hello' }, at: 2 })
+  live = itemsReducer(live, { type: 'event', event: { type: 'turn_end' }, at: 3 })
+  live = itemsReducer(live, { type: 'event', event: { type: 'plugin_message', message: written }, at: 9999 })
+  assert.deepEqual(live.at(-1), { kind: 'plugin', plugin: 'bot-guests', name: '小美', text: '大家好', at: 2500 }, 'with the time it was written, not when the page heard of it')
+  assert.deepEqual([...turnEnds(live, false)], [[1, 3]])
 })

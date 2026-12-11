@@ -3,6 +3,8 @@
 // this month or the last thirty days. The numbers are the app's own record (shared/usage.ts): of
 // the requests it made, not of what was done with the same key elsewhere.
 
+import { ui } from '../../shared/ui-text.ts'
+import { dateOn } from '../../shared/when.ts'
 import { useCallback, useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
 import { cacheHitRate, formatCount, formatShare, formatTokens } from '../../shared/stats.ts'
@@ -11,14 +13,17 @@ import { DEEPSEEK_BILLING_URL, balanceServiceOf, balanceTone, currencyMark, form
 import type { UsageRange, UsageRow, UsageSummary } from '../../shared/usage.ts'
 import { BALANCE_PROBLEMS, ExternalIcon, RefreshIcon, UpdatedAt } from './Balance.tsx'
 import { Notice } from './Notice.tsx'
+import { sayFailure, useOwnFiles } from './OwnFiles.tsx'
+import { UsageCalendar } from './UsageCalendar.tsx'
+import { uiNodes } from './ui-nodes.tsx'
 import { usageApi, useBalance, useUsageSettings } from './usage-api.ts'
 import { errorText } from './util.ts'
 import './UsagePage.css'
 
 const RANGES: readonly { id: UsageRange; label: string }[] = [
-  { id: 'today', label: '今天' },
-  { id: 'month', label: '本月' },
-  { id: 'days30', label: '近 30 天' }
+  { id: 'today', get label() { return ui('今天') } },
+  { id: 'month', get label() { return ui('本月') } },
+  { id: 'days30', get label() { return ui('近 30 天') } }
 ]
 
 /** The time now, moved on every half minute: enough for "3 分钟前". */
@@ -53,29 +58,29 @@ function BalanceBlock({ provider }: { provider: ProviderInfo }) {
     const typed = draft.trim().replace(/[,，]/g, '')
     if (!typed) return setLine(null)
     const amount = Number(typed)
-    if (!isAlertAmount(amount)) return setProblem('填一个大于 0 的金额，例如 5 或 10.5。')
+    if (!isAlertAmount(amount)) return setProblem(ui('填一个大于 0 的金额，例如 5 或 10.5。'))
     setLine(Math.round(amount * 100) / 100)
   }
 
   const parts = [
-    first?.toppedUp !== undefined ? `充值 ${formatMoney(first.toppedUp, first.currency)}` : null,
-    first?.granted !== undefined ? `赠送 ${formatMoney(first.granted, first.currency)}` : null,
+    first?.toppedUp !== undefined ? ui('充值 {0}', formatMoney(first.toppedUp, first.currency)) : null,
+    first?.granted !== undefined ? ui('赠送 {0}', formatMoney(first.granted, first.currency)) : null,
     ...others.map((other) => `${other.currency} ${formatMoney(other.total, other.currency)}`)
   ].filter(Boolean)
 
   return (
-    <section className={`usage-balance${tone ? ` usage-${tone}` : ''}`} aria-label={`${provider.name} 余额`}>
+    <section className={`usage-balance${tone ? ` usage-${tone}` : ''}`} aria-label={ui('{0} 余额', provider.name)}>
       <div className="usage-balance-main">
         <div className="usage-balance-words">
-          <div className="usage-label">{provider.name} 余额</div>
+          <div className="usage-label">{uiNodes('{0} 余额', provider.name)}</div>
           <div className="usage-amount">{first ? formatMoney(first.total, first.currency) : '—'}</div>
           <div className="usage-sub">
             {parts.join(' · ')}
             {parts.length > 0 && state?.at ? ' · ' : ''}
-            {state?.checking ? '正在查询…' : state?.at ? <UpdatedAt at={state.at} now={now} /> : null}
+            {state?.checking ? ui('正在查询…') : state?.at ? <UpdatedAt at={state.at} now={now} /> : null}
           </div>
-          {state?.available === false && <div className="usage-tone-danger usage-state">余额不足：DeepSeek 已经不接受调用，充值之后才能继续。</div>}
-          {tone === 'warn' && <div className="usage-tone-warn usage-state">低于你设的提醒线 {formatMoney(state!.alert!, currency)}。</div>}
+          {state?.available === false && <div className="usage-tone-danger usage-state">{ui('余额不足：DeepSeek 已经不接受调用，充值之后才能继续。')}</div>}
+          {tone === 'warn' && <div className="usage-tone-warn usage-state">{uiNodes('低于你设的提醒线 {0}。', formatMoney(state!.alert!, currency))}</div>}
           {state?.problem && (
             <div className="usage-problem" role="alert">
               {BALANCE_PROBLEMS[state.problem]}
@@ -85,39 +90,39 @@ function BalanceBlock({ provider }: { provider: ProviderInfo }) {
         <div className="usage-actions">
           <button type="button" className="btn btn-small usage-refresh" disabled={state?.checking} onClick={() => void usageApi.balance(provider.id, true).catch(() => {})}>
             <RefreshIcon />
-            刷新
+            {ui('刷新')}
           </button>
           <a className="usage-link" href={DEEPSEEK_BILLING_URL} target="_blank" rel="noreferrer">
-            账单
+            {ui('账单')}
             <ExternalIcon />
           </a>
         </div>
       </div>
       <form className="usage-alert" onSubmit={submit}>
         <label className="usage-alert-words">
-          余额低于
+          {ui('余额低于')}
           <span className="usage-alert-box">
             <span aria-hidden="true">{currencyMark(currency)}</span>
             <input
               value={draft}
               inputMode="decimal"
-              placeholder="不提醒"
+              placeholder={ui('不提醒')}
               spellCheck={false}
-              aria-label={`余额低于多少时提醒，单位 ${currency}`}
+              aria-label={ui('余额低于多少时提醒，单位 {0}', currency)}
               onChange={(e) => {
                 setDraft(e.target.value)
                 setProblem('')
               }}
             />
           </span>
-          时在右上角提醒一次
+          {ui('时提醒一次')}
         </label>
         <button type="submit" className="btn btn-small">
-          设置
+          {ui('设置')}
         </button>
         {state?.alert !== undefined && (
           <button type="button" className="btn btn-small" onClick={() => setLine(null)}>
-            不再提醒
+            {ui('不再提醒')}
           </button>
         )}
         {problem && (
@@ -149,19 +154,19 @@ function UsageLine({ row, provider }: { row: UsageRow; provider: ProviderInfo | 
         <span>{provider?.name ?? row.name}</span>
         <span className="usage-model"> · {row.model || '—'}</span>
       </td>
-      <td data-tip={row.untold ? `其中 ${formatCount(row.untold)} 次服务没有报告用量，没有算进 token 数。` : undefined}>
+      <td data-tip={row.untold ? ui('其中 {0} 次服务没有报告用量，没有算进 token 数。', formatCount(row.untold)) : undefined}>
         {formatCount(row.requests)}
         {row.untold ? <span className="usage-untold">*</span> : null}
       </td>
       <td>
         {tokens(input)}
-        {input !== undefined && <span className="usage-model">（{rate === undefined ? '—' : formatShare(rate)}）</span>}
+        {input !== undefined && <span className="usage-model">{ui('（{0}）', rate === undefined ? '—' : formatShare(rate))}</span>}
       </td>
-      <td data-tip={row.reasoning ? `其中思考 ${formatTokens(row.reasoning)}` : undefined}>{tokens(row.output)}</td>
+      <td data-tip={row.reasoning ? ui('其中思考 {0}', formatTokens(row.reasoning)) : undefined}>{tokens(row.output)}</td>
       <td className="usage-cell-link">
         {page && (
           <a className="usage-link" href={page} target="_blank" rel="noreferrer">
-            查看用量
+            {ui('查看用量')}
             <ExternalIcon />
           </a>
         )}
@@ -171,6 +176,7 @@ function UsageLine({ row, provider }: { row: UsageRow; provider: ProviderInfo | 
 }
 
 export function UsageTab({ settings }: { settings: Settings }) {
+  const now = useNow()
   const [range, setRange] = useState<UsageRange>('month')
   const [summary, setSummary] = useState<UsageSummary | null>(null)
   const [error, setError] = useState('')
@@ -210,15 +216,16 @@ export function UsageTab({ settings }: { settings: Settings }) {
     setConfirming(false)
     usageApi.clear().then(
       () => void load(),
-      (err: unknown) => setError(errorText(err))
+      (err: unknown) => sayFailure(err, setError)
     )
   }
 
+  const unread = useOwnFiles().unread.includes('usage')
   const usageSettings = useUsageSettings()
   const balanceOn = usageSettings?.balance === true
   const switchBalance = (on: boolean): void => {
     setError('')
-    usageApi.setBalance(on).catch((err: unknown) => setError(errorText(err)))
+    usageApi.setBalance(on).catch((err: unknown) => sayFailure(err, setError))
   }
 
   const deepseek = settings.providers.filter((p) => p.hasApiKey && balanceServiceOf(p))
@@ -227,24 +234,27 @@ export function UsageTab({ settings }: { settings: Settings }) {
 
   return (
     <div className="tab-body usage-page">
+      {unread && <Notice>{ui('以前的用量记录现在读不到，下面只有这次启动后的用量。读到后会自动合并，在那之前不能改这里的设置，也不能清空。')}</Notice>}
       {/* Only where there is a DeepSeek service with a key: no other service tells its balance. */}
       {deepseek.length > 0 && (
         <label className="setting-row usage-switch">
           <span className="setting-words">
-            <span className="setting-name">查询 DeepSeek 余额</span>
+            <span className="setting-name">{ui('查询 DeepSeek 余额')}</span>
             <span className="hint">
-              用你在“模型”里填好的 API Key 向 DeepSeek 查询账户余额：打开这一页、按“刷新”时，以及用 DeepSeek 的每轮对话结束后（最多一分钟一次）。余额显示在这里和输入框下面，低于提醒线时在右上角提醒一次。关掉后不再查询。
+              {ui('用「模型」中的 API Key 向 DeepSeek 查询余额。打开这一页和每轮 DeepSeek 对话结束后会自动查询（每分钟最多一次），也可手动刷新。')}
             </span>
           </span>
-          <input type="checkbox" role="switch" className="switch" checked={balanceOn} disabled={!usageSettings} onChange={(e) => switchBalance(e.target.checked)} />
+          <input type="checkbox" role="switch" className="switch" checked={balanceOn} disabled={!usageSettings || unread} onChange={(e) => switchBalance(e.target.checked)} />
         </label>
       )}
       {balanceOn &&
         deepseek.map((provider) => (
           <BalanceBlock key={provider.id} provider={provider} />
         ))}
-      {!settings.stats && <Notice>“通用”里的“统计用量和上下文”关着，现在不会记下新的用量。打开它之后，从那时起的请求才会算进来。</Notice>}
-      <div className="usage-ranges" role="group" aria-label="统计的时间段">
+      {!settings.stats && <Notice>{ui('“通用”里的“统计用量和上下文”关着，现在不会记下新的用量。打开它之后，从那时起的请求才会算进来。')}</Notice>}
+      {/* Every day that is kept, whatever stretch the table below adds up. */}
+      {summary && <UsageCalendar days={summary.days} now={now} nameOf={(provider, kept) => byId.get(provider)?.name ?? kept} />}
+      <div className="usage-ranges" role="group" aria-label={ui('统计的时间段')}>
         {RANGES.map((r) => (
           <button key={r.id} type="button" aria-pressed={range === r.id} onClick={() => setRange(r.id)}>
             {r.label}
@@ -261,12 +271,12 @@ export function UsageTab({ settings }: { settings: Settings }) {
           <table className="usage-table">
             <thead>
               <tr>
-                <th scope="col">服务 · 模型</th>
-                <th scope="col">请求</th>
-                <th scope="col">输入（缓存命中）</th>
-                <th scope="col">输出</th>
+                <th scope="col">{ui('服务 · 模型')}</th>
+                <th scope="col">{ui('请求')}</th>
+                <th scope="col">{ui('输入（缓存命中）')}</th>
+                <th scope="col">{ui('输出')}</th>
                 <th scope="col">
-                  <span className="usage-hidden">服务自己的用量页面</span>
+                  <span className="usage-hidden">{ui('服务自己的用量页面')}</span>
                 </th>
               </tr>
             </thead>
@@ -277,16 +287,17 @@ export function UsageTab({ settings }: { settings: Settings }) {
             </tbody>
           </table>
         ) : (
-          <p className="hint">这段时间还没有记录。</p>
+          <p className="hint">{ui('这段时间还没有记录。')}</p>
         ))}
-      {onPlan && <p className="hint">ChatGPT 套餐的额度不是按 token 计算的，它那一行的数字只供参考。</p>}
+      {onPlan && <p className="hint">{ui('ChatGPT 套餐的 token 用量仅供参考，不代表套餐额度。')}</p>}
       <div className="usage-foot">
         <p className="hint">
-          只统计 StarBench 发出的请求，包括起标题和压缩；同一个 key 在别的地方用掉的不会算进来。不换算成钱。
-          {summary?.since ? `记录从 ${summary.since} 开始，保留 12 个月。` : '记录保留 12 个月。'}
+          {ui('只统计 StarBench 的请求（含起标题和压缩），不折算费用。{0}',
+            summary?.since ? ui('记录保留 12 个月，最早一条为 {0}。', dateOn(summary.since)) : ui('记录保留 12 个月。')
+          )}
         </p>
-        <button type="button" className={`btn btn-small${confirming ? ' btn-danger' : ''}`} onClick={clear} onBlur={() => setConfirming(false)}>
-          {confirming ? '再按一次清空' : '清空记录'}
+        <button type="button" className={`btn btn-small${confirming ? ' btn-danger' : ''}`} disabled={unread} onClick={clear} onBlur={() => setConfirming(false)}>
+          {confirming ? ui('再按一次清空') : ui('清空记录')}
         </button>
       </div>
     </div>

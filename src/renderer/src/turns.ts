@@ -2,6 +2,7 @@
 // each message of the person, with what they wrote and how the answer to it begins, and how the
 // marks are laid out and drawn. Nothing here touches the page.
 
+import { ui } from '../../shared/ui-text.ts'
 import type { Item } from './items.ts'
 
 export interface TurnMark {
@@ -49,7 +50,7 @@ export function turnMarks(items: readonly Item[]): TurnMark[] {
   const marks: TurnMark[] = []
   items.forEach((item, at) => {
     if (item.kind === 'user') {
-      const said = item.text.trim() ? item.text : item.skill ? `Skill · ${item.skill}` : (item.attachments ?? []).map((file) => file.name).join('、')
+      const said = item.text.trim() ? item.text : item.skill ? `Skill · ${item.skill}` : (item.attachments ?? []).map((file) => file.name).join(ui('、'))
       marks.push({ at, title: oneLine(said, TITLE_MAX), excerpt: '' })
     } else if (item.kind === 'assistant' && item.text.trim() && marks.length > 0) {
       marks[marks.length - 1].excerpt = plainExcerpt(item.text)

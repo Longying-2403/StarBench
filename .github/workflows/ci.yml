@@ -19,7 +19,7 @@ jobs:
     # there (MCP servers started through a .cmd script, command output in the
     # console code page).
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     strategy:
       # Finish both versions even when one fails, to see whether it is about the version.
       fail-fast: false

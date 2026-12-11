@@ -4,18 +4,29 @@ import type { Attachment, AttachmentsRead } from './attachments.ts'
 import type { CompactionChange, CompactionSettings } from './compaction.ts'
 import type { TurnFailure } from './failures.ts'
 import type { GitHubRepo } from './github.ts'
+import type { MemoryEntry } from './memory.ts'
+import type { ModelPicks } from './model-picks.ts'
 import type { PermissionMode } from './permissions.ts'
 import type { EnterKey } from './shortcuts.ts'
 import type { SessionStats } from './stats.ts'
+import type { TextLook, TextLookChange } from './text-look.ts'
 import type { Theme } from './theme.ts'
+import type { UiLanguage } from './ui-language.ts'
+import { ui } from './ui-text.ts'
 import type { UpdateEvent, UpdateState } from './update.ts'
-import type { MergeRecord, WorktreeInfo } from './worktree.ts'
+import type { LeftTree, MergeRecord, Unchecked, WorktreeInfo } from './worktree.ts'
 
 export interface ToolCall {
   id: string
   name: string
   /** Raw JSON string of the arguments, exactly as the model produced it. */
   arguments: string
+}
+
+/** This snapshot travels only to the local permission dialog, never in model arguments. */
+export interface PermissionCall extends ToolCall {
+  memoryBefore?: MemoryEntry
+  memorySensitive?: boolean
 }
 
 /**
@@ -52,6 +63,11 @@ export interface WebActivity {
 export type ProviderKind = 'openai-chat' | 'openai-responses' | 'anthropic' | 'gemini'
 export const PROVIDER_KINDS: readonly ProviderKind[] = ['openai-chat', 'openai-responses', 'anthropic', 'gemini']
 
+export interface MemoryBoundary {
+  model: string
+  reason: 'local' | 'off'
+}
+
 /**
  * One message of the conversation, in a form every provider's format can be built from:
  * text, the calls the model made, and the results of those calls.
@@ -60,6 +76,10 @@ export type ChatMessage =
   | {
       role: 'user'
       content: string
+      /** Applies to this whole turn, including replies, tool results and summaries derived from it. */
+      memoryContext?: 'none' | 'shared' | 'local'
+      /** This message starts the history available to later model requests. */
+      memoryContextStart?: MemoryBoundary
       /**
        * A skill the user picked for this message. `prompt` is the skill text exactly as it was
        * sent to the model, kept so later requests replay the same conversation.
@@ -159,7 +179,7 @@ export interface CompactionMark {
      * it was first sent, since a text that changed would count as a changed conversation.
      */
     sent: string
-    /** How many messages of the person and of the model it stands for. */
+    /** How many messages of the person and of the model it stands for, and of plugins (GitHub issue #3). */
     covers: number
     /** How many of the person's messages are quoted in it, and how many files are listed. */
     said: number
@@ -167,8 +187,25 @@ export interface CompactionMark {
   }
 }
 
-/** A conversation as it is kept: its messages, and the marks of where it was compacted. */
-export type StoredMessage = ChatMessage | CompactionMark
+/**
+ * A message a plugin wrote into the conversation (`ctx.chat.append`, GitHub issue #3), under a name
+ * of its own: a bot of a group chat, a reminder, the result of a build. Never the person's or the
+ * model's: the page shows it with that name and the plugin's, the model reads it as said by
+ * another participant of the conversation (main/plugin-chat.ts), and it is no turn of its own.
+ */
+export interface PluginMessage {
+  role: 'plugin'
+  /** The id of the plugin that wrote it: its folder's name. */
+  plugin: string
+  /** The name it was written under, as it is shown. */
+  name: string
+  content: string
+  /** When it was written, in milliseconds since 1970. */
+  at: number
+}
+
+/** A conversation as it is kept: its messages, the marks of where it was compacted, and what plugins wrote into it. */
+export type StoredMessage = ChatMessage | CompactionMark | PluginMessage
 
 /**
  * The marks a session can be given in the list, to tell it from the others at a glance. These
@@ -214,9 +251,25 @@ export interface Session {
    * of each such turn whenever the conversation is opened, and sent to no model.
    */
   failures?: TurnFailure[]
+  /**
+   * Its moves to another workspace, in the order they were made (main/moves.ts). What came before a
+   * move names paths of the folder it was in then, and the model is told so.
+   */
+  moves?: SessionMove[]
+  /**
+   * The model it goes on with: the one its last turn was sent to, or the one the person picked in
+   * it since. Opened again, the conversation is given it back (shared/conversation-model.ts).
+   */
+  model?: ConversationModel
   updatedAt: number
   /** Put away: kept, but out of the main list. */
   archived?: boolean
+  /**
+   * The category it stands in among the archived ones, by the name the person gave the category
+   * (GitHub issue #6, shared/archive-categories.ts). Only an archived conversation has one:
+   * brought back to the list, it stands in none.
+   */
+  archiveCategory?: string
   /** The mark shown before the name in the list. */
   icon?: SessionIcon
   /** What the model may do in this conversation without asking (shared/permissions.ts). Absent, every tool that asks is asked about. */
@@ -226,7 +279,33 @@ export interface Session {
   stats?: SessionStats
 }
 
-export type SessionSummary = Pick<Session, 'id' | 'title' | 'workspace' | 'worktree' | 'updatedAt' | 'archived' | 'icon'> & {
+/**
+ * A conversation moved into another workspace (the sidebar: dragged there, or 移到… in its menu):
+ * from which folder to which, and when, in milliseconds since 1970.
+ */
+export interface SessionMove {
+  from: string
+  to: string
+  at: number
+}
+
+/** A model of one of the providers of the settings, as a conversation keeps it: the provider's id and the model's. */
+export interface ConversationModel {
+  provider: string
+  model: string
+}
+
+/**
+ * A workspace kept in the list of the sidebar while no conversation stands in it: one the person
+ * added with the + beside 工作区, or one whose last conversation was moved away. The folder as it
+ * was chosen, and when it came into the list, which places it among the others.
+ */
+export interface ListedWorkspace {
+  folder: string
+  at: number
+}
+
+export type SessionSummary = Pick<Session, 'id' | 'title' | 'workspace' | 'worktree' | 'updatedAt' | 'archived' | 'archiveCategory' | 'icon'> & {
   /** A turn of the session is under way, or it is being compacted. Said of the sessions that are; absent of the rest. */
   running?: true
 }
@@ -434,6 +513,8 @@ export interface ProviderInfo {
   auth?: 'chatgpt'
   /** Present exactly when `auth` is. */
   account?: ChatGptAccount
+  /** Which of its models show in the list of models (shared/model-picks.ts). Absent while nothing was changed: all of them do. */
+  picks?: ModelPicks
 }
 
 export interface ProviderInput {
@@ -447,9 +528,47 @@ export interface ProviderInput {
   apiKey?: string
 }
 
+/**
+ * One of the two steps in which a provider is tried out as its form has it, unsaved: asking its
+ * service for the models it has, and having the model of the form answer.
+ */
+export type ProviderTestStep = 'list' | 'model'
+
+/** Why a service did not do what it was asked, in a few words for the person, and what the service, or the app itself, said of it, where that adds something. */
+export interface ServiceProblem {
+  reason: string
+  said?: string
+}
+
+/** The reason given where a model server on one's own computer or network does not answer: as a rule it was not started. */
+export const LOCAL_UNREACHED = "连不上，本地的模型服务启动了吗？"
+
+/** The first line of this app-generated service problem is stable across the IPC boundary. Further lines are the service’s own words. */
+export const isLocalUnreachable = (reason: string): boolean => reason.split('\n', 1)[0] === LOCAL_UNREACHED
+export const serviceDisplayText = (reason: string): string => isLocalUnreachable(reason) ? ui(LOCAL_UNREACHED) + reason.slice(LOCAL_UNREACHED.length) : reason
+
+/** What one step of trying a provider out came to. */
+export interface ProviderTestResult {
+  /** Absent when the step worked. */
+  problem?: ServiceProblem
+  /** Of the first step: how many models the service listed. */
+  models?: number
+  /**
+   * Of the first step: the service has no list to give, or an empty one. Its model may work all
+   * the same, so the second step is worth taking; by itself this says nothing of the key.
+   */
+  unlisted?: boolean
+  /** Of the second step: how long the model took to answer, in milliseconds. */
+  ms?: number
+  /** Of the second step: the service took the request, and the model wrote nothing. */
+  silent?: boolean
+  /** Of the second step: the model's answer was cut short, or it declined. Why, in the app's words for it. */
+  stopped?: string
+}
+
 export interface Settings {
   providers: ProviderInfo[]
-  /** The provider messages are sent to. */
+  /** The provider messages are sent to: that of the conversation on the page, or else the one picked last. Its `model` is the one in use. */
   activeProviderId: string
   /** The fields below describe the active provider, for the parts of the page that only care about that one. */
   kind: ProviderKind
@@ -472,12 +591,20 @@ export interface Settings {
    */
   workspaceNames: Record<string, string>
   /**
-   * The folders the person said a model may read, as they were chosen. A new chat in any other
-   * folder asks first (`trustFolder`).
+   * The workspaces the list keeps while no conversation stands in them (`ListedWorkspace`), until
+   * the workspace is deleted. A workspace with conversations is in the list by them.
+   */
+  listedWorkspaces: ListedWorkspace[]
+  /**
+   * The folders the person said a model may read, as they were chosen. Any other folder is asked
+   * about first (`trustFolder`). So is one of these that leads somewhere else by now, which is
+   * not told from this list (`folderTrust`).
    */
   trustedFolders: string[]
   /** The look of the app: its dark colours, its light ones, or those the system is set to (shared/theme.ts). */
   theme: Theme
+  /** The language chosen for the app's interface. */
+  uiLanguage: UiLanguage
   /**
    * Whether a conversation is named by the model once its first turn is over: a short title of
    * what it is about, in the place of the first words the person wrote. One small request more
@@ -486,6 +613,8 @@ export interface Settings {
   titles: boolean
   /** Whether the list of conversations says under each one when it was last gone on with. It takes a line of each row. */
   sessionTimes: boolean
+  /** How large the conversation is written, and in which fonts the app and its code are (shared/text-look.ts). */
+  textLook: TextLook
   /** What the Enter key does in the message box: sends the message, or makes a new line (shared/shortcuts.ts). */
   enterKey: EnterKey
   /**
@@ -568,10 +697,10 @@ export function searchWorksAt(service: WebSearchService | undefined, effort: Rea
 export function notReadyText(settings: Pick<Settings, 'ready' | 'model' | 'providers' | 'activeProviderId'> | null | undefined): string {
   const active = settings?.providers.find((p) => p.id === settings.activeProviderId)
   if (!settings?.ready) {
-    if (active?.auth !== 'chatgpt') return '请先在设置中填写 API Key'
-    return active.account?.signedIn ? '请先在设置中启用 ChatGPT 套餐额度' : '请先在设置中用 ChatGPT 登录'
+    if (active?.auth !== 'chatgpt') return ui('请先在设置中填写 API Key')
+    return active.account?.signedIn ? ui('请先在设置中启用 ChatGPT 套餐额度') : ui('请先在设置中用 ChatGPT 登录')
   }
-  return settings.model ? '' : '请先在右下角选择模型'
+  return settings.model ? '' : ui('请先在右下角选择模型')
 }
 
 /** Starting points for the services the app knows how to talk to. */
@@ -579,7 +708,10 @@ export const PROVIDER_PRESETS: readonly (Omit<ProviderInfo, 'ready' | 'hasApiKey
   { id: 'deepseek', name: 'DeepSeek', kind: 'openai-chat', baseURL: 'https://api.deepseek.com', model: 'deepseek-flash', keyHint: 'sk-…' },
   { id: 'openai', name: 'OpenAI', kind: 'openai-responses', baseURL: 'https://api.openai.com/v1', model: '', keyHint: 'sk-…' },
   { id: 'anthropic', name: 'Anthropic', kind: 'anthropic', baseURL: 'https://api.anthropic.com', model: 'claude-opus-5-5', keyHint: 'sk-ant-…' },
-  { id: 'xai', name: 'xAI', kind: 'openai-chat', baseURL: 'https://api.x.ai/v1', model: '', keyHint: 'xai-…' },
+  // The Responses format: xAI's documentation recommends it and calls chat completions deprecated
+  // (2026-12-10), and only in it do its models search the web. Chat completions still work for a
+  // provider set up that way.
+  { id: 'xai', name: 'xAI', kind: 'openai-responses', baseURL: 'https://api.x.ai/v1', model: '', keyHint: 'xai-…' },
   // Its own API: only there do its models search Google. Its OpenAI-compatible endpoint
   // (`/v1beta/openai`, chat completions) still works for a provider set up that way.
   { id: 'gemini', name: 'Gemini', kind: 'gemini', baseURL: `https://${GEMINI_HOST}/v1beta`, model: '', keyHint: 'AIza…' }
@@ -650,8 +782,9 @@ export interface PluginInfo {
   builtin: boolean
   enabled: boolean
   /**
-   * `waiting`: enabled, but a service it injects is not available yet. `held`: enabled, and not
-   * started because the app was started with every plugin left out.
+   * `waiting`: enabled, but a service it injects is not available yet, or it is still being
+   * loaded or applied. `held`: enabled, and not started because the app was started with every
+   * plugin left out.
    */
   status: 'disabled' | 'active' | 'waiting' | 'error' | 'held'
   error?: string
@@ -659,12 +792,44 @@ export interface PluginInfo {
   tools: string[]
   /** Names of the skills it currently provides. */
   skills: string[]
+  /** It is running with `chat`: it hears what is said in the conversations, and may write into them under names of its own. */
+  chat: boolean
   /** It is running and has an interface for the page to load: a `ui/index.js` in its folder. */
   ui: boolean
   /** That interface comes with a style sheet, a `ui/index.css`, for the page to put in force for it. */
   uiStyle: boolean
   /** Which start of a plugin this is, counted since the app started; 0 while it is not running. Another number means it was started again, and its interface is to be loaded again. */
   run: number
+  /** What it failed at where nobody caught it, since it was started. Of one that is not running, since it was stopped: in what it set going and did not stop. */
+  failure?: PluginFailure
+  /**
+   * When the app gave up waiting for it to stop, the latest time if there were several. Absent
+   * once it has stopped altogether. What it has not undone may go on. Of one that runs, an earlier
+   * run is meant, which may go on beside the present one.
+   */
+  unstopped?: number
+}
+
+/** What a plugin failed at where nobody caught it: in code the app does not call, such as a timer or a server of its own (main/uncaught.ts). */
+export interface PluginFailure {
+  /** What the latest failure said. */
+  message: string
+  /** Where in its folder the latest came from, by its stack: `index.js:20`. Absent where the stack names none of its files. */
+  where?: string
+  /** When the latest was. */
+  at: number
+  /** How many there were. */
+  count: number
+}
+
+/** A failure nobody caught, as the person is told of it in the corner of the window. */
+export interface UncaughtNotice {
+  /** What it said. */
+  message: string
+  /** The plugin it came from, whether that is running, and where in its folder the failure came from, where that is known. Absent where nothing says that it was a plugin's. */
+  plugin?: { id: string; name: string; running: boolean; where?: string }
+  /** Nothing says that it is the app's own either: a plugin may be behind it. */
+  unsure?: boolean
 }
 
 export interface McpServerStatus {
@@ -674,6 +839,58 @@ export interface McpServerStatus {
   error?: string
   /** Names of its tools as the model sees them (`mcp__server__tool`). */
   tools: string[]
+  /** Once it is connected: how long starting it and getting its whole list of tools took, in milliseconds. */
+  startedMs?: number
+  /** Once it is connected: a guess at the tokens its tools take in every request (names, descriptions, parameters). */
+  toolTokens?: number
+  /** What the form on the page shows of it: its entry in mcp.json, but for the values of `env` and `headers`. */
+  setup: McpServerSetup
+}
+
+/**
+ * A server's entry in mcp.json as the page may see it. The values of `env` and `headers` stay in
+ * the main process: only their names come to the page, and a value only ever goes the other way, to
+ * be sealed.
+ */
+export interface McpServerSetup {
+  command?: string
+  args?: string[]
+  cwd?: string
+  url?: string
+  /** The names in `env` (a local process) or in `headers` (a remote service). */
+  secretKeys: string[]
+}
+
+/** A server as the form on the page sends it, to be added or changed. */
+export interface McpServerInput {
+  name: string
+  /** One of `command` and `url`, not both. */
+  command?: string
+  args?: string[]
+  cwd?: string
+  url?: string
+  /**
+   * The names in `env` (with `command`) or in `headers` (with `url`), in order. One without a value
+   * keeps the value saved under that name before; one with a value is given that value, sealed.
+   */
+  secrets: { key: string; value?: string }[]
+}
+
+/** One server of a configuration copied from another app, as it would be added. */
+export interface McpPastedServer {
+  name: string
+  transport: 'stdio' | 'http'
+  /** What it runs, a local process: shown before it is added, as pasted text is often from a web page. */
+  command?: string
+  args?: string[]
+  /** Where it connects, a remote service. */
+  url?: string
+  /** The names in its `env` or `headers`: their values are sealed as it is added. */
+  secretKeys: string[]
+  /** There is a server of that name already, and it is replaced. */
+  replaces: boolean
+  /** Why it cannot be added as it is. */
+  problem?: string
 }
 
 export interface SkillInfo {
@@ -699,6 +916,48 @@ export interface SendExtras {
    */
   worktree?: { name: string }
 }
+
+/**
+ * How it stands with a folder that a model is to read: whether the person said yes to it, and
+ * whether it still leads where it did then. Any folder on the way to it can become a link with
+ * the next `git pull`, and the same path then leads somewhere else (main/folder-trust.ts).
+ */
+export type FolderTrust =
+  /** They said yes, and it leads where it did, as far as that can be told: it may not be there just now. */
+  | { kind: 'trusted' }
+  /** They are to be asked. */
+  | {
+      kind: 'ask'
+      /** Where it leads, where that is another place than its path says: a link is on the way. */
+      leads?: string
+      /** That is on another computer, as the link says. Nobody went there yet. */
+      away?: true
+      /** They said yes to this path before. */
+      said?: true
+      /** Where it led then, where that was written down. */
+      before?: string
+    }
+  /** A link is on the way, and where it leads cannot be told: the folder cannot be used. */
+  | { kind: 'unclear' }
+
+/**
+ * A message was not sent, as the person has to say yes to a folder first: `ask` is the folder
+ * (`folderTrust`). Nothing was changed, and it can be sent again once they have, where they can.
+ */
+export interface AskFirst {
+  ask: string
+}
+
+/** How taking a workspace out of the app ended. */
+export type WorkspaceRemoval =
+  /** `left` are the worktrees that stay, as other conversations than the deleted ones work in them. */
+  | { kind: 'removed'; settings: Settings; left: LeftTree[] }
+  /**
+   * Some of its conversations work in worktrees of a repository that is not looked at, so nobody
+   * can tell what those hold. `names` are the worktrees. Nothing was changed: the person is asked
+   * first whether the conversations are to go alone (`uncheckedWords` in shared/worktree.ts).
+   */
+  | (Unchecked & { names: string[] })
 
 /** What became of a message that was sent. */
 export interface Sent {
@@ -726,8 +985,10 @@ export type AgentEvent =
   | { type: 'tool_result'; id: string; output: string }
   /** The service searched the web, or read a page, with its own search tool. Told again under the same id as it goes on. */
   | { type: 'web_activity'; activity: WebActivity }
-  | { type: 'permission_request'; id: string; call: ToolCall }
+  | { type: 'permission_request'; id: string; call: PermissionCall }
   | { type: 'turn_end' }
+  /** A plugin wrote a message into the conversation, and it has been kept (main/plugin-chat.ts). Between turns, never in one. */
+  | { type: 'plugin_message'; message: PluginMessage }
   /** The numbers of the conversation, after a request or a tool call changed them. */
   | { type: 'stats'; stats: SessionStats }
   /**
@@ -757,9 +1018,10 @@ export type AgentEvent =
    */
   | {
       type: 'notice'
-      code: 'fast-mode-refused' | 'effort-refused' | 'tools-as-text' | 'stream-refused' | 'compaction-failed' | 'images-refused' | 'documents-refused' | 'document-too-long' | 'plain-call-dropped'
+      code: 'fast-mode-refused' | 'effort-refused' | 'tools-as-text' | 'stream-refused' | 'compaction-failed' | 'images-refused' | 'documents-refused' | 'document-too-long' | 'plain-call-dropped' | 'memory-context-restarted'
       message: string
       detail?: string
+      boundary?: MemoryBoundary
     }
 
 export interface SessionEvent {
@@ -771,21 +1033,30 @@ export interface SessionEvent {
 export interface CompactionReport {
   /** Whether anything was done: results cleared, or a summary put in place. */
   done: boolean
+  /** Earlier messages were outside this model's history and the remainder could not be compacted. */
+  withheldFor?: string
   /** Why no summary was made although one was called for, in the words of whoever refused it. */
   problem?: string
 }
 
-/** Why a file that an answer points to cannot be shown or opened: it is not there, or it is not in the folder of the conversation. */
-export type FileProblem = 'missing' | 'outside'
+/**
+ * Why a file that an answer points to cannot be shown or opened: it is not there, it is not in the
+ * folder of the conversation, or that folder itself leads somewhere else by now (`FolderTrust`).
+ */
+export type FileProblem = 'missing' | 'outside' | 'moved'
 
 /** A picture an answer shows, as an address the page can draw, or why there is none. */
 export type ImagePreview = { ok: true; url: string } | { ok: false; reason: FileProblem | 'not-image' | 'too-large' }
 
 /**
  * What became of a press on a link to a file. `revealed`: the file was pointed out in its folder
- * and not opened, as is done with every kind of file that opening might run.
+ * and not opened, as is done with every kind of file that opening might run. Neither was done where
+ * Windows would have gone to something else by its path: `elsewhere`, for one of the names in it, or
+ * `redirected`, for the `desktop.ini` of one of the folders, which `detail` is the path of
+ * (shell-path.ts). `remote`: a file the person put with a message lies on another computer, which
+ * the system would go to (`openAttached`, workspace-files.ts).
  */
-export type OpenOutcome = { ok: true; how: 'opened' | 'revealed' } | { ok: false; reason: FileProblem | 'failed'; detail?: string }
+export type OpenOutcome = { ok: true; how: 'opened' | 'revealed' } | { ok: false; reason: FileProblem | 'elsewhere' | 'redirected' | 'remote' | 'failed'; detail?: string }
 
 /**
  * What became of a page on the web that an answer links to. Opened, it is in the person's
@@ -796,6 +1067,7 @@ export type OpenOutcome = { ok: true; how: 'opened' | 'revealed' } | { ok: false
 export type LinkOutcome = { opened: true; settings?: Settings } | { opened: false; reason: 'ask' | 'not-web' | 'failed' }
 
 export interface HarnessApi {
+  /** Rejects where they cannot be read, and were not read before: the app goes by nothing else in their place. */
   getSettings(): Promise<Settings>
   /** What the running app is: its version, as it was built. */
   appInfo(): Promise<{ version: string }>
@@ -826,10 +1098,34 @@ export interface HarnessApi {
    * are gone from this computer either way, but the person may want to disconnect the app in ChatGPT.
    */
   signOut(providerId: string): Promise<{ settings: Settings; revoked: boolean }>
-  /** Makes a provider and one of its models the one messages go to. */
-  selectModel(providerId: string, model: string): Promise<Settings>
-  /** The models a provider offers. Rejects when the service cannot be asked (no key, unreachable). */
+  /**
+   * Makes a provider and one of its models the one messages go to, and the one new chats start
+   * with: the person picked it. With `sessionId`, the saved conversation on the page keeps it as
+   * the model it goes on with (`Session.model`), wherever the conversation is just then: at work,
+   * or in its file.
+   */
+  selectModel(providerId: string, model: string, sessionId?: string): Promise<Settings>
+  /**
+   * Has messages go to the model a conversation goes on with, as it is opened, or with null to the
+   * one picked last, as a new chat begins. Nothing is picked by this, and nothing written down.
+   */
+  resumeModel(model: ConversationModel | null): Promise<Settings>
+  /**
+   * The models a provider offers. Rejects when the service cannot be asked (no key, unreachable):
+   * the first line of the error says why in a few words, and what follows, if anything, is what was said of it.
+   */
   listModels(providerId: string): Promise<ModelChoice[]>
+  /** Keeps which of a provider's models show in the list of models, in place of what was kept. Resolves with the updated settings. */
+  setModelPicks(providerId: string, picks: ModelPicks): Promise<Settings>
+  /**
+   * Takes one step of trying out a provider as its form has it, unsaved. A key goes along by the
+   * rules of saving: one typed in, or the stored one while the host stays, and neither where it
+   * would cross the network as it is. What the service refuses is in the answer; rejects where
+   * the form itself cannot be tried, with the reason.
+   */
+  testProvider(input: ProviderInput, step: ProviderTestStep): Promise<ProviderTestResult>
+  /** Nobody waits for the answer of the model that is being tried any more: the form was left or changed. */
+  endProviderTest(): void
   /** Applies to the current model, from the next message on. Resolves with the updated settings. */
   setReasoningEffort(effort: ReasoningEffort): Promise<Settings>
   /** Asks for faster answers from the current model, or stops asking. Resolves with the updated settings. */
@@ -844,10 +1140,14 @@ export interface HarnessApi {
   setStats(on: boolean): Promise<Settings>
   /** Chooses the look of the app: dark, light, or as the system is set. It holds at once. Resolves with the updated settings. */
   setTheme(theme: Theme): Promise<Settings>
+  /** Chooses the interface language and resolves with the updated settings. */
+  setUiLanguage(language: UiLanguage): Promise<Settings>
   /** Switches the naming of conversations by the model, after their first turn, on or off. */
   setTitles(on: boolean): Promise<Settings>
   /** Shows, or no longer shows, under each conversation in the list when it was last gone on with. */
   setSessionTimes(on: boolean): Promise<Settings>
+  /** Changes how large the conversation is written, or the font of the app or of its code. What is left out stays as it is. */
+  setTextLook(change: TextLookChange): Promise<Settings>
   /** Has the Enter key in the message box send the message, or make a new line. */
   setEnterKey(key: EnterKey): Promise<Settings>
   /** Changes whether, and from where on, conversations are compacted by themselves. What is left out stays as it is. */
@@ -866,8 +1166,16 @@ export interface HarnessApi {
   setPluginEnabled(id: string, enabled: boolean): Promise<PluginInfo[]>
   /** Stops a running plugin and starts it again, to take up changes in its folder. Resolves with the refreshed list. */
   reloadPlugin(id: string): Promise<PluginInfo[]>
-  /** Tells when a plugin was switched on or off, so that the page loads or drops its interface. Returns the function that stops the telling. */
+  /**
+   * Tells when a plugin was switched on or off, so that the page loads or drops its interface, and
+   * when one that nobody waited for any more has started, has failed to, or has come to its stop
+   * (`unstopped`). Returns the function that stops the telling.
+   */
   onPluginsChanged(listener: () => void): () => void
+  /** The failures nobody caught that the person was not told of yet. Each is handed out once: whoever asks tells the person. */
+  takeUncaught(): Promise<UncaughtNotice[]>
+  /** Tells that something failed where nobody caught it, in a plugin or in the app itself: once a second at most. Returns the function that stops the telling. */
+  onUncaught(listener: () => void): () => void
   /** Asks the main-process half of a plugin a question on behalf of its interface. Rejects when the plugin is off or has no answer to it. */
   callPlugin(plugin: string, name: string, payload?: unknown): Promise<unknown>
   /** What the main-process halves of plugins tell their interfaces. Returns the function that stops the telling. */
@@ -875,20 +1183,39 @@ export interface HarnessApi {
   openPluginsFolder(): Promise<void>
   listSkills(): Promise<SkillInfo[]>
   openSkillsFolder(): Promise<void>
-  /** The text of mcp.json and the state of each server in it. `error` is set when the file could not be loaded. */
+  /**
+   * The text of mcp.json and the state of each server in it. Every value of `env` and `headers` is
+   * written as a placeholder there; saved as it is, it keeps the value. `error` is set when the file
+   * could not be loaded.
+   */
   getMcp(): Promise<{ config: string; servers: McpServerStatus[]; error?: string }>
   /** Validates and saves the text, then reconnects. Rejects with a readable message when it is invalid. */
   saveMcp(config: string): Promise<McpServerStatus[]>
   reconnectMcp(): Promise<McpServerStatus[]>
   mcpStatus(): Promise<McpServerStatus[]>
+  /** Switches one server on or off in mcp.json, and connects or closes that one alone. Resolves with every server's state. */
+  setMcpEnabled(name: string, enabled: boolean): Promise<McpServerStatus[]>
+  /** Adds a server (`was` null), or changes the one called `was`, then connects that one alone. Rejects with a readable message when it is invalid. */
+  saveMcpServer(was: string | null, server: McpServerInput): Promise<McpServerStatus[]>
+  /** Takes a server out of mcp.json and closes it. */
+  removeMcpServer(name: string): Promise<McpServerStatus[]>
+  /** Connects one server again, as mcp.json has it. */
+  reconnectMcpServer(name: string): Promise<McpServerStatus[]>
+  /** The servers in a configuration copied from another app, each checked. Rejects where the text is no such configuration. */
+  readPastedMcp(text: string): Promise<McpPastedServer[]>
+  /** Adds the named servers of a pasted configuration, in place of those of the same name, and connects them. */
+  addPastedMcp(text: string, names: string[]): Promise<McpServerStatus[]>
   /** Opens the system folder dialog. Resolves with null when it is cancelled. The folder is not remembered until it is trusted or used. */
   pickWorkspace(): Promise<string | null>
+  /** Looks how it stands with a folder: whether the person is to be asked before a model reads it. */
+  folderTrust(folder: string): Promise<FolderTrust>
   /**
-   * Says that models may read a folder: the person's yes to the question a new chat asks of a
-   * folder it has not been in before. The folder is remembered among those used. Resolves with
-   * the updated settings.
+   * Says that models may read a folder: the person's yes to the question that is asked of a folder
+   * before a model reads it for the first time, and again where it leads somewhere else by now.
+   * `leads` is where they were shown that it does (`FolderTrust`); where that has changed again,
+   * this rejects. The folder is remembered among those used. Resolves with the updated settings.
    */
-  trustFolder(folder: string): Promise<Settings>
+  trustFolder(folder: string, leads?: string): Promise<Settings>
   /** Folders used before that still exist, most recent first. */
   listWorkspaces(): Promise<string[]>
   /**
@@ -902,14 +1229,28 @@ export interface HarnessApi {
   /**
    * Takes a workspace out of the app: deletes the named sessions of it, which are the ones the
    * person was shown and said yes to, no longer offers the folder, and forgets the name it was
-   * given. Its archived sessions stay, and nothing in the folder itself is touched. Resolves
+   * given. Its archived sessions stay. Nothing in the folder itself is touched but the worktrees
+   * those sessions work in, which go with them as in `deleteSession`. `leaveWorktrees` is the
+   * person's yes to leaving the ones that cannot be looked at. Resolves with the updated
+   * settings, or with what they are to be asked first.
+   */
+  removeWorkspace(folder: string, sessions: string[], opts?: { leaveWorktrees?: boolean }): Promise<WorkspaceRemoval>
+  /**
+   * Puts a folder in the list as a workspace, with no conversation in it yet (the + beside 工作区).
+   * Only a folder that is there and that the person said a model may read (`trustFolder`). Resolves
    * with the updated settings.
    */
-  removeWorkspace(folder: string, sessions: string[]): Promise<Settings>
+  addWorkspace(folder: string): Promise<Settings>
   /** A picture in the workspace that an answer shows. `address` is what the answer wrote: a path, or a file: address. */
   readImage(workspace: string, address: string): Promise<ImagePreview>
   /** Opens a file or folder in the workspace that an answer points to, with the program the system has for it. */
   openFile(workspace: string, address: string): Promise<OpenOutcome>
+  /**
+   * Opens a file the person put with one of their messages in the conversation `session`, pressed
+   * there: as a file an answer links to is opened, or pointed out in its folder. `file` is where it
+   * lay as it was put with the message; only such a place is opened.
+   */
+  openAttachment(session: string, file: string): Promise<OpenOutcome>
   /**
    * Opens a page on the web that an answer links to, in the person's browser. Without `answer` it
    * is opened only where the person said not to ask again about its site; otherwise the page is
@@ -924,22 +1265,55 @@ export interface HarnessApi {
    * origin. Null when it is none, or when the folder is not one a model may read.
    */
   githubRepo(workspace: string): Promise<GitHubRepo | null>
+  /** The saved conversations. One whose file cannot be read for now is listed as it was read last. */
   listSessions(): Promise<SessionSummary[]>
+  /** Told when that list is to be asked for again: some conversations can be read by now. Returns the function that stops the telling. */
+  onSessionsChanged(listener: () => void): () => void
   /** The conversations in which every word of `query` is found, in the name or in what was said. */
   searchSessions(query: string): Promise<SessionHit[]>
+  /** Null for a conversation that is gone. Rejects where its file cannot be read for now, or is broken: that one is there. */
   loadSession(id: string): Promise<Session | null>
-  deleteSession(id: string): Promise<void>
+  /**
+   * Tells the main process which saved conversation is open on the page, or that none is (a new chat
+   * with no message yet): it is where a plugin's message goes that names no conversation.
+   */
+  pageConversation(id: string | null): void
+  /**
+   * Deletes a conversation, and with it a worktree it has, as long as that holds nothing of its
+   * own. `leaveWorktree` is the person's yes to deleting the conversation alone where its
+   * worktree cannot be looked at (`unchecked` in shared/worktree.ts): the worktree stays where it is.
+   * It also stays where another conversation works in it, which is told; null where it does not.
+   */
+  deleteSession(id: string, opts?: { leaveWorktree?: boolean }): Promise<LeftTree | null>
   renameSession(id: string, title: string): Promise<void>
-  /** Archived sessions stay on disk and can be brought back. */
-  setSessionArchived(id: string, archived: boolean): Promise<void>
+  /**
+   * Archived sessions stay on disk and can be brought back. Archived with a `category`, the session
+   * stands in that one among them (shared/archive-categories.ts); with none, in no category, also
+   * one that was archived before. Brought back, it stands in none.
+   */
+  setSessionArchived(id: string, archived: boolean, category?: string | null): Promise<void>
+  /**
+   * Gives a category of the archived sessions another name, or, with null, takes the category
+   * away: its sessions stay archived, in no category. A name that another category has puts the
+   * two together. None of the sessions is deleted or brought back.
+   */
+  renameArchiveCategory(from: string, to: string | null): Promise<void>
   /** The mark before the session's name in the list; null takes it away. */
   setSessionIcon(id: string, icon: SessionIcon | null): Promise<void>
   /**
+   * Moves a conversation into the workspace of `folder`: from its next message it works in that
+   * folder, and the model is told it moved. Not one at work, nor one in a worktree, whose files
+   * belong to its repository. Resolves with the updated settings: the workspace it leaves stays
+   * in the list, emptied (`listedWorkspaces`).
+   */
+  moveSession(id: string, folder: string): Promise<Settings>
+  /**
    * Starts a turn. Creates the session when `sessionId` is null. Resolves with the session's id,
-   * and with whether the message went out as a plain chat.
+   * and with whether the message went out as a plain chat. Where the person has to say yes to the
+   * folder first, nothing is done, and it resolves with that folder (`AskFirst`).
    * `skill` names a skill the user picked for this message; `extras` holds what else goes with it.
    */
-  send(sessionId: string | null, workspace: string, text: string, skill?: string, extras?: SendExtras): Promise<Sent>
+  send(sessionId: string | null, workspace: string, text: string, skill?: string, extras?: SendExtras): Promise<Sent | AskFirst>
   /**
    * Opens the system dialog for picking files to put with a message, and reads those picked.
    * Resolves with nothing in it when the dialog is cancelled.

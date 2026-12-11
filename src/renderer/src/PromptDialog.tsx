@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
 import type { ProviderInfo, Settings } from '../../shared/types.ts'
+import { ui } from '../../shared/ui-text.ts'
 import { NO_PROMPT, PromptField, promptToSave } from './PromptField.tsx'
+import { uiNodes } from './ui-nodes.tsx'
 import { errorText } from './util.ts'
 
 const api = window.harness
@@ -48,14 +50,14 @@ export function PromptDialog({
     <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <form className="dialog" role="dialog" aria-modal="true" aria-labelledby="prompt-title" onSubmit={(e) => void save(e)}>
         <div className="dialog-head">
-          <h2 id="prompt-title">提示词</h2>
-          <button type="button" className="icon-btn" onClick={onClose} aria-label="关闭">
+          <h2 id="prompt-title">{ui('提示词')}</h2>
+          <button type="button" className="icon-btn" onClick={onClose} aria-label={ui('关闭')}>
             ×
           </button>
         </div>
         <div className="dialog-body">
           <p className="hint">
-            这里写的内容每条消息都会发给"{provider.name}"的模型。它跟着模型服务走：换用别的服务时，用的是那个服务自己的提示词。
+            {uiNodes('这里写的内容每条消息都会发给"{0}"的模型。它跟着模型服务走：换用别的服务时，用的是那个服务自己的提示词。', provider.name)}
           </p>
           <PromptField value={prompt} onChange={setPrompt} autoFocus />
           {error && (
@@ -66,10 +68,10 @@ export function PromptDialog({
         </div>
         <div className="dialog-actions">
           <button type="button" className="btn" onClick={onClose}>
-            取消
+            {ui('取消')}
           </button>
           <button type="submit" className="btn btn-primary" disabled={busy}>
-            保存
+            {ui('保存')}
           </button>
         </div>
       </form>

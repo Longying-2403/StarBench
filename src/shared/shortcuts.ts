@@ -1,3 +1,4 @@
+import { ui } from './ui-text.ts'
 // The app's keyboard shortcuts, in one place: what each does and the keys it is on. The keys are
 // fixed for now. Everything that reads a shortcut asks here, so that letting people choose their
 // own keys later means changing where `SHORTCUTS` comes from, and nothing else.
@@ -10,9 +11,9 @@ export type Keys = string
 
 export const SHORTCUTS = {
   /** Puts the cursor into the box that searches the conversations. */
-  search: { keys: 'Mod+K', label: '搜索对话' },
+  search: { keys: 'Mod+K', get label() { return ui('搜索对话') } },
   /** Folds the sidebar away to a strip, or opens it again. */
-  sidebar: { keys: 'Mod+B', label: '收起或展开侧边栏' }
+  sidebar: { keys: 'Mod+B', get label() { return ui('收起或展开侧边栏') } }
 } as const satisfies Record<string, { keys: Keys; label: string }>
 
 export type ShortcutId = keyof typeof SHORTCUTS

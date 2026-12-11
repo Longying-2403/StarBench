@@ -30,6 +30,8 @@ export interface ToastInput {
 }
 
 export interface Toast {
+  /** Rebuilds app-authored text in the current interface language while this notice is on screen. */
+  words?: () => ToastInput
   id: number
   kind: ToastKind
   title: string
@@ -62,10 +64,12 @@ export class ToastStore {
   private count = 0
 
   /** Shows a notice and returns its number. */
-  add(input: ToastInput): number {
+  add(source: ToastInput | (() => ToastInput)): number {
+    const input = typeof source === 'function' ? source() : source
     const kind = input.kind ?? 'info'
     const toast: Toast = {
       id: ++this.count,
+      ...(typeof source === 'function' ? { words: source } : {}),
       kind,
       title: input.title,
       ...(input.text ? { text: input.text } : {}),

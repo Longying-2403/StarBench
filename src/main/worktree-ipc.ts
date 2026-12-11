@@ -5,9 +5,11 @@
 // are kept.
 
 import path from 'node:path'
+import { ui } from '../shared/ui-text.ts'
 import { suggestWorktreeName } from '../shared/worktree.ts'
 import type { MergeOutcome, MergeRecord, Merged, RemoveOutcome, RepoInfo, UndoOutcome, WorktreeInfo, WorktreeState } from '../shared/worktree.ts'
 import { saidToPerson } from './git.ts'
+import type { GitWork } from './git-work.ts'
 import { repoKind, takenNames } from './worktrees.ts'
 import type { Worktrees } from './worktrees.ts'
 
@@ -17,10 +19,10 @@ interface Handles {
 }
 
 export interface WorktreeIpcDeps<Told> {
-  worktrees: Pick<Worktrees, 'state' | 'merge' | 'undo' | 'remove'>
+  worktrees: Pick<Worktrees, 'state' | 'merge' | 'undo' | 'remove' | 'stays'>
   /** Whether git is installed where the app finds it. */
   hasGit(): boolean
-  /** Whether the person said a model may read a folder. */
+  /** Whether the person said a model may read a folder, and it leads where it did then. */
   trusts(folder: string): Promise<boolean>
   /** Whether they said git may be run in it, and their yes and their taking it back, which resolve with the settings as the page sees them. */
   allows(folder: string): Promise<boolean>
@@ -36,6 +38,12 @@ export interface WorktreeIpcDeps<Told> {
   recordOf(sessionId: string, mergeId: string): Promise<MergeRecord | null>
   /** Writes down that a merge was taken back, and tells the page. */
   undone(sessionId: string, mergeId: string): Promise<void>
+  /**
+   * What the app waits for before it quits (git-work.ts). A merge is one piece of work with the
+   * writing down of it, and so is the taking back of one: the app does not quit between the two,
+   * which would leave a merge that nothing in the app takes back. Where none is given, nobody waits.
+   */
+  work?: Pick<GitWork, 'run'>
 }
 
 /** A folder that is nothing to git, or that the page has no business asking about. */
@@ -48,13 +56,15 @@ export function registerWorktreeIpc<Told>(ipc: Handles, deps: WorktreeIpcDeps<To
     return tree ? { id, ...tree } : null
   }
   const notAtWork = (id: string): void => {
-    if (deps.running(id)) throw new Error('This conversation is at work. Try again when its turn is over.')
+    if (deps.running(id)) throw new Error(ui('This conversation is at work. Try again when its turn is over.'))
   }
   /** What went wrong on the way is said to the person in the language of the app, where the error has words for them (`Explained`). */
   const forPerson = <T>(work: () => Promise<T>): Promise<T> =>
     work().catch((err: unknown) => {
       throw saidToPerson(err)
     })
+  /** A piece of work that the app waits for as a whole before it quits (`WorktreeIpcDeps.work`). */
+  const whole = <T>(piece: () => Promise<T>): Promise<T> => (deps.work ? deps.work.run(piece) : piece())
 
   // Asked of the folder a new chat is about to be in. Git is not run for it: the answer is read
   // from the folder itself, and only for a folder the person said a model may read.
@@ -75,33 +85,41 @@ export function registerWorktreeIpc<Told>(ipc: Handles, deps: WorktreeIpcDeps<To
 
   ipc.handle('worktrees:merge', async (_e, sessionId: unknown): Promise<MergeOutcome> => {
     const tree = await found(sessionId)
-    if (!tree) throw new Error('This conversation works in no worktree.')
+    if (!tree) throw new Error(ui('This conversation works in no worktree.'))
     // A turn changes files as it goes: merged in the middle of one, half of its work would go over.
     notAtWork(tree.id)
-    // What is not committed there yet is committed under the name of the conversation.
-    const outcome = await forPerson(() => deps.worktrees.merge(tree.info, tree.title.trim() || `Work from ${tree.info.name}`))
-    if (outcome.kind === 'merged') await deps.merged(tree.id, outcome)
-    return outcome
+    return whole(async () => {
+      // What is not committed there yet is committed under the name of the conversation.
+      const outcome = await forPerson(() => deps.worktrees.merge(tree.info, tree.title.trim() || `Work from ${tree.info.name}`))
+      if (outcome.kind === 'merged') await deps.merged(tree.id, outcome)
+      return outcome
+    })
   })
 
   ipc.handle('worktrees:undo', async (_e, sessionId: unknown, mergeId: unknown): Promise<UndoOutcome> => {
     const tree = await found(sessionId)
     const record = tree ? await deps.recordOf(tree.id, String(mergeId ?? '')) : null
-    if (!tree || !record) throw new Error('This merge is not known to the conversation any more.')
+    if (!tree || !record) throw new Error(ui('This merge is not known to the conversation any more.'))
     if (record.undone !== undefined) return { kind: 'undone' }
-    const outcome = await forPerson(() => deps.worktrees.undo(tree.info.repo, record))
-    if (outcome.kind === 'undone') await deps.undone(tree.id, record.id)
-    return outcome
+    return whole(async () => {
+      const outcome = await forPerson(() => deps.worktrees.undo(tree.info.repo, record))
+      if (outcome.kind === 'undone') await deps.undone(tree.id, record.id)
+      return outcome
+    })
   })
 
   ipc.handle('worktrees:remove', async (_e, sessionId: unknown, opts: unknown): Promise<RemoveOutcome> => {
     const tree = await found(sessionId)
     if (!tree) return { kind: 'removed' }
     notAtWork(tree.id)
+    // Told before whether git is allowed there, as the yes to that would not help, and before
+    // anything of it is looked at.
+    const stays = await forPerson(() => deps.worktrees.stays(tree.info, [tree.id]))
+    if (stays) return stays
     // Said as an answer and not as an error: the page tells the person where they give their yes
     // again. Where nothing is left of the worktree, neither folder nor git branch, nothing needs git.
     if (!(await deps.allows(tree.info.repo))) return (await takenNames(tree.info.repo)).includes(tree.info.name) ? { kind: 'not-allowed' } : { kind: 'removed' }
     const discard = typeof opts === 'object' && opts !== null && (opts as { discard?: unknown }).discard === true
-    return forPerson(() => deps.worktrees.remove(tree.info, { discard }))
+    return forPerson(() => deps.worktrees.remove(tree.info, { discard, leaving: [tree.id] }))
   })
 }

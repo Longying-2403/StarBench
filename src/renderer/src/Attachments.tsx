@@ -3,7 +3,9 @@
 
 import { MAX_ATTACHMENTS, MAX_IMAGE_BYTES, MAX_IMAGE_FILE_BYTES, MAX_IMAGE_SIDE, MAX_PDF_BYTES, MAX_TEXT_CHARS, MAX_TEXT_FILE_BYTES, base64Bytes, isImageType, sizeText } from '../../shared/attachments.ts'
 import type { Attachment, AttachmentProblem, AttachmentsRead, FileAttachment, ImageAttachment, ImageType, PdfAttachment, RawImage } from '../../shared/attachments.ts'
-import { FileIcon } from './icons.tsx'
+import type { KeyboardEvent } from 'react'
+import { ui } from '../../shared/ui-text.ts'
+import { FileIcon, WarningIcon } from './icons.tsx'
 
 /** A picture as an address the page can draw. */
 const imageSrc = (image: { type: string; data: string }): string => `data:${image.type};base64,${image.data}`
@@ -77,19 +79,19 @@ export async function attachable(read: AttachmentsRead, room: number): Promise<{
 }
 
 const PROBLEMS: Record<AttachmentProblem, string> = {
-  folder: '是文件夹，目前只能添加文件',
-  unsupported: '不是普通的文件',
-  unreadable: '读取不了',
-  'too-many': `一条消息最多带 ${MAX_ATTACHMENTS} 个文件`
+  get folder() { return ui('是文件夹，目前只能添加文件') },
+  get unsupported() { return ui('不是普通的文件') },
+  get unreadable() { return ui('读取不了') },
+  get 'too-many'() { return ui('一条消息最多带 {0} 个文件', MAX_ATTACHMENTS) }
 }
 
 /** Why files were not attached, as one line for each. */
-export const problemsText = (problems: AttachmentsRead['problems']): string => problems.map((p) => `${p.name}：${PROBLEMS[p.reason]}`).join('\n')
+export const problemsText = (problems: AttachmentsRead['problems']): string => problems.map((p) => ui('{0}：{1}', p.name, PROBLEMS[p.reason])).join('\n')
 
 const MB = 1024 * 1024
 
 /** What becomes of a file whose content does not go with the message, in a few words. */
-const toldOf = (file: FileAttachment): string => (file.path ? '内容不发送，只告诉模型文件的位置' : '内容不发送，应用也不知道文件在哪里，模型读不到它')
+const toldOf = (file: FileAttachment): string => (file.path ? ui('内容不发送，只告诉模型文件的位置') : ui('内容不发送，应用也不知道文件在哪里，模型读不到它'))
 
 /** The files too large for their content to go with a message, one line for each: how large, past which limit, and what goes instead. */
 export const largeText = (files: readonly FileAttachment[]): string =>
@@ -97,53 +99,94 @@ export const largeText = (files: readonly FileAttachment[]): string =>
     .map((file) => {
       const limit =
         file.tooLarge === 'image'
-          ? `超过 ${MAX_IMAGE_FILE_BYTES / MB} MB`
+          ? ui('超过 {0} MB', MAX_IMAGE_FILE_BYTES / MB)
           : file.tooLarge === 'pdf'
-            ? `超过 ${MAX_PDF_BYTES / MB} MB`
+            ? ui('超过 {0} MB', MAX_PDF_BYTES / MB)
             : file.size > MAX_TEXT_FILE_BYTES
-              ? `超过 ${MAX_TEXT_FILE_BYTES / MB} MB`
-              : `超过 ${MAX_TEXT_CHARS / 10_000} 万个字符`
-      return `${file.name}（${sizeText(file.size)}）${limit}，${toldOf(file)}`
+              ? ui('超过 {0} MB', MAX_TEXT_FILE_BYTES / MB)
+              : ui('超过 {0} 万个字符', MAX_TEXT_CHARS / 10_000)
+      return ui('{0}（{1}）{2}，{3}', file.name, sizeText(file.size), limit, toldOf(file))
     })
     .join('\n')
 
 /** What a PDF's chip says when pointed at: how large it is, its pages where known, and which models read it as it is. */
 const pdfTip = (file: PdfAttachment): string =>
-  `${file.name} · ${sizeText(file.size)}${file.pages ? ` · ${file.pages} 页` : ''} · Claude、Gemini、GPT 的官方接口直接读，其他模型只收到文件的位置`
+  ui('{0} · {1}{2} · Claude、Gemini、GPT 的官方接口直接读，其他模型只收到文件的位置', file.name, sizeText(file.size), file.pages ? ui(' · {0} 页', file.pages) : '')
+
+/**
+ * Whether a file of a message can be pressed to look at it or open it (`onOpen` of AttachmentRow):
+ * a picture or a text file, which the page shows itself, and a file or PDF whose place is known.
+ * One whose place the app does not know cannot be opened from here.
+ */
+export const opensFromMessage = (file: Attachment): boolean => file.kind === 'image' || file.kind === 'text' || file.path !== ''
 
 /**
  * The files of a message in a row: a picture as itself, small; any other file by its name, which
  * for a PDF, and for a file whose content does not go, says what becomes of it when pointed at.
  * With `onRemove` each has a way to take it off again, as in the message box before it is sent.
+ * With `placeOnly`, in the message box, a file of which only where it is reaches the model with the
+ * message as things stand (`onlyPlaceReaches` in shared/attachments.ts) wears the triangle and the
+ * yellow of a warning, so that this is seen before sending, after the notice has gone; its tip says why.
+ * With `onOpen`, in a message that was sent, a press on a file (`opensFromMessage`) looks at it or opens it.
  */
-export function AttachmentRow({ files, onRemove, sent }: { files: readonly Attachment[]; onRemove?: (index: number) => void; sent?: boolean }) {
+export function AttachmentRow({
+  files,
+  onRemove,
+  sent,
+  placeOnly,
+  onOpen
+}: {
+  files: readonly Attachment[]
+  onRemove?: (index: number) => void
+  sent?: boolean
+  placeOnly?: (file: Attachment) => boolean
+  onOpen?: (file: Attachment) => void
+}) {
   if (files.length === 0) return null
   return (
     <div className={`attach-row${sent ? ' attach-row-sent' : ''}`}>
-      {files.map((file, index) => (
-        <span
-          key={index}
-          // A PDF and a file whose place is told look like a text file: a name to read, not a picture to look at.
-          className={`attach attach-${file.kind === 'file' || file.kind === 'pdf' ? `text attach-${file.kind}` : file.kind}`}
-          data-tip={
-            file.kind === 'file' ? `${file.name} · ${sizeText(file.size)} · ${file.tooLarge ? '文件过大，' : ''}${toldOf(file)}` : file.kind === 'pdf' ? pdfTip(file) : file.name
-          }
-        >
-          {file.kind === 'image' ? (
-            <img src={imageSrc(file)} alt={file.name} draggable={false} />
-          ) : (
-            <>
-              <FileIcon />
-              <span className="attach-name">{file.name}</span>
-            </>
-          )}
-          {onRemove && (
-            <button type="button" className="attach-remove" onClick={() => onRemove(index)} aria-label={`移除 ${file.name}`} data-tip="移除">
-              ×
-            </button>
-          )}
-        </span>
-      ))}
+      {files.map((file, index) => {
+        const place = file.kind !== 'image' && placeOnly?.(file) === true
+        const opens = onOpen !== undefined && opensFromMessage(file)
+        const open = (): void => onOpen?.(file)
+        return (
+          <span
+            key={index}
+            // A PDF and a file whose place is told look like a text file: a name to read, not a picture to look at.
+            className={`attach attach-${file.kind === 'file' || file.kind === 'pdf' ? `text attach-${file.kind}` : file.kind}${place ? ' attach-place' : ''}${opens ? ' attach-opens' : ''}`}
+            data-tip={
+              file.kind === 'file' ? `${file.name} · ${sizeText(file.size)} · ${file.tooLarge ? ui('文件过大，') : ''}${toldOf(file)}` : file.kind === 'pdf' ? pdfTip(file) : file.name
+            }
+            {...(opens
+              ? {
+                  role: 'button',
+                  tabIndex: 0,
+                  'aria-label': ui('打开 {0}', file.name),
+                  onClick: open,
+                  onKeyDown: (e: KeyboardEvent<HTMLSpanElement>) => {
+                    if (e.key !== 'Enter' && e.key !== ' ') return
+                    e.preventDefault()
+                    open()
+                  }
+                }
+              : {})}
+          >
+            {file.kind === 'image' ? (
+              <img src={imageSrc(file)} alt={file.name} draggable={false} />
+            ) : (
+              <>
+                {place ? <WarningIcon /> : <FileIcon />}
+                <span className="attach-name">{file.name}</span>
+              </>
+            )}
+            {onRemove && (
+              <button type="button" className="attach-remove" onClick={() => onRemove(index)} aria-label={ui('移除 {0}', file.name)} data-tip={ui('移除')}>
+                ×
+              </button>
+            )}
+          </span>
+        )
+      })}
     </div>
   )
 }

@@ -1,3 +1,4 @@
+import { currentUiLanguage, ui } from './ui-text.ts'
 // A worktree of the app's making: a second checkout of a repository, in a folder of its own
 // inside the repository, on a git branch of its own. A conversation that works in one changes
 // that copy and not the folder the person works in, until its work is merged back.
@@ -179,6 +180,49 @@ export function readNameStatus(text: string): ChangedFile[] {
   return files
 }
 
+/** A worktree as git knows it. The main folder of the repository is the first of them. */
+export interface KnownWorktree {
+  /** Its folder, as git names it: where it really lies, and with forward slashes on Windows as well. */
+  path: string
+  /** Locked (`git worktree lock`): what was written then, empty where nothing was. Null where it is not, as far as git tells. */
+  lock: string | null
+  /** The commit that it is at, where it is on no git branch. Null where it is on one, and empty where git could not tell. */
+  head: string | null
+}
+
+/** What git writes a letter or a sign for, after a backslash. It writes any other that does not show by its number, in three digits from 0 to 7. */
+const WRITTEN: Readonly<Record<string, string>> = { a: '\x07', b: '\b', f: '\f', n: '\n', r: '\r', t: '\t', v: '\v' }
+/** Text as git writes it on one line: in quotes where something in it could be taken for something else, and as it is otherwise. */
+const unquoted = (text: string): string =>
+  /^".*"$/.test(text) ? text.slice(1, -1).replace(/\\([0-7]{3}|.)/g, (_all, code: string) => WRITTEN[code] ?? (code.length > 1 ? String.fromCharCode(parseInt(code, 8)) : code)) : text
+
+/**
+ * Reads `git worktree list --porcelain`: some lines for each worktree, the first of which names its
+ * folder. With `-z` each line ends with a NUL. Git before 2.36 only ends them as lines, and writes
+ * in quotes what a person wrote as they locked one, where that takes more than one line, for one.
+ */
+export function readWorktreeList(text: string, end: '\0' | '\n'): KnownWorktree[] {
+  const known: KnownWorktree[] = []
+  let at = ''
+  for (const line of text.split(end)) {
+    const last = known.at(-1)
+    if (line.startsWith('worktree ')) {
+      known.push({ path: line.slice('worktree '.length), lock: null, head: '' })
+      at = ''
+    } else if (last && (line === 'locked' || line.startsWith('locked '))) {
+      last.lock = (end === '\n' ? unquoted : String)(line.slice('locked '.length)).trim()
+    } else if (/^HEAD [0-9a-f]+$/.test(line)) {
+      // There are only zeros where git could not read it.
+      at = line.slice('HEAD '.length).replace(/^0+$/, '')
+    } else if (last && line === 'detached') {
+      last.head = at
+    } else if (last && (line === 'bare' || line.startsWith('branch '))) {
+      last.head = null
+    }
+  }
+  return known
+}
+
 /**
  * How a worktree is one no more. Its folder is `missing`: deleted by hand, or moved away, and
  * what was changed in it and not committed went with it. Or the folder is `left`: it is still
@@ -234,10 +278,13 @@ export type MergeOutcome =
   | { kind: 'conflict'; files: string[] }
   /**
    * These files of the main folder are changed and not committed, or lie where the merge would
-   * put a new file (also ones git ignores, which it would write over without a word), and the
-   * merge would write over them. Nothing was changed.
+   * put something else (also ones git ignores, which it would write over without a word), and the
+   * merge would write over them, or delete them. One that ends with `/` is a whole folder. Nothing
+   * was changed.
    */
   | { kind: 'blocked'; files: string[] }
+  /** Files would go in folders of the main folder that are links (`LINKED_FOLDER`). Nothing was changed. */
+  | { kind: 'linked'; folders: string[] }
   /**
    * A merge begun in the worktree is not finished: `files` still hold its marks, and `undecided`
    * are in conflict without marks to go by (a binary file, a file one side deleted) and are as the
@@ -334,12 +381,37 @@ export type UndoOutcome =
   | { kind: 'moved' }
   /** Changes of the main folder that are not committed are in the way; `detail` is what git said. */
   | { kind: 'blocked'; detail: string }
+  /**
+   * What was never committed there, or cannot be told, lies at places that this needs: git would
+   * write over it, or delete it. One that ends with `/` is a whole folder.
+   */
+  | { kind: 'inTheWay'; files: string[] }
+  /** Files would come back or go in folders that are links (`LINKED_FOLDER`). */
+  | { kind: 'linked'; folders: string[] }
+
+/**
+ * What is said of folders that git keeps files in and that are links, where a file in one of them
+ * would come or go. What to do then comes after it. To move the link out of the way would not do:
+ * to git, all files in the folder would be deleted.
+ */
+export const LINKED_FOLDER =
+  "git 可能会把文件写到链接指向的位置，也可能在删掉里面的文件时，把链接也一起删掉。链接没了以后，文件夹里其他提交过的文件会显示为“已删除”，下一次提交就会把它们也删掉，所以不要只移走链接。先把链接换成真正的文件夹，里面放上同样的文件，"
 
 /** How removing a worktree ended. */
 export type RemoveOutcome =
   | { kind: 'removed' }
-  /** It holds work the main folder does not have, and was not told to throw that away. */
-  | { kind: 'unmerged'; files: number; commits: number }
+  /**
+   * It holds work the main folder does not have, and was not told to throw that away. `unseen`:
+   * so many of the files are ones that git was told not to look at, and that are changed or may
+   * be. They are in no list of changes, and are not merged. Left out where there are none.
+   * `modules`: it holds something of modules, which are not looked into. It can be all there is.
+   * `missed`: so many of the files are ones that git does not find, or folders that cannot be
+   * looked into, and `first` is one of them. They are in no list of changes, and are not merged
+   * either. Left out where there are none. `uncounted`: git keeps the refs of its repository in a
+   * table (reftable), so the commits that refs of the worktree alone name were not counted; there
+   * may be some that are only there. It can be all there is.
+   */
+  | { kind: 'unmerged'; files: number; commits: number; unseen?: number; modules?: true; uncounted?: true; missed?: Missed }
   /**
    * Its folder is what was left of it (`GoneFolder`), and still holds files: git knows nothing of
    * them, so which of them are changes nobody can tell, and they go only on the person's yes.
@@ -358,15 +430,92 @@ export type RemoveOutcome =
    * where they wrote nothing. Nothing was changed.
    */
   | { kind: 'locked'; reason: string }
+  /**
+   * Another conversation, `by`, works in it too, as far as anybody can tell (main/worktree-users.ts).
+   * So it stays, its git branch included, whatever was said to throwing work away, and goes with
+   * the last of them. Nothing of it was looked at or changed.
+   */
+  | { kind: 'used'; by: TreeUser }
+  /**
+   * Nobody can tell what it holds (`Unchecked`). Nothing was looked at or changed, also where it
+   * was told to throw work away: that was said of a worktree that could be looked at. On the
+   * person's yes to this, the conversation alone is deleted, and the worktree stays wherever it is.
+   */
+  | Unchecked
+
+/** A repository that is not looked at, so that nobody can tell what its worktrees hold. */
+export interface Unchecked {
+  kind: 'unchecked'
+  /**
+   * `missing`: its folder is not there. It was deleted, renamed or moved away, or it cannot be
+   * reached right now: a drive that is not connected, a computer that does not answer.
+   * `moved`: the folder leads somewhere else than where the person said yes to it
+   * (main/folder-trust.ts), and nothing is to be looked at there.
+   * `no-repo`: the folder is there, and is no main folder of a repository any more. Its `.git` was
+   * deleted or moved away, or another folder lies there by now. Git, run there, would find a
+   * repository around it, if there is one, and answer and act for that one.
+   */
+  why: 'missing' | 'moved' | 'no-repo'
+  /** Its folder, as it was chosen. */
+  repo: string
+}
+
+/** A conversation that works in a worktree, as the person is told of it. */
+export interface TreeUser {
+  id: string
+  /** What it is called. Empty for a new one whose worktree is being made, and which has no name yet. */
+  title: string
+  archived?: true
+  /** It does not say that the folder it works in is a worktree, which does not go with it then. */
+  folderOnly?: true
+}
+
+/** Which conversation that is, in the words the person is told. */
+export const userText = ({ title, archived }: { title: string; archived?: boolean }): string => (title ? ui('会话“{0}”{1}', title, archived ? ui('（已归档）') : '') : ui('一个正在新建的会话'))
+
+/** A worktree that stayed as its conversation was deleted, and another conversation that works in it. */
+export interface LeftTree {
+  name: string
+  by: TreeUser
+}
 
 /** What keeps a worktree from going with its conversation unasked: the person is asked first. */
-export type Kept = Extract<RemoveOutcome, { kind: 'unmerged' | 'left' | 'locked' }>
+export type Kept = Extract<RemoveOutcome, { kind: 'unmerged' | 'left' | 'locked' | 'unchecked' }>
+
+/** What the person is told of files that git was told not to look at: nothing where there are none. */
+export const unseenText = (unseen: number | undefined): string =>
+  unseen ? ui('其中 {0} 个文件已标记为不让 git 检查改动（assume-unchanged 或 skip-worktree）：它们改过，或者查不出有没有改过。应用的状态里看不到它们，合并也不会带上。', unseen) : ''
+
+/** Files that git does not find, or folders that cannot be looked into: how many, and the path of one of them. */
+export interface Missed {
+  files: number
+  first: string
+}
+
+/** What else the person is told where some of the files are such (`missed`). Empty where none are. */
+export const missedText = (missed: Missed | undefined): string =>
+  missed
+    ? ui('其中 {0} 个 git 看不到，比如「{1}」。可能是路径太长、文件夹名以点或空格结尾、名字里有坏掉的字符、文件夹打不开，或者它就叫 .git。应用的状态里没有它们，合并也不会带上。', missed.files, missed.first)
+    : ''
+
+/** What the person is told of modules in a worktree, which are not looked into. */
+export const MODULES_HELD = "子模块的内容，或者已经暂存的子模块改动。应用不检查子模块，里面可能有还没提交或推送的改动。"
+
+/**
+ * What the person is told where git keeps refs in a table (`uncounted`): right after the name of
+ * the worktree, and after what else is said of it.
+ */
+export const REFS_UNCOUNTED = "所在的仓库用 reftable 保存 git 引用，应用数不到只属于这个 worktree 的引用（例如 bisect、rebase 留下的）指着哪些提交，可能有只在这里的提交。"
+export const REFS_UNCOUNTED_TOO = "它所在的仓库用 reftable 保存 git 引用，应用数不到只属于这个 worktree 的引用（例如 bisect、rebase 留下的）指着哪些提交，可能有只在这里的提交。"
 
 /** As many files as are counted in what was left of a worktree: enough to say that there are some. */
 export const LEFT_COUNTED = 1000
 
 /** How many files are left in such a folder, in words: where the count stopped (`LEFT_COUNTED`), at least that many. */
-export const leftFiles = (files: number): string => (files >= LEFT_COUNTED ? `${LEFT_COUNTED} 个以上的文件` : `${files} 个文件`)
+export const leftFiles = (files: number): string => {
+  if (files >= LEFT_COUNTED) return ui('{0} 个以上的文件', LEFT_COUNTED)
+  return files === 1 ? ui('1 个文件') : ui('{0} 个文件', files)
+}
 
 /**
  * What the person is told where a conversation is not deleted because its worktree is still there
@@ -376,16 +525,116 @@ export const leftFiles = (files: number): string => (files >= LEFT_COUNTED ? `${
  * workspace was to be deleted, which is then what is deleted after.
  */
 export function notAllowedText(name: string, title?: string): string {
-  const who = title === undefined ? '这个会话' : `会话“${title}”`
-  const then = title === undefined ? '再删除' : '再删除这个工作区'
-  return `${who}在 worktree「${name}」里进行，删掉它要运行 git，而你在设置里收回了对这个仓库的允许。打开这个会话，在输入框上面那条栏里点“允许运行 git…”，${then}。`
+  const who = title === undefined ? ui('这个会话') : ui('会话“{0}”', title)
+  const then = title === undefined ? ui('再删除') : ui('再删除这个工作区')
+  return ui('{0}在 worktree「{1}」里进行，删掉它要运行 git，而你在设置里收回了对这个仓库的允许。打开这个会话，在输入框上面那条栏里点“允许运行 git…”，{2}。', who, name, then)
+}
+
+/** As many worktrees as are named in the question before a workspace goes. */
+const NAMED_IN_QUESTION = 5
+
+/** Quote each name intact and keep the original Chinese list punctuation. */
+function namedWorktrees(names: readonly string[]): string {
+  const quoted = names.slice(0, NAMED_IN_QUESTION).map((name) => ui('「{0}」', name))
+  return quoted.join(currentUiLanguage() === 'en' ? ', ' : '') + (names.length > NAMED_IN_QUESTION ? ui(' 等') : '')
+}
+
+/**
+ * What the person is asked before a conversation is deleted while nobody can tell what its
+ * worktree holds (`Unchecked`): its title, its text, what a yes does and what then stays where,
+ * what to do instead, and the yes. Asked once for all the conversations that go with a workspace as well: `names` are then
+ * their worktrees, and `sessions` is how many conversations go with it in all.
+ */
+export function uncheckedWords(
+  { why, repo }: Unchecked,
+  names: readonly string[],
+  sessions?: number
+): { title: string; text: string; note: string; hint: string; yes: string } {
+  const one = sessions === undefined
+  const named = namedWorktrees(names)
+  const whose = one ? ui('这个会话在 worktree{0}里进行', named)
+    : names.length === 1 ? ui('这个工作区里有 1 个会话在 worktree 里进行（{0}）', named)
+    : ui('这个工作区里有 {0} 个会话在 worktree 里进行（{1}）', names.length, named)
+  // A workspace can contain just one worktree. English agrees with its count here.
+  const singular = one || (names.length === 1 && currentUiLanguage() === 'en')
+  const its = singular ? ui('它的') : ui('它们的')
+  const held = ui('{0} 里有没有还没合并的改动', singular ? ui(' worktree') : ui('这些 worktree'))
+  const said: Record<Unchecked['why'], { text: string; hint: string }> = {
+    missing: {
+      text: ui('{0}，但现在找不到{1}仓库：{2}。仓库可能被删掉、改了名字或者移走了，也可能是所在的磁盘或网络位置连不上，所以没法检查{3}。', whose, its, repo, held),
+      hint: ui('如果只是磁盘或网络位置没连上，先取消，连上以后再删除，应用就会照常检查。')
+    },
+    moved: {
+      text: ui('{0}，但去{1}仓库（{2}）的路上有链接，而你还没有信任它现在通向的位置。应用没有去看那里，所以不知道{3}。', whose, its, repo, held),
+      hint: ui('如果是你自己移动了仓库，先取消，在{0}里发一条消息，看过现在的位置并选择信任，再删除，应用就会照常检查。', one ? ui('这个会话') : ui('其中一个会话'))
+    },
+    'no-repo': {
+      text: ui('{0}，但{1}仓库（{2}）已经不是原来的 git 仓库了：里面的 .git 被删掉或移走了，或者那里换成了别的文件夹。所以没法检查{3}。', whose, its, repo, held),
+      hint: ui('如果只是暂时移走了 .git 或这个文件夹，先取消，放回去以后再删除，应用就会照常检查。')
+    }
+  }
+  // Where they lie in the repository, wherever that is by now.
+  const stays = singular
+    ? ui('worktree 要是还在，会留在仓库里的 .starbench/worktrees/{0}，它的 git 分支是 {1}', names[0], branchOf(names[0]))
+    : ui('这些 worktree 要是还在，会留在仓库里的 .starbench/worktrees，它们的 git 分支叫 {0}', branchOf(ui('名字')))
+  return {
+    title: one ? ui('只删除这个会话吗？') : ui('删除工作区和里面的会话吗？'),
+    ...said[why],
+    note: ui('确认后只删除{0}，不能恢复。磁盘上的文件都不会动：{1}，以后要你自己用 git 处理。', one ? ui('这个会话') : ui('工作区和它列出的 {0} 个会话', sessions), stays),
+    yes: one ? ui('只删除会话') : ui('删除工作区和会话')
+  }
+}
+
+/**
+ * What the person is told where a conversation is not deleted because nobody can tell what its
+ * worktree holds (`Unchecked`), and they were not asked about that yet.
+ */
+export function uncheckedText({ why, repo }: Unchecked, name: string): string {
+  const held = ui(' worktree「{0}」里有没有还没合并的改动', name)
+  const said: Record<Unchecked['why'], string> = {
+    missing: ui('现在找不到这个会话的仓库（{0}），没法检查{1}。', repo, held),
+    moved: ui('去这个会话的仓库（{0}）的路上有链接，而你还没有信任它现在通向的位置，所以没有检查{1}。', repo, held),
+    'no-repo': ui('这个会话的仓库（{0}）已经不是原来的 git 仓库了，没法检查{1}。', repo, held)
+  }
+  return ui('{0}从这个会话自己的菜单里删除它：那里会问你要不要只删除会话。', said[why])
+}
+
+/**
+ * What they are told where they said yes to deleting a conversation and leaving its worktree, and
+ * that can be looked at again by now: what it holds is theirs to know before it stays behind.
+ * `title` is as for `notAllowedText`.
+ */
+export function checkedAgainText(name: string, title?: string): string {
+  const whose = title === undefined ? ui('这个会话') : ui('会话“{0}”', title)
+  return ui('{0}的仓库现在又能检查了，所以什么都没有删除。先取消，再删除一次，应用会照常检查 worktree「{1}」。', whose, name)
+}
+
+/**
+ * What the person is told once conversations were deleted and worktrees of theirs stayed, since
+ * other conversations work in them too (`used`). `left` has one or more of them. It names one of
+ * the conversations, and one that its worktree will not go with (`folderOnly`).
+ */
+export function leftNotice(left: readonly LeftTree[]): { title: string; text: string } {
+  const names = namedWorktrees(left.map(({ name }) => name))
+  const [first] = left
+  const why = left.length === 1 ? ui('{0}也在用它', userText(first.by)) : ui('还有别的会话在用它们，例如{0}在用「{1}」', userText(first.by), first.name)
+  const its = left.length === 1 ? ui('它') : ui('它们')
+  const goes = left.some(({ by }) => !by.folderOnly) ? ui('用{0}的会话都删除之后，worktree 才会一起删掉，里面有还没合并的改动时会先问你。', its) : ''
+  const alone = left.find(({ by }) => by.folderOnly)
+  const stays = alone
+    ? ui('{0}里没有记下「{1}」是 worktree（旧版本的应用保存会话时会漏掉），所以删除那个会话时不会一起删掉它。不再需要它时，在仓库的文件夹里打开终端，用 git worktree remove 删除。', userText(alone.by), alone.name)
+    : ''
+  return {
+    title: ui('worktree{0}还留着', names),
+    text: ui('{0}，所以这次只删除了会话，没有动 worktree 和{1}的 git 分支。{2}{3}', why, its, goes, stays)
+  }
 }
 
 /**
  * What the person is told where git was not found on this computer, in the language of the app:
  * the same wherever it is said, when git is refused (main/git.ts) and on the Worktree switch.
  */
-export const GIT_MISSING = '没有找到 git。安装 Git，并确认 git.exe 所在的文件夹在 PATH 里，然后重新启动 StarBench。'
+export const GIT_MISSING = "没有找到 git。安装 Git，并确认 git.exe 所在的文件夹在 PATH 里，然后重新启动 StarBench。"
 
 /** Which side of a merge a file keeps: the worktree's own commits, or the main folder's. */
 export type MergeSide = 'worktree' | 'main'
@@ -492,7 +741,8 @@ export interface WorktreeApi<Told = unknown> {
   /**
    * Takes the worktree of a conversation away, before the conversation itself is deleted. One that
    * holds work the main folder does not have is left alone and told of, unless `discard` says to
-   * throw that work away. Resolves with `removed` for a conversation that works in none.
+   * throw that work away. So is one that another conversation works in, whatever `discard` says.
+   * Resolves with `removed` for a conversation that works in none.
    */
   remove(sessionId: string, opts?: { discard?: boolean }): Promise<RemoveOutcome>
 }

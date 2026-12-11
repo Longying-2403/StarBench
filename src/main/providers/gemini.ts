@@ -31,12 +31,18 @@
 // beside the page reads' own parts. A key of the free tier gets a 429 for any request with the
 // search (see `explained`).
 
+import { redirectNotice } from './redirect.ts'
 import type { ChatMessage, EffortLevel, ModelChoice, ModelInfo, ToolCall, WebActivity } from '../../shared/types.ts'
 import { isGemini } from '../../shared/types.ts'
+import { ui } from '../../shared/ui-text.ts'
+import { cutAt } from '../../shared/well-formed.ts'
+import { forInterface, InterfaceError } from '../interface-language.ts'
 import type { ToolDefinition } from '../tools.ts'
 import { DocumentsRefused, ImagesRefused, carriesDocuments, carriesImages, refusesDocuments, refusesImages, userDocuments, userImages } from './attachments.ts'
 import { isErrorResult, newReply, replayOf, searchNote, userText, withSearchNote, withToolResults } from './history.ts'
+import { hiding } from './secrets.ts'
 import { newCallId } from './tool-text.ts'
+import { ProviderFailure, stopReason } from './types.ts'
 import type { AssistantMessage, Connection, ModelReply, ModelRequest, ProviderAdapter } from './types.ts'
 import { WebLog, geminiActivity, geminiEarlierSearch, geminiGrounding, geminiPagesRead, geminiTitledReads, geminiWithPages } from './web-search.ts'
 
@@ -156,12 +162,12 @@ const headersOf = (connection: Pick<Connection, 'apiKey'>): Record<string, strin
 })
 
 /** An error the service reported: its words, with the HTTP status and Google's name for the kind of error. */
-export class GeminiError extends Error {
+export class GeminiError extends ProviderFailure {
   readonly status?: number
   /** How long the service asked to be left alone before the request is made again, in milliseconds. */
   readonly wait?: number
-  constructor(message: string, status?: number, wait?: number) {
-    super(message)
+  constructor(message: string, status?: number, wait?: number, pageMessage?: string) {
+    super(message, pageMessage)
     this.status = status
     this.wait = wait
   }
@@ -182,12 +188,14 @@ function failureFrom(error: unknown, httpStatus?: number): GeminiError {
   const status = httpStatus ?? (typeof said.code === 'number' ? said.code : undefined)
   const kind = textOf(said.status)
   const detail = [status ? `HTTP ${status}` : '', kind ?? ''].filter(Boolean).join(' ')
-  const message = textOf(said.message) ?? 'The service reported that the request failed.'
-  return new GeminiError(detail ? `${message} (${detail})` : message, status, retryDelay(said))
+  const saidText = textOf(said.message)
+  const fallback = 'The service reported that the request failed.'
+  const suffix = detail ? ` (${detail})` : ''
+  return new GeminiError((saidText ?? fallback) + suffix, status, retryDelay(said), saidText ? undefined : forInterface(() => ui(fallback)) + suffix)
 }
 
-/** What a refused request said, from the body of the refusal: Google's `{ error: … }`, or whatever text there is. */
-async function failureOf(response: Response): Promise<GeminiError> {
+/** What a refused request said, from the body of the refusal: Google's `{ error: … }`, or the beginning of whatever text there is. */
+async function failureOf(response: Response, connection: Pick<Connection, 'apiKey'>): Promise<GeminiError> {
   const raw = await response.text().catch(() => '')
   let body: unknown
   try {
@@ -198,8 +206,11 @@ async function failureOf(response: Response): Promise<GeminiError> {
   // Asked for a stream in its other form, the service answers with a list that holds the error.
   const first = Array.isArray(body) ? body[0] : body
   if (isBag(first) && isBag(first.error)) return failureFrom(first.error, response.status)
-  const said = raw.trim().slice(0, 300) || response.statusText || 'The service reported that the request failed.'
-  return new GeminiError(`${said} (HTTP ${response.status})`, response.status)
+  // Without the key first: what is left of one that is cut would not be known as the key any more.
+  const said = cutAt(hiding(connection)(raw.trim()), 300) || response.statusText
+  const fallback = 'The service reported that the request failed.'
+  const suffix = ` (HTTP ${response.status})`
+  return new GeminiError((said || fallback) + suffix, response.status, undefined, said ? undefined : forInterface(() => ui(fallback)) + suffix)
 }
 
 /**
@@ -211,26 +222,17 @@ async function failureOf(response: Response): Promise<GeminiError> {
 function redirected(response: Response, url: string): GeminiError | null {
   const moved = response.type === 'opaqueredirect' || (response.status >= 300 && response.status < 400 && response.status !== 304)
   if (!moved) return null
-  let to = ''
-  try {
-    to = new URL(response.headers.get('location') ?? '', url).origin
-  } catch {
-    to = ''
-  }
-  const where = to && to !== 'null' ? ` to ${to}` : ' elsewhere'
-  return new GeminiError(
-    `The service sent the request on${where} (HTTP ${response.status}). StarBench does not follow it there with the API key; if that is the right address, enter it in Settings.`,
-    response.status
-  )
+  const notice = redirectNotice(response.status, response.headers.get('location'), url)
+  return new GeminiError(notice.message, response.status, undefined, notice.page)
 }
 
 async function getJson(connection: Pick<Connection, 'apiKey'>, url: string): Promise<Bag> {
   const response = await fetch(url, { headers: headersOf(connection), redirect: 'manual', signal: AbortSignal.timeout(TIMEOUT_MS) })
   const moved = redirected(response, url)
   if (moved) throw moved
-  if (!response.ok) throw await failureOf(response)
+  if (!response.ok) throw await failureOf(response, connection)
   const body: unknown = await response.json()
-  if (!isBag(body)) throw new Error('The service did not answer with what was asked for.')
+  if (!isBag(body)) throw new InterfaceError(() => ui('The service did not answer with what was asked for.'))
   return body
 }
 
@@ -418,7 +420,7 @@ const readEvent = (data: string): unknown => {
   try {
     return JSON.parse(data)
   } catch {
-    throw new Error('The service sent a piece of the reply that could not be read.')
+    throw new InterfaceError(() => ui('The service sent a piece of the reply that could not be read.'))
   }
 }
 
@@ -480,7 +482,7 @@ async function attempt(request: ModelRequest, message: AssistantMessage, refused
   })
   const moved = redirected(response, url)
   if (moved) throw moved
-  if (!response.ok || !response.body) throw await failureOf(response)
+  if (!response.ok || !response.body) throw await failureOf(response, connection)
   // Taken without the level it had turned down: it is known now that the level was all that was wrong.
   if (refused !== undefined) request.onEffortRefused?.(refused)
 
@@ -588,18 +590,21 @@ async function attempt(request: ModelRequest, message: AssistantMessage, refused
   if (usage !== undefined) probe?.usage(usage)
   if (finish) probe?.finished(finish)
   if (!finish) {
-    if (blocked) return { message, stopped: `The service declined this request (${blocked}).` }
-    throw new Error('The connection to the service ended before the reply was complete.')
+    if (blocked) return { message, ...stopReason('The service declined this request ({0}).', blocked) }
+    throw new InterfaceError(() => ui('The connection to the service ended before the reply was complete.'))
   }
   if (OUT_OF_ROOM.has(finish)) {
     return {
       message,
-      stopped: calls.length
+      ...stopReason(calls.length
         ? 'The model ran out of output space in the middle of a tool call, so the call was not run.'
-        : 'The model ran out of output space before it finished.'
+        : 'The model ran out of output space before it finished.')
     }
   }
-  if (!FINISHED.has(finish)) return { message, stopped: `The service ended the reply early (${finish}${finishText ? `: ${finishText}` : ''}).` }
+  if (!FINISHED.has(finish)) {
+    const reason = finishText ? stopReason('The service ended the reply early ({0}: {1}).', finish, finishText) : stopReason('The service ended the reply early ({0}).', finish)
+    return { message, ...reason }
+  }
   if (calls.length) message.tool_calls = calls
   if (message.origin) message.origin.replay = { parts, calls: calls.map((call) => call.id) } satisfies Replay
   return { message }
@@ -635,7 +640,7 @@ function pauseBefore(err: unknown, tries: number): number | undefined {
 function explained(err: unknown, connection: Connection): unknown {
   if (!(err instanceof GeminiError) || err.status !== 429 || !connection.webSearch) return err
   const hint = "If this key is on Google's free tier: Gemini 3 and later cannot use Google Search there, only with a paid-tier key. Switch web search off and send again."
-  return new GeminiError(`${err.message} ${hint}`, err.status, err.wait)
+  return new GeminiError(`${err.message} ${hint}`, err.status, err.wait, `${err.pageMessage ?? err.message} ${forInterface(() => ui(hint))}`)
 }
 
 /**
@@ -699,7 +704,7 @@ export const geminiAdapter: ProviderAdapter = {
           asked = { ...asked, connection: { ...asked.connection, reasoningEffort: 'default' } }
           continue
         }
-        const wait = shown ? undefined : pauseBefore(err, tries++)
+        const wait = shown || asked.once ? undefined : pauseBefore(err, tries++)
         if (wait === undefined) throw explained(err, asked.connection)
         await pause(wait, asked.signal)
         if (asked.signal.aborted) return { message }

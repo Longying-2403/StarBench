@@ -73,7 +73,7 @@ test('a link that leads nowhere is not written through', async (t) => {
 test('links that stay inside the workspace, and files not made yet, work as before', async (t) => {
   const { workspace } = await linkedWorkspace(t)
   const run = toolsIn(workspace)
-  assert.equal(await run('read_file', { path: 'alias/a.txt' }), '1\tinside\n2\t')
+  assert.equal(await run('read_file', { path: 'alias/a.txt' }), '1\tinside\n[EOF]')
   assert.match(await run('list_dir', { path: 'alias' }), /^a\.txt$/)
   assert.match(await run('edit_file', { path: 'alias/a.txt', old_string: 'inside', new_string: 'changed' }), /^Replaced 1 occurrence/)
   assert.equal(await readFile(path.join(workspace, 'src', 'a.txt'), 'utf8'), 'changed\n')

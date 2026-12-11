@@ -165,7 +165,7 @@ test('Gemini: the summary of its thinking, a call with its signature, the result
   assert.deepEqual(out.errors, [])
   assert.equal(out.reasoning, '**Reading**\n\nI need the file.')
   assert.equal(out.text, 'It says hello.')
-  assert.deepEqual(out.toolResults, ['1\thello from the file'])
+  assert.deepEqual(out.toolResults, ['1\thello from the file\n[EOF]'])
 
   const [first, second] = service.posts()
   assert.equal(first.url, '/models/model-x:streamGenerateContent?alt=sse')
@@ -189,7 +189,7 @@ test('Gemini: the summary of its thinking, a call with its signature, the result
         { functionCall: { id: 'fc1', name: 'read_file', args: { path: 'a.txt' } }, thoughtSignature: 'SIG1' }
       ]
     },
-    { role: 'user', parts: [{ functionResponse: { name: 'read_file', id: 'fc1', response: { output: '1\thello from the file' } } }] }
+    { role: 'user', parts: [{ functionResponse: { name: 'read_file', id: 'fc1', response: { output: '1\thello from the file\n[EOF]' } } }] }
   ])
   const call = messages[1] as Assistant
   assert.deepEqual(call.tool_calls, [{ id: 'fc1', name: 'read_file', arguments: '{"path":"a.txt"}' }])
@@ -396,7 +396,7 @@ test('pages named with the answer, a step after a search that ended in a call, g
   const messages: ChatMessage[] = [{ role: 'user', content: 'read a.txt, and look up electron' }]
   const out = await asGoogle(service, () => turn(connection({ webSearch: true, model: 'gemini-3.5-flash-lite' }, OFFICIAL), messages))
   assert.deepEqual(out.errors, [])
-  assert.deepEqual(out.toolResults, ['1\thello from the file'])
+  assert.deepEqual(out.toolResults, ['1\thello from the file\n[EOF]'])
 
   // The step that searched keeps what it was told; the answer tells the same search with its pages,
   // and with what the search said itself: both queries, and the suggestions that came with it.
@@ -585,7 +585,7 @@ test('a call Gemini gave no id keeps the one the app gave it, and its result goe
   const id = call.tool_calls![0].id
   assert.ok(id)
   assert.deepEqual(call.origin?.replay, { parts: [{ functionCall: { name: 'read_file', args: { path: 'a.txt' } } }], calls: [id] })
-  assert.deepEqual(service.posts()[1].body.contents.at(-1), { role: 'user', parts: [{ functionResponse: { name: 'read_file', response: { output: '1\thello from the file' } } }] })
+  assert.deepEqual(service.posts()[1].body.contents.at(-1), { role: 'user', parts: [{ functionResponse: { name: 'read_file', response: { output: '1\thello from the file\n[EOF]' } } }] })
 })
 
 test('how hard the model thinks: a level by name from Gemini 3 on, a number of tokens before; nothing for one that does not think', () => {
@@ -1024,7 +1024,7 @@ test('a level of thinking the model does not take is left out at once: the perso
     onEffortRefused: () => takenBack++
   })
   assert.deepEqual(done.errors, [], 'the refusal does not stop the conversation')
-  assert.deepEqual(done.toolResults, ['1\thello from the file'])
+  assert.deepEqual(done.toolResults, ['1\thello from the file\n[EOF]'])
   assert.equal(done.text, 'It says hello.')
   // Asked again without the level, and the next step of the turn does not name it either.
   assert.deepEqual(service.posts().map(levelOf), ['minimal', '(none)', '(none)'])

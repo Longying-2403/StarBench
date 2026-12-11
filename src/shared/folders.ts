@@ -1,6 +1,6 @@
 // Folder paths as the app compares and shows them. Used by both the main process and the page.
 
-import type { SessionSummary } from './types.ts'
+import type { ListedWorkspace, SessionSummary } from './types.ts'
 import { projectFolder } from './worktree.ts'
 
 /**
@@ -50,8 +50,18 @@ export interface WorkspaceGroup {
  * goes by the name the person gave its workspace, where `names` holds one. A session that works
  * in a worktree of a repository stands with the repository's (`projectFolder`): a worktree is no
  * workspace of its own.
+ *
+ * A workspace of `listed` is placed by when it came into the list, as if that were a session of
+ * it: one that no session stands in is a group with none, and one with sessions stands by the
+ * later of the two. A conversation moved into a workspace just added to the list so leaves the
+ * workspace where it was.
  */
-export function groupByWorkspace(sessions: readonly SessionSummary[], windows: boolean, names?: Readonly<Record<string, string>>): WorkspaceGroup[] {
+export function groupByWorkspace(
+  sessions: readonly SessionSummary[],
+  windows: boolean,
+  names?: Readonly<Record<string, string>>,
+  listed: readonly ListedWorkspace[] = []
+): WorkspaceGroup[] {
   const groups = new Map<string, WorkspaceGroup>()
   for (const session of sessions) {
     const folder = projectFolder(session)
@@ -63,5 +73,16 @@ export function groupByWorkspace(sessions: readonly SessionSummary[], windows: b
     }
     group.sessions.push(session)
   }
-  return [...groups.values()]
+  /** When each listed workspace came into the list, by its key. */
+  const listedAt = new Map<string, number>()
+  for (const { folder, at } of [...listed].sort((a, b) => b.at - a.at)) {
+    const key = folderKey(folder, windows)
+    if (!key || listedAt.has(key)) continue
+    listedAt.set(key, at)
+    if (!groups.has(key)) groups.set(key, { key, workspace: folder, name: workspaceName(folder, names, windows), sessions: [] })
+  }
+  /** When a group was last gone on with: its most recent session, or when it came into the list, whichever is later. */
+  const since = (group: WorkspaceGroup): number => Math.max(group.sessions[0]?.updatedAt ?? 0, listedAt.get(group.key) ?? 0)
+  // A stable sort: groups made of sessions alone stay in the order of their sessions.
+  return [...groups.values()].sort((a, b) => since(b) - since(a))
 }

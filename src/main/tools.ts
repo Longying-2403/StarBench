@@ -2,15 +2,24 @@
 // Electron or the plugin kernel, so it can be exercised from a plain Node script.
 
 import { spawn } from 'node:child_process'
+import type { ChildProcess } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { Worker } from 'node:worker_threads'
-import { runsOnItsOwnPart } from '../shared/permissions.ts'
+import { TOOL_REGISTRATION_CHANGED, runsOnItsOwnPart } from '../shared/permissions.ts'
 import { cutAt } from '../shared/well-formed.ts'
-import { APP_FOLDER } from '../shared/worktree.ts'
+import { APP_FOLDER, worktreeOfFolder } from '../shared/worktree.ts'
 import type { ToolAccess } from '../shared/permissions.ts'
+import type { MemoryEntry } from '../shared/memory.ts'
 import { decodeOutput } from './decode.ts'
-import { system32, windowsPowerShell } from './program-path.ts'
+import { foldersTo, linkAmong, withGitSetting } from './git.ts'
+import type { Link } from './git.ts'
+import { LOOKED_AT_BYTES, notTextKind, notTextResult } from './not-text.ts'
+import { PATH_ONLY, system32, windowsPowerShell } from './program-path.ts'
+import { readFilePage } from './read-file.ts'
+import { writeWorkspaceFile } from './workspace-write.ts'
+import { NotFollowed, NotWhole, asWritten, follow, leadsThere, leadsTo, within } from './real-path.ts'
 
 const MAX_OUTPUT_CHARS = 30_000
 /** Command output beyond this is dropped while it is still being read. */
@@ -20,6 +29,8 @@ const POWERSHELL_UTF8 = '[Console]::OutputEncoding = [System.Text.Encoding]::UTF
 const MAX_FILE_BYTES = 1_000_000
 const MAX_SEARCH_HITS = 200
 const COMMAND_TIMEOUT_MS = 120_000
+/** How long what a stopped command has written may take to come, once its shell has ended. */
+const LET_GO_MS = 500
 /**
  * Folders a search does not go into: dependencies, build output, and the folder of the app's own
  * in a repository, where the worktrees lie. Each of those is a second copy of the repository, and
@@ -31,6 +42,38 @@ export interface ToolContext {
   workspace: string
   signal: AbortSignal
 }
+
+/**
+ * The folder a conversation works in, and where that is to lead (folder-trust.ts). It is found
+ * out again before each call that works there: a pull can make a link of any folder on the way,
+ * also in the middle of a turn.
+ */
+export interface HeldFolder {
+  workspace: string
+  /**
+   * The place. Null where the person did not say yes to the folder, which was not there as the turn
+   * began: should something come to be there, nothing is done in it.
+   */
+  place: string | null
+}
+
+/**
+ * What a call is made with. A tool of a plugin's, or of an MCP server's, is handed no more of it
+ * than a `ToolContext`. Where `place` is left out, the folder is to lead to its own path.
+ */
+export type CallContext = ToolContext & Partial<Pick<HeldFolder, 'place'>> & {
+  /** Estimated tokens available for this result, so a file read can keep its continuation note. */
+  resultTokens?: number
+  /**
+   * Whether commands can run in the conversation (not where it is view-only), so that read_file,
+   * of a file that is no text, suggests none where none can run. Taken as yes where not told.
+   */
+  commandsRun?: boolean
+  confirmMemory?(current: MemoryEntry, sensitive: boolean): Promise<boolean>
+}
+
+/** The folder a call works in, as it is held. */
+const heldIn = ({ workspace, place }: CallContext): HeldFolder => ({ workspace, place: place === undefined ? workspace : place })
 
 /** What a tool author provides. This shape is the public contract for plugins. */
 export interface ToolSpec {
@@ -129,15 +172,19 @@ function str(args: Record<string, unknown>, key: string): string {
 /** Thrown for a path outside the workspace: as it is written, or by way of a link in it. */
 export class OutsideWorkspace extends Error {}
 
-/** Whether `full` lies in `root`, or is it; both written out in full. */
-function within(root: string, full: string): boolean {
-  const rel = path.relative(root, full)
-  return !rel.startsWith('..') && !path.isAbsolute(rel)
-}
+/** Thrown for any path, where the workspace itself leads somewhere else than it is to (`HeldFolder`). */
+export class StrayedWorkspace extends OutsideWorkspace {}
+
+/**
+ * Thrown for a path in the workspace with a name on it that nothing goes by (`wholeNames`,
+ * real-path.ts), or with a new one that most programs would not find it by (`asWritten`).
+ */
+export class UnusableName extends Error {}
 
 /**
  * Resolves a model-supplied path and refuses anything outside the workspace, as far as the path
- * as it is written tells. Links are not looked at; the tools go by `workspacePath`.
+ * as it is written tells. Links are not looked at: nothing is to be read or written by the path
+ * this gives, and the tools go by `workspacePath`.
  */
 export function resolveInWorkspace(workspace: string, target: string): string {
   const root = path.resolve(workspace)
@@ -146,34 +193,132 @@ export function resolveInWorkspace(workspace: string, target: string): string {
   return full
 }
 
-const notThere = (err: unknown): boolean => {
-  const code = (err as NodeJS.ErrnoException | null)?.code
-  return code === 'ENOENT' || code === 'ENOTDIR'
+/**
+ * The link that one of the folders which lead from a repository to its worktree has become, or the
+ * worktree's own (`linkAmong`, git.ts). They are looked at only where the repository leads where
+ * it is to: behind a link to another computer, that alone would go there. Null for any other folder.
+ */
+async function linkToWorktree({ workspace, place }: HeldFolder): Promise<Link | null> {
+  const windows = process.platform === 'win32'
+  const folder = path.resolve(workspace)
+  const tree = worktreeOfFolder(folder, windows)
+  const due = place === null ? null : worktreeOfFolder(place, windows)
+  if (!tree || !due || !leadsThere(await leadsTo(tree.repo, due.repo), tree.repo, due.repo)) return null
+  return linkAmong(foldersTo(folder))
 }
 
 /**
- * Resolves a model-supplied path like `resolveInWorkspace`, and also refuses one that leads out of
- * the workspace through a link: a symbolic link or a junction in it may point anywhere, and what
- * is read or written through it is read or written there. A path to something not made yet is
- * judged by the deepest folder of it that exists. A link that leads nowhere is refused as well:
- * writing through it would make the file it points to, wherever that is.
+ * Whether the folder of a conversation is there. Throws where it leads somewhere else than it is
+ * to. What lies there is not what the person said yes to: they never said that a model may read
+ * it, let alone work in it. Nothing in the folder is looked at for this. Nor is it told where it
+ * leads: what a link says is for a repository to write.
  */
-export async function workspacePath(workspace: string, target: string): Promise<string> {
-  const full = resolveInWorkspace(workspace, target)
-  const root = await fs.realpath(path.resolve(workspace))
-  for (let at = full; ; at = path.dirname(at)) {
-    let real: string
-    try {
-      real = await fs.realpath(at)
-    } catch (err) {
-      if (!notThere(err) || path.dirname(at) === at) throw err
-      // Not there, unless it is a link whose target is gone.
-      if (await fs.lstat(at).then(() => true, () => false)) throw new OutsideWorkspace(`Path goes through a link that leads nowhere: ${target}`)
-      continue
-    }
-    if (!within(root, real)) throw new OutsideWorkspace(`Path leads outside the workspace through a link: ${target}`)
-    return full
+async function isThereStill(folder: HeldFolder): Promise<boolean> {
+  const { workspace, place } = folder
+  const way = await leadsTo(workspace, place ?? undefined)
+  if (place !== null && leadsThere(way, workspace, place)) return way.kind === 'there'
+  if (way.kind === 'missing' && !way.linked) return false
+  if (place === null) {
+    throw new StrayedWorkspace('The user has not said that a model may read the folder of this conversation, which was not there when this turn began. Nothing is read, written or run there. StarBench asks them when they send their next message.')
   }
+  const link = await linkToWorktree(folder)
+  throw new StrayedWorkspace(
+    link
+      ? `This folder is not the worktree of the conversation any more: ${link.at} has become a link, which leads outside the workspace. Nothing is read, written or run there.`
+      : 'This folder does not lead where it did when the user said that a model may read it: a link on the way to it was put there or changed, or where one leads cannot be told. Nothing is read, written or run there. StarBench shows the user where it leads now, and asks them about it, when they send their next message.'
+  )
+}
+
+/** `isThereStill` for what cannot do without the folder. */
+async function mustBeThere(folder: HeldFolder): Promise<void> {
+  if (!(await isThereStill(folder))) throw new Error(`The folder of this conversation is not there, or cannot be reached at the moment: ${folder.workspace}`)
+}
+
+/** Whether something is at a path, as the system sees it: it goes by every link on the way. */
+async function isThere(full: string): Promise<boolean> {
+  return fs.realpath(full).then(
+    () => true,
+    (err: NodeJS.ErrnoException) => {
+      if (err.code === 'ENOENT' || err.code === 'ENOTDIR') return false
+      throw err
+    }
+  )
+}
+
+/** Where a path a model gave lies in the workspace. */
+interface Place {
+  /** The path as it is written, from the workspace: what it is called, and nothing to go by. */
+  named: string
+  /**
+   * The place it leads to, by a path that has no link in it, seen from the workspace as it was
+   * opened. This is what was looked at, and so it alone is read, written and opened: by the path
+   * as it is written, Windows can go somewhere else than it was followed to (real-path.ts).
+   */
+  at: string
+  /** The names at the end of it that nothing is there by yet. */
+  missing: string[]
+  /** The same place and the workspace, as the system itself writes them: what they are judged by. */
+  real: string
+  root: string
+}
+
+/**
+ * Finds where a model-supplied path lies, and refuses one that leads out of the workspace, as
+ * `resolveInWorkspace` does, or through a link: a symbolic link or a junction in it may point
+ * anywhere, and what is read or written through it is read or written there. The workspace itself
+ * can have become such a link, which is found out before anything in it is looked at
+ * (`isThereStill`). A path to something not made yet is judged by the deepest folder of it that
+ * exists. A link that leads nowhere is refused as well: writing through it would make the file it
+ * points to, wherever that is. And one that leads to another computer is refused before anything
+ * goes there (real-path.ts).
+ *
+ * Once the links are known to stay on this computer, the system has the last word, on the very
+ * path that is used: where it goes by that is in the workspace, and what was found missing is
+ * missing for it as well.
+ */
+async function placeOf(folder: HeldFolder, target: string): Promise<Place> {
+  const opened = path.resolve(folder.workspace)
+  const named = path.relative(opened, resolveInWorkspace(folder.workspace, target))
+  await mustBeThere(folder)
+  const root = await fs.realpath(opened)
+  const found = await follow(path.join(root, named), root).catch((err: unknown) => {
+    if (!(err instanceof NotFollowed)) throw err
+    const why = `Path ${err.message}: ${target}`
+    throw err instanceof NotWhole ? new UnusableName(why) : new OutsideWorkspace(why)
+  })
+  if (found.broken) throw new OutsideWorkspace(`Path goes through a link that leads nowhere: ${target}`)
+  // The links on the way to the workspace are the person's own, and it goes on by the way they
+  // opened it. A link can also have named a place in it in a way that only `realpath` sees through.
+  const at = within(root, found.real) ? path.join(opened, path.relative(root, found.real)) : found.real
+  // This also writes out what the system knows by another name (a short name, a drive letter that
+  // stands for a folder); the promise form of realpath is the system's own, as `fs.realpath.native` is.
+  const real = await fs.realpath(at)
+  if (!within(root, real)) throw new OutsideWorkspace(`Path leads outside the workspace through a link: ${target}`)
+  const { missing } = found
+  for (let count = missing.length; count > 0; count--) {
+    if (await isThere(path.join(at, ...missing.slice(0, count)))) throw new OutsideWorkspace(`Path cannot be followed safely: ${target}`)
+  }
+  return { named, at: path.join(at, ...missing), missing, real: path.join(real, ...missing), root }
+}
+
+/**
+ * Resolves a model-supplied path to the place it leads to, and refuses one that leads out of the
+ * workspace (`placeOf`). What comes back has no link in it, and is what to read, write or open.
+ * `place` is where the workspace itself is to lead (`HeldFolder`).
+ */
+export async function workspacePath(workspace: string, target: string, place: string | null = workspace): Promise<string> {
+  return (await placeOf({ workspace, place }, target)).at
+}
+
+/**
+ * `workspacePath` for what is handed on to another program, with every name below the workspace as
+ * it stands on the disk (`full`): some programs write out short names themselves (`asWritten`,
+ * real-path.ts). The workspace stays as it was opened. `real` is the same place as the system
+ * itself writes it, with no link and no short name at all.
+ */
+export async function wholePath(workspace: string, target: string, place: string | null = workspace): Promise<{ full: string; real: string }> {
+  const { real, root } = await placeOf({ workspace, place }, target)
+  return { full: path.join(path.resolve(workspace), path.relative(root, real)), real }
 }
 
 /**
@@ -181,34 +326,20 @@ export async function workspacePath(workspace: string, target: string): Promise<
  * commands from (`RUNS_ON_ITS_OWN`, shared/permissions.ts): as it is written, by way of a link or
  * a short name (`GIT~1`) in the workspace, or as a second name of a file there (a hard link). What
  * cannot be told is taken to go there: all that hangs on it is that the call is asked about.
+ * `place` is where the workspace itself is to lead, as for the call (`HeldFolder`).
  */
-export async function runsOnItsOwn(workspace: string, target: string): Promise<boolean> {
+export async function runsOnItsOwn(workspace: string, target: string, place: string | null = workspace): Promise<boolean> {
   if (runsOnItsOwnPart(workspace, target) !== null) return true
   try {
-    const full = resolveInWorkspace(workspace, target)
-    // The deepest part that exists, as the system has it: links followed, short names written out
-    // (the promise form of realpath is the system's own, as `fs.realpath.native` is).
-    const rest: string[] = []
-    let at = full
-    let real: string
-    for (;;) {
-      try {
-        real = await fs.realpath(at)
-        break
-      } catch (err) {
-        if (!notThere(err) || path.dirname(at) === at) throw err
-        rest.unshift(path.basename(at))
-        at = path.dirname(at)
-      }
-    }
-    const root = await fs.realpath(path.resolve(workspace))
-    if (runsOnItsOwnPart(root, path.join(real, ...rest)) !== null) return true
+    const { at, missing, real, root } = await placeOf({ workspace, place }, target)
+    if (runsOnItsOwnPart(root, real) !== null) return true
+    if (missing.length > 0) return false
     // A file with a second name may be one of those files under another name.
-    const stat = await fs.stat(full).catch(() => null)
+    const stat = await fs.stat(at).catch(() => null)
     return stat !== null && stat.isFile() && stat.nlink > 1
   } catch (err) {
-    // Outside the workspace the tool refuses the path anyway.
-    return !(err instanceof OutsideWorkspace)
+    // Such a path is refused by the tool anyway.
+    return !(err instanceof OutsideWorkspace || err instanceof UnusableName)
   }
 }
 
@@ -223,12 +354,40 @@ function pathOf(rawArgs: string): string | null {
   }
 }
 
-async function readTextFile(full: string): Promise<string> {
+/** Reads bytes as UTF-8 only where every one of them is. A byte order mark stays in the text, so it is written back with it. */
+const UTF8_ONLY = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
+
+/**
+ * What a file of the workspace says. `utf8` is false where the file is not UTF-8 throughout (GBK,
+ * Big5 or UTF-16, say): `text` then has U+FFFD for each piece that could not be read, and nothing
+ * is to be written back from it.
+ */
+async function readTextFile(full: string): Promise<{ text: string; utf8: boolean }> {
   const stat = await fs.stat(full)
   if (stat.size > MAX_FILE_BYTES) {
     throw new Error(`File is too large to read (${stat.size} bytes, limit ${MAX_FILE_BYTES})`)
   }
-  return fs.readFile(full, 'utf8')
+  const bytes = await fs.readFile(full)
+  try {
+    return { text: UTF8_ONLY.decode(bytes), utf8: true }
+  } catch {
+    return { text: bytes.toString('utf8'), utf8: false }
+  }
+}
+
+/**
+ * The beginning of a file, as far as `notTextKind` looks at it: a file is judged by it whichever part
+ * of it is read, and one of any size is told of without reading the rest.
+ */
+async function headOf(full: string): Promise<Uint8Array> {
+  const file = await fs.open(full, 'r')
+  try {
+    const head = new Uint8Array(LOOKED_AT_BYTES)
+    const { bytesRead } = await file.read(head, 0, LOOKED_AT_BYTES, 0)
+    return head.subarray(0, bytesRead)
+  } finally {
+    await file.close()
+  }
 }
 
 /** How long one search may run. It runs beside the app, which stays usable meanwhile. */
@@ -236,27 +395,30 @@ const SEARCH_TIMEOUT_MS = 30_000
 
 /** A search as `searchInWorker` is asked for it. */
 export interface SearchJob {
-  /** The file or folder to search, already found to lie in the workspace. */
+  /** The file or folder to search, already found to lie in the workspace, by a path with no link in it. */
   start: string
   directory: boolean
-  /** What the paths in the result are written relative to. */
-  workspace: string
+  /** What that is called in the result: its path from the workspace, as it was asked for. */
+  named: string
   pattern: string
   flags: string
 }
 
 /**
  * The search itself, as a worker thread runs it: plain JavaScript, so that it loads the same in the
- * built app and in the tests. Links are not followed into folders, and the folders of dependencies
- * and build output are left out.
+ * built app and in the tests. Links are not followed, and the folders of dependencies and build
+ * output are left out. What an entry is, is told of the entry itself, and it is opened by its name.
+ * Where that may be another one than it is told as (`untold` in real-path.ts), what it is is told
+ * of what the name leads to: that can be a link.
  */
 const SEARCH_WORKER = `
 const { parentPort, workerData } = require('node:worker_threads')
 const fs = require('node:fs')
 const path = require('node:path')
-const { start, directory, workspace, pattern, flags, maxBytes, maxHits, skipped } = workerData
+const { start, directory, named, pattern, flags, maxBytes, maxHits, skipped } = workerData
 const regex = new RegExp(pattern, flags)
 const skip = new Set(skipped)
+const unreadable = String.fromCharCode(0xfffd)
 // The beginning of a line, cut between characters: a line that ends with the first half of one is shorter by that half.
 function cut(line, max) {
   if (line.length <= max) return line
@@ -268,11 +430,23 @@ function* walk(dir) {
   try {
     entries = fs.readdirSync(dir, { withFileTypes: true })
   } catch {}
+  const seen = new Set()
   for (const entry of entries) {
     const full = path.join(dir, entry.name)
-    if (entry.isDirectory()) {
+    let kind = entry
+    if (entry.name.includes(unreadable)) {
+      // Several can be told as the same one, which is gone by once.
+      if (seen.has(entry.name)) continue
+      seen.add(entry.name)
+      try {
+        kind = fs.lstatSync(full)
+      } catch {
+        continue
+      }
+    }
+    if (kind.isDirectory()) {
       if (!skip.has(entry.name)) yield* walk(full)
-    } else if (entry.isFile()) {
+    } else if (kind.isFile()) {
       yield full
     }
   }
@@ -288,7 +462,7 @@ function search() {
       continue
     }
     if (text.includes('\\u0000')) continue
-    const rel = path.relative(workspace, file).split(path.sep).join('/')
+    const rel = path.join(named, path.relative(start, file)).split(path.sep).join('/')
     const lines = text.split('\\n')
     for (let i = 0; i < lines.length; i++) {
       if (!regex.test(lines[i])) continue
@@ -336,12 +510,18 @@ export function searchInWorker(job: SearchJob, signal: AbortSignal, timeoutMs = 
 
 function runCommand(command: string, ctx: ToolContext): Promise<string> {
   return new Promise((resolve) => {
+    // A stop can have come while the workspace was looked at. It stops nothing that is started after it.
+    if (ctx.signal.aborted) return resolve('Cancelled by user')
     const isWindows = process.platform === 'win32'
     const child = isWindows
       ? // Without this prefix PowerShell and the programs it starts write in the system code page. By
-        // its full path: by name alone, a powershell.exe in the workspace would be started (program-path.ts).
+        // its full path: by name alone, a powershell.exe in the workspace would be started. What it
+        // starts finds programs in PATH alone for the same reason: `eslint` may be one of npm's
+        // .cmd files, which start `node` by its name (program-path.ts). A git that it starts is
+        // given one of the settings of the app's own git (`withGitSetting`).
         spawn(windowsPowerShell(), ['-NoProfile', '-NonInteractive', '-Command', `${POWERSHELL_UTF8}${command}`], {
           cwd: ctx.workspace,
+          env: withGitSetting({ ...process.env, ...PATH_ONLY }),
           windowsHide: true
         })
       : spawn('/bin/sh', ['-c', command], { cwd: ctx.workspace })
@@ -357,15 +537,30 @@ function runCommand(command: string, ctx: ToolContext): Promise<string> {
     child.stdout.on('data', collect)
     child.stderr.on('data', collect)
 
+    /** What the shell has started may go on, and hold the pipes open: nothing more is read from them. */
+    const letGo = (): void => {
+      child.stdout.destroy()
+      child.stderr.destroy()
+    }
+    /** What stops the command by its number, once that was begun. */
+    let killer: ChildProcess | undefined
     const kill = (reason: string): void => {
+      if (note) return
       note = reason
-      if (isWindows && child.pid) {
-        // Kill the whole process tree; child.kill() only stops the shell.
-        spawn(system32('taskkill.exe'), ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true })
+      if (child.exitCode !== null || child.signalCode !== null) {
+        // The number of a shell that has ended can be that of another program by now.
+        letGo()
+      } else if (isWindows && child.pid) {
+        // Kill the whole process tree, the shell last; child.kill() only stops the shell.
+        killer = spawn(system32('taskkill.exe'), ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true }).on('error', () => child.kill())
       } else {
         child.kill('SIGKILL')
       }
     }
+    child.on('exit', () => {
+      killer?.kill()
+      if (note) setTimeout(letGo, LET_GO_MS)
+    })
     const timer = setTimeout(() => kill(`Timed out after ${COMMAND_TIMEOUT_MS / 1000}s`), COMMAND_TIMEOUT_MS)
     const onAbort = (): void => kill('Cancelled by user')
     ctx.signal.addEventListener('abort', onAbort, { once: true })
@@ -382,9 +577,12 @@ function runCommand(command: string, ctx: ToolContext): Promise<string> {
   })
 }
 
+/** `workspacePath` for a call of one of the tools below. */
+const pathIn = async (ctx: CallContext, target: string): Promise<string> => (await placeOf(heldIn(ctx), target)).at
+
 const BUILTIN_TOOLS: Record<string, Omit<ToolSpec, 'name'>> = {
   read_file: {
-    description: 'Read a UTF-8 text file from the workspace. Returns the content with line numbers.',
+    description: 'Read a UTF-8 text file from the workspace with 1-based line numbers. A file too long for one result comes in parts. The last line of a result is a note in square brackets and not part of the file: [EOF] where the file ends, otherwise where the result stopped and how to read on. Read on when you need the rest.',
     parameters: {
       type: 'object',
       properties: {
@@ -395,15 +593,15 @@ const BUILTIN_TOOLS: Record<string, Omit<ToolSpec, 'name'>> = {
       required: ['path']
     },
     needsPermission: false,
-    async run(args, ctx) {
-      const text = await readTextFile(await workspacePath(ctx.workspace, str(args, 'path')))
-      const lines = text.split(/\r?\n/)
-      const offset = Math.max(1, Number(args.offset) || 1)
-      const limit = Math.max(1, Number(args.limit) || 2000)
-      const slice = lines.slice(offset - 1, offset - 1 + limit)
-      const body = slice.map((line, i) => `${offset + i}\t${line}`).join('\n')
-      const rest = lines.length - (offset - 1 + slice.length)
-      return truncate(rest > 0 ? `${body}\n… [${rest} more lines]` : body)
+    async run(args, ctx: CallContext) {
+      const full = await pathIn(ctx, str(args, 'path'))
+      // A PDF, a Word file, an archive or a picture comes back as what it is, and none of its bytes (GitHub issue #5).
+      const kind = notTextKind(await headOf(full))
+      if (kind) throw new Error(notTextResult(str(args, 'path'), kind, ctx.commandsRun !== false))
+      const { text, utf8 } = await readTextFile(full)
+      const offset = Math.max(1, Math.trunc(Number(args.offset) || 1))
+      const limit = Math.max(1, Math.trunc(Number(args.limit) || 2000))
+      return readFilePage(text, utf8, offset, limit, MAX_OUTPUT_CHARS, ctx.resultTokens)
     }
   },
 
@@ -418,11 +616,15 @@ const BUILTIN_TOOLS: Record<string, Omit<ToolSpec, 'name'>> = {
       required: ['path', 'content']
     },
     needsPermission: true,
-    async run(args, ctx) {
-      const full = await workspacePath(ctx.workspace, str(args, 'path'))
+    async run(args, ctx: CallContext) {
+      const { at: full, missing } = await placeOf(heldIn(ctx), str(args, 'path'))
       const content = str(args, 'content')
+      // What has such a name already can be changed. Nothing new is given one: most programs would find something else by it.
+      if (!asWritten(missing.join(path.sep))) {
+        throw new UnusableName(`Path has a new name in it that ends with a dot or a blank, which is not allowed: ${str(args, 'path')}. Windows takes such a name for another one. Nothing was written.`)
+      }
       await fs.mkdir(path.dirname(full), { recursive: true })
-      await fs.writeFile(full, content, 'utf8')
+      await writeWorkspaceFile(full, content, () => pathIn(ctx, str(args, 'path')))
       return `Wrote ${content.length} characters to ${str(args, 'path')}`
     }
   },
@@ -441,14 +643,18 @@ const BUILTIN_TOOLS: Record<string, Omit<ToolSpec, 'name'>> = {
       required: ['path', 'old_string', 'new_string']
     },
     needsPermission: true,
-    async run(args, ctx) {
-      const full = await workspacePath(ctx.workspace, str(args, 'path'))
+    async run(args, ctx: CallContext) {
+      const full = await pathIn(ctx, str(args, 'path'))
       const oldString = str(args, 'old_string')
       const newString = str(args, 'new_string')
       if (!oldString) throw new Error('old_string must not be empty')
       if (oldString === newString) throw new Error('old_string and new_string are identical')
 
-      const original = await readTextFile(full)
+      const { text: original, utf8 } = await readTextFile(full)
+      // The whole file is written back as UTF-8: what was not UTF-8 would come back as U+FFFD, on every line.
+      if (!utf8) {
+        throw new Error(`Not UTF-8 text: ${str(args, 'path')}. edit_file writes the whole file back as UTF-8, which would spoil every character it cannot read. Nothing was changed.`)
+      }
       // Models usually emit \n; match the file's own line endings so CRLF files still work.
       const crlf = original.includes('\r\n')
       const adapt = (s: string): string => (crlf ? s.replace(/\r?\n/g, '\r\n') : s)
@@ -460,7 +666,7 @@ const BUILTIN_TOOLS: Record<string, Omit<ToolSpec, 'name'>> = {
       }
       // split/join avoids the special meaning of "$" in String.replace replacements.
       const updated = original.split(needle).join(adapt(newString))
-      await fs.writeFile(full, updated, 'utf8')
+      await writeWorkspaceFile(full, updated, () => pathIn(ctx, str(args, 'path')), original)
       return `Replaced ${count} occurrence${count === 1 ? '' : 's'} in ${str(args, 'path')}`
     }
   },
@@ -474,9 +680,9 @@ const BUILTIN_TOOLS: Record<string, Omit<ToolSpec, 'name'>> = {
       }
     },
     needsPermission: false,
-    async run(args, ctx) {
+    async run(args, ctx: CallContext) {
       const target = typeof args.path === 'string' && args.path ? args.path : '.'
-      const entries = await fs.readdir(await workspacePath(ctx.workspace, target), { withFileTypes: true })
+      const entries = await fs.readdir(await pathIn(ctx, target), { withFileTypes: true })
       if (entries.length === 0) return '(empty directory)'
       return truncate(
         entries
@@ -500,15 +706,15 @@ const BUILTIN_TOOLS: Record<string, Omit<ToolSpec, 'name'>> = {
       required: ['pattern']
     },
     needsPermission: false,
-    async run(args, ctx) {
+    async run(args, ctx: CallContext) {
       const pattern = str(args, 'pattern')
       const flags = args.case_insensitive === true ? 'i' : ''
       // Made here as well, so that what is no pattern is reported at once.
       new RegExp(pattern, flags)
       const target = typeof args.path === 'string' && args.path ? args.path : '.'
-      const start = await workspacePath(ctx.workspace, target)
+      const { at: start, named } = await placeOf(heldIn(ctx), target)
       const stat = await fs.stat(start)
-      const found = await searchInWorker({ start, directory: stat.isDirectory(), workspace: ctx.workspace, pattern, flags }, ctx.signal)
+      const found = await searchInWorker({ start, directory: stat.isDirectory(), named, pattern, flags }, ctx.signal)
       if (found === 'cancelled') return 'Cancelled by user'
       if (found.stopped) return truncate(`${found.hits.join('\n')}\n… [stopped at ${MAX_SEARCH_HITS} matches]`)
       return found.hits.length ? truncate(found.hits.join('\n')) : 'No matches'
@@ -517,7 +723,7 @@ const BUILTIN_TOOLS: Record<string, Omit<ToolSpec, 'name'>> = {
 
   run_command: {
     description:
-      'Run a shell command in the workspace root and return its combined output and exit code. On Windows the shell is PowerShell; elsewhere it is /bin/sh. Commands time out after 120 seconds and cannot read interactive input.',
+      'Run a shell command in the workspace root and return its combined output and exit code. On Windows the shell is PowerShell, and StarBench has its commands find programs in PATH only, by cmd.exe as well: one in the current folder is started as .\\name, in batch files and npm scripts too. It does so with the variable NoDefaultCurrentDirectoryInExePath, which StarBench sets for these commands and for the MCP servers it starts, so finding it there says nothing about the user\'s computer or terminals. It also hands git one setting for them, with the variables GIT_CONFIG_COUNT, GIT_CONFIG_KEY_n and GIT_CONFIG_VALUE_n, which git shows as coming from the command line: that is StarBench\'s as well, and says nothing about the user\'s own git settings. On other systems the shell is /bin/sh. Commands time out after 120 seconds and cannot read interactive input.',
     parameters: {
       type: 'object',
       properties: {
@@ -526,17 +732,32 @@ const BUILTIN_TOOLS: Record<string, Omit<ToolSpec, 'name'>> = {
       required: ['command']
     },
     needsPermission: true,
-    run(args, ctx) {
-      return runCommand(str(args, 'command'), ctx)
+    async run(args, ctx: CallContext) {
+      const command = str(args, 'command')
+      // Windows starts a command also where the folder is a link that leads nowhere.
+      await mustBeThere(heldIn(ctx))
+      // And where it takes a name on the way to the folder for another one, it starts the command in
+      // another folder. By a short name it starts in the right one, and many programs go to the other.
+      const opened = path.resolve(ctx.workspace)
+      // Some drives cannot tell where anything on them really is.
+      const odd = [opened, await fs.realpath(opened).catch(() => opened)].find((folder) => !asWritten(folder))
+      if (odd !== undefined) {
+        throw new Error(`The command was not run: in the path of the workspace (${odd === opened ? odd : `${opened}, which is ${odd}`}), a name ends with a dot or a blank. Windows takes such a name for another one, and the command would work in another folder. The user can give that folder another name, and choose it as the workspace again.`)
+      }
+      return runCommand(command, ctx)
     }
   }
 }
 
 interface RegisteredTool {
+  permissionKey: string
+  kind: 'builtin' | 'mcp' | 'plugin'
   spec: ToolSpec
   parameters: Record<string, unknown>
   source: string
   needsPermission: boolean
+  /** What each call of its `run` is made through (`register`). */
+  around?: (call: () => unknown) => unknown
 }
 
 /**
@@ -549,12 +770,20 @@ const EDITS_WORKSPACE: ReadonlySet<string> = new Set(['write_file', 'edit_file']
 /** Every tool the model can call, whoever provided it. */
 export class ToolRegistry {
   private tools = new Map<string, RegisteredTool>()
+  private revoke?: (key: string) => void
+
+  constructor(revoke?: (key: string) => void) {
+    this.revoke = revoke
+  }
 
   /**
    * Adds a tool and returns the function that removes it again.
    * Throws on an invalid spec or a name that is already taken.
+   * `around` makes each call of the tool's `run` and hands back what comes of it. The tool itself
+   * is kept as it is: it can be any kind of object, such as one of a class whose private fields
+   * no other object has, not even one made from it.
    */
-  register(spec: ToolSpec, source: string): () => void {
+  register(spec: ToolSpec, owner: string | { plugin: string }, around?: (call: () => unknown) => unknown): () => void {
     if (typeof spec !== 'object' || spec === null) throw new Error('Tool spec must be an object')
     const { name } = spec
     if (typeof name !== 'string' || !TOOL_NAME.test(name)) {
@@ -571,11 +800,27 @@ export class ToolRegistry {
     const existing = this.tools.get(name)
     if (existing) throw new Error(`Tool "${name}" is already registered by ${existing.source}`)
 
-    const entry: RegisteredTool = { spec, parameters, source, needsPermission: spec.needsPermission !== false }
+    // A plugin folder can itself be named "builtin" or look like an MCP source.
+    const source = typeof owner === 'string' ? owner : owner.plugin
+    // Only MCP grants expire with the registration. A JSON pair identifies a plugin's tool
+    // across reloads and cannot be a tool name or the name:UUID of an MCP registration.
+    let kind: RegisteredTool['kind'] = 'plugin'
+    let permissionKey = JSON.stringify([source, name])
+    if (owner === 'builtin') {
+      kind = 'builtin'
+      permissionKey = name
+    } else if (typeof owner === 'string' && owner.startsWith('mcp:')) {
+      kind = 'mcp'
+      permissionKey = `${name}:${randomUUID()}`
+    }
+    const entry: RegisteredTool = { spec, parameters, source, kind, permissionKey, needsPermission: spec.needsPermission !== false, ...(around ? { around } : {}) }
     this.tools.set(name, entry)
     return () => {
       // Only remove our own entry: the name may have been re-registered since.
-      if (this.tools.get(name) === entry) this.tools.delete(name)
+      if (this.tools.get(name) === entry) {
+        this.tools.delete(name)
+        if (kind === 'mcp') this.revoke?.(permissionKey)
+      }
     }
   }
 
@@ -598,6 +843,10 @@ export class ToolRegistry {
     return this.tools.get(name)?.needsPermission ?? false
   }
 
+  permissionKey(name: string): string {
+    return this.tools.get(name)?.permissionKey ?? `missing:${name}`
+  }
+
   /**
    * What a tool does, as far as the permission modes tell tools apart (shared/permissions.ts). A
    * tool that never asks only reads; of those that ask, the app's own tools for writing and
@@ -607,23 +856,24 @@ export class ToolRegistry {
   accessOf(name: string): ToolAccess {
     const tool = this.tools.get(name)
     if (!tool || !tool.needsPermission) return 'read'
-    return tool.source === 'builtin' && EDITS_WORKSPACE.has(name) ? 'edit' : 'other'
+    return tool.kind === 'builtin' && EDITS_WORKSPACE.has(name) ? 'edit' : 'other'
   }
 
   /**
    * `accessOf` for one call. A write of the app's own into a folder whose files other programs run
    * commands from (`runsOnItsOwn`) is more than an edit: it is asked about as any other call is,
-   * also where files may be changed without asking.
+   * also where files may be changed without asking. The folder is held as it is for the call: held
+   * to another place, it would be refused here, and the write would then go ahead as an edit.
    */
-  async accessFor(name: string, rawArgs: string, workspace: string): Promise<ToolAccess> {
+  async accessFor(name: string, rawArgs: string, { workspace, place }: HeldFolder): Promise<ToolAccess> {
     const access = this.accessOf(name)
     if (access !== 'edit') return access
     const target = pathOf(rawArgs)
-    return target !== null && (await runsOnItsOwn(workspace, target)) ? 'other' : 'edit'
+    return target !== null && (await runsOnItsOwn(workspace, target, place)) ? 'other' : 'edit'
   }
 
   /** Runs a tool and always resolves with text; failures become an error message for the model. */
-  async execute(name: string, rawArgs: string, ctx: ToolContext): Promise<string> {
+  async execute(name: string, rawArgs: string, ctx: CallContext): Promise<string> {
     const tool = this.tools.get(name)
     if (!tool) return `Error: unknown tool "${name}"`
     let args: Record<string, unknown>
@@ -642,7 +892,19 @@ export class ToolRegistry {
     const problem = checkArguments(tool.parameters, args)
     if (problem) return `Error: invalid arguments for ${name}: ${problem}. Received: ${cutAt(rawArgs, 2000)}`
     try {
-      const result: unknown = await tool.spec.run(args, ctx)
+      // A plugin's tool is handed the folder as well, and reads and writes there by itself. It is
+      // still run where the folder is not there: it may have nothing to do with it. The tools of
+      // MCP are not told of the folder, and the app's own look by themselves, where they use it.
+      const own = tool.kind === 'builtin'
+      if (tool.kind === 'plugin') await isThereStill(heldIn(ctx))
+      // The stop can have come by now, and many tools only hear of one that comes while they run.
+      if (ctx.signal.aborted) return 'Cancelled by user'
+      const given: ToolContext = own ? ctx : { workspace: ctx.workspace, signal: ctx.signal }
+      const call = (): unknown => {
+        if (this.tools.get(name) !== tool) throw new Error(TOOL_REGISTRATION_CHANGED)
+        return tool.spec.run(args, given)
+      }
+      const result: unknown = await (tool.around ? tool.around(call) : call())
       if (typeof result === 'string') return truncate(result)
       if (result === undefined || result === null) return '(no output)'
       return truncate(JSON.stringify(result, null, 2) ?? String(result))

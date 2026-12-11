@@ -3,7 +3,9 @@
 
 import type { Attachment } from '../../shared/attachments.ts'
 import type { TurnFailure } from '../../shared/failures.ts'
+import { memoryBoundaryNotice } from '../../shared/memory-history.ts'
 import type { AgentEvent, CompactionMark, ErrorHint, Session, StoredMessage, ToolCall, WebActivity } from '../../shared/types.ts'
+import { ui } from '../../shared/ui-text.ts'
 import type { MergeRecord } from '../../shared/worktree.ts'
 
 export type Item =
@@ -29,18 +31,20 @@ export type Item =
   | { kind: 'mark'; mark: CompactionMark }
   /** The work of the conversation's worktree was merged into the main folder: a record of it, at the end of the turn it was made in. */
   | { kind: 'merge'; record: MergeRecord }
+  /** What a plugin wrote into the conversation, under `name` (GitHub issue #3): no turn of its own, and never the person's. */
+  | { kind: 'plugin'; plugin: string; name: string; text: string; at: number }
 
 /** What the notices say, by the code they come with. */
-const NOTICES: Record<Extract<AgentEvent, { type: 'notice' }>['code'], string> = {
-  'fast-mode-refused': '这个模型在当前账户下不支持 Fast Mode，已经自动关闭，这条消息按普通速度发送。',
-  'effort-refused': '模型服务不接受给这个模型选的思考档位，所以这条消息没有带档位发出，选的档位也已经取消。',
-  'tools-as-text': '这个模型服务不接受工具定义，所以改用文字方式调用工具：工具的说明写进了提示词，模型在回答里写出的调用由应用识别并执行。没有学过工具调用的模型可能用不好。',
-  'stream-refused': '这个模型服务在使用工具时不能边生成边显示，所以每次回答会在生成完之后一次出现。中间一段时间没有动静是正常的。',
-  'compaction-failed': '上下文快满了，但没能让模型把较早的对话写成摘要，对话按现在的样子继续。',
-  'images-refused': '这个模型不能看图片，所以图片没有发给它，只告诉了它图片的文件名。换成能看图的模型后，这个对话里的图片会照常发送。',
-  'documents-refused': '模型服务没有接受 PDF（常见原因是页数太多、请求太大、文件损坏，或者这个模型不读 PDF，以服务的原话为准），所以这次改成只告诉模型 PDF 文件的位置，重新发了一次。这个对话里，这个模型之后也只收到位置；换成别的模型后，PDF 会照常直接发送。',
-  'document-too-long': '这条消息里有一份 PDF 页数太多，估计放不进这个模型的上下文，所以没有直接发送，只告诉了模型文件的位置（模型可以用工具分段去读）。换成上下文更大的模型后，它会照常直接发送。',
-  'plain-call-dropped': '这条消息是以纯对话发出的，没有给模型任何工具，但它的回应里仍然带了工具调用。纯对话不执行工具调用，这次调用已经丢弃。'
+const NOTICES: Record<Exclude<Extract<AgentEvent, { type: 'notice' }>['code'], 'memory-context-restarted'>, string> = {
+  get 'fast-mode-refused'() { return ui('这个模型在当前账户下不支持 Fast Mode，已经自动关闭，这条消息按普通速度发送。') },
+  get 'effort-refused'() { return ui('模型服务不接受给这个模型选的思考档位，所以这条消息没有带档位发出，选的档位也已经取消。') },
+  get 'tools-as-text'() { return ui('这个模型服务不接受工具定义，所以改用文字方式调用工具：工具的说明写进了提示词，模型在回答里写出的调用由应用识别并执行。没有学过工具调用的模型可能用不好。') },
+  get 'stream-refused'() { return ui('这个模型服务在使用工具时不能边生成边显示，所以每次回答会在生成完之后一次出现。中间一段时间没有动静是正常的。') },
+  get 'compaction-failed'() { return ui('上下文快满了，但没能让模型把较早的对话写成摘要，对话按现在的样子继续。') },
+  get 'images-refused'() { return ui('这个模型不能看图片，所以图片没有发给它，只告诉了它图片的文件名。换成能看图的模型后，这个对话里的图片会照常发送。') },
+  get 'documents-refused'() { return ui('模型服务没有接受 PDF（常见原因是页数太多、请求太大、文件损坏，或者这个模型不读 PDF，以服务的原话为准），所以这次改成只告诉模型 PDF 文件的位置，重新发了一次。这个对话里，这个模型之后也只收到位置；换成别的模型后，PDF 会照常直接发送。') },
+  get 'document-too-long'() { return ui('这条消息里有一份 PDF 页数太多，估计放不进这个模型的上下文，所以没有直接发送，只告诉了模型文件的位置（模型可以用工具分段去读）。换成上下文更大的模型后，它会照常直接发送。') },
+  get 'plain-call-dropped'() { return ui('这条消息是以纯对话发出的，没有给模型任何工具，但它的回应里仍然带了工具调用。纯对话不执行工具调用，这次调用已经丢弃。') }
 }
 
 /** A moment, as a part of an item that is only there when the moment is known. */
@@ -73,6 +77,8 @@ export function itemsFromMessages(messages: readonly StoredMessage[]): Item[] {
         ...timed(message.at),
         ...(message.plain ? { plain: true as const } : {})
       })
+      const boundary = message.memoryContextStart
+      if (boundary) items.push({ kind: 'notice', get text() { return memoryBoundaryNotice(boundary) } })
     } else if (message.role === 'assistant') {
       // The service's own searches stand above what it wrote with them, as they did while it wrote.
       // One that a later step of the turn told more of stays where it stood first, as it was told last.
@@ -93,6 +99,8 @@ export function itemsFromMessages(messages: readonly StoredMessage[]): Item[] {
       for (const call of message.tool_calls ?? []) items.push({ kind: 'tool', call, ...timed(message.at) })
     } else if (message.role === 'compaction') {
       items.push({ kind: 'mark', mark: message })
+    } else if (message.role === 'plugin') {
+      items.push({ kind: 'plugin', plugin: message.plugin, name: message.name, text: message.content, at: message.at })
     } else {
       const index = items.findLastIndex((i) => i.kind === 'tool' && i.call.id === message.tool_call_id)
       const item = items[index]
@@ -165,6 +173,18 @@ export function itemsFromSession(session: Pick<Session, 'messages' | 'merges' | 
 }
 
 /**
+ * The conversation taken back to just before the person's message of turn `turn` (counted from
+ * 1), for 重新发送 and 修改 (shared/again.ts): that message and what follows it go, but for the
+ * merges of its worktree, which were made all the same and stay, now at the end of the turn before.
+ */
+export function cutItems(items: readonly Item[], turn: number): Item[] {
+  let turns = 0
+  const at = items.findIndex((item) => item.kind === 'user' && ++turns === turn)
+  if (at < 0) return [...items]
+  return [...items.slice(0, at), ...items.slice(at).filter((item) => item.kind === 'merge')]
+}
+
+/**
  * Where what the model is still sent begins: the place of the last summary. Everything above it
  * is shown, and no longer sent. -1 when nothing was summed up.
  */
@@ -200,12 +220,44 @@ export function turnEnds(items: readonly Item[], running: boolean): Map<number, 
   return ends
 }
 
+/**
+ * What the model wrote in the turn that ends at `end` (one of `turnEnds`): its answers one after
+ * another, as written, which is Markdown. This is what 复制 under the turn takes (ReplyActions in
+ * MessageActions.tsx). Its thinking, the tools it called and what they gave are left out; empty
+ * where it wrote no words.
+ */
+export function answerOf(items: readonly Item[], end: number): string {
+  const parts: string[] = []
+  for (let index = end; index >= 0; index--) {
+    const item = items[index]
+    if (item.kind === 'user') break
+    if (item.kind === 'assistant' && item.text.trim()) parts.unshift(item.text.trim())
+  }
+  return parts.join('\n\n')
+}
+
+/**
+ * Whether the model wrote any words in the turn that ends at `end`: where it did, the turn has its
+ * 复制. Asked each time the conversation is drawn, which is often while a turn is under way, so it
+ * puts nothing together: `answerOf` does that, once the button is pressed.
+ */
+export function hasAnswer(items: readonly Item[], end: number): boolean {
+  for (let index = end; index >= 0; index--) {
+    const item = items[index]
+    if (item.kind === 'user') return false
+    if (item.kind === 'assistant' && /\S/.test(item.text)) return true
+  }
+  return false
+}
+
 /** `at` is the time by the clock of the page, for what the action brings about: a message sent, a reply finished. */
 export type ItemsAction =
   | { type: 'reset'; items: Item[] }
   | { type: 'user'; text: string; skill?: string; attachments?: Attachment[]; at?: number }
   /** The message that was sent at `at` went out as a plain chat, which the main process says once it has taken the message. */
   | { type: 'plain'; at: number }
+  /** The message that was sent at `at` was not sent after all. */
+  | { type: 'unsent'; at: number }
   | { type: 'event'; event: AgentEvent; at?: number }
 
 function appendDelta(items: Item[], field: 'reasoning' | 'text', text: string): Item[] {
@@ -227,6 +279,8 @@ export function itemsReducer(items: Item[], action: ItemsAction): Item[] {
     const at = items.findLastIndex((item) => item.kind === 'user' && item.at === action.at)
     return at < 0 ? items : items.map((item, index) => (index === at && item.kind === 'user' ? { ...item, plain: true as const } : item))
   }
+
+  if (action.type === 'unsent') return items.filter((item) => !(item.kind === 'user' && item.at === action.at))
 
   const { event } = action
   switch (event.type) {
@@ -286,8 +340,17 @@ export function itemsReducer(items: Item[], action: ItemsAction): Item[] {
     case 'error':
       return [...items, { kind: 'error', message: event.message, ...(event.hint ? { hint: event.hint, ...(event.provider ? { provider: event.provider } : {}) } : {}) }]
     case 'notice': {
-      const text = NOTICES[event.code] ?? event.message
-      return [...items, { kind: 'notice', text: event.detail ? `${text}（服务返回：${event.detail}）` : text }]
+      return [...items, { kind: 'notice', get text() {
+        const text = event.code === 'memory-context-restarted'
+          ? (event.boundary ? memoryBoundaryNotice(event.boundary) : event.message)
+          : NOTICES[event.code] ?? event.message
+        return event.detail ? ui('{0}（服务返回：{1}）', text, event.detail) : text
+      } }]
+    }
+    // Kept in the conversation by then, between turns: shown where it stands, at its end.
+    case 'plugin_message': {
+      const { plugin, name, content, at } = event.message
+      return [...items, { kind: 'plugin', plugin, name, text: content, at }]
     }
     default:
       return items

@@ -25,8 +25,10 @@ import {
 } from '../../shared/stats.ts'
 import type { SessionStats, ShownPart } from '../../shared/stats.ts'
 import type { ModelInfo } from '../../shared/types.ts'
+import { ui } from '../../shared/ui-text.ts'
 import { useBalanceView } from './Balance.tsx'
 import { ClockIcon, StackIcon } from './icons.tsx'
+import { uiNodes } from './ui-nodes.tsx'
 import { errorText, useOutsidePress } from './util.ts'
 
 type Which = 'stats' | 'tokens' | 'context' | 'balance'
@@ -38,7 +40,7 @@ const tokens = (value: number | undefined): string => (value === undefined ? UNK
 const speedText = (perSecond: number): string => (perSecond >= 10 ? String(Math.round(perSecond)) : perSecond.toFixed(1))
 const speedOf = (stats: SessionStats): string | null => {
   const speed = outputSpeed(stats)
-  return speed ? `${speed.rough ? '约 ' : ''}${speedText(speed.perSecond)} tok/s` : null
+  return speed ? `${speed.rough ? ui('约 ') : ''}${speedText(speed.perSecond)} tok/s` : null
 }
 
 function Line({ label, value }: { label: string; value: ReactNode }) {
@@ -55,17 +57,17 @@ function StatsCard({ stats }: { stats: SessionStats }) {
   return (
     <>
       <div className="status-head">
-        <span>会话统计</span>
+        <span>{ui('会话统计')}</span>
         <span>
-          {stats.turns} 轮 {stats.steps} 步
+          {uiNodes('{0} 轮 {1} 步', stats.turns, stats.steps)}
         </span>
       </div>
-      <Line label="模型用时" value={formatDuration(stats.modelMs)} />
-      <Line label="工具调用用时" value={formatDuration(stats.toolMs)} />
-      <Line label="首 token 平均" value={first === undefined ? UNKNOWN : formatDuration(first)} />
-      <Line label="输出速度" value={speedOf(stats) ?? UNKNOWN} />
-      {stats.compactions ? <Line label="上下文压缩" value={`${stats.compactions} 次`} /> : null}
-      {stats.partial && <p className="status-note">这个对话在开始统计之前就有了，数字从那之后算起。</p>}
+      <Line label={ui('模型用时')} value={formatDuration(stats.modelMs)} />
+      <Line label={ui('工具调用用时')} value={formatDuration(stats.toolMs)} />
+      <Line label={ui('首 token 平均')} value={first === undefined ? UNKNOWN : formatDuration(first)} />
+      <Line label={ui('输出速度')} value={speedOf(stats) ?? UNKNOWN} />
+      {stats.compactions ? <Line label={ui('上下文压缩')} value={ui('{0} 次', stats.compactions)} /> : null}
+      {stats.partial && <p className="status-note">{ui('这个对话在开始统计之前就有了，数字从那之后算起。')}</p>}
     </>
   )
 }
@@ -79,19 +81,19 @@ function TokensCard({ stats }: { stats: SessionStats }) {
   return (
     <>
       <div className="status-head">
-        <span>Token 用量</span>
+        <span>{ui('Token 用量')}</span>
         <span>{tokens(total)}</span>
       </div>
-      <Line label="缓存命中" value={rate === undefined ? UNKNOWN : formatShare(rate)} />
-      <Line label={cached ? '未缓存输入' : '输入'} value={tokens(usage.input)} />
-      {cached && <Line label="缓存读取" value={tokens(usage.cacheRead)} />}
-      {usage.cacheWrite ? <Line label="缓存写入" value={tokens(usage.cacheWrite)} /> : null}
-      <Line label="输出" value={tokens(usage.output)} />
-      {usage.reasoning ? <Line label="其中思考" value={tokens(usage.reasoning)} /> : null}
+      <Line label={ui('缓存命中')} value={rate === undefined ? UNKNOWN : formatShare(rate)} />
+      <Line label={cached ? ui('未缓存输入') : ui('输入')} value={tokens(usage.input)} />
+      {cached && <Line label={ui('缓存读取')} value={tokens(usage.cacheRead)} />}
+      {usage.cacheWrite ? <Line label={ui('缓存写入')} value={tokens(usage.cacheWrite)} /> : null}
+      <Line label={ui('输出')} value={tokens(usage.output)} />
+      {usage.reasoning ? <Line label={ui('其中思考')} value={tokens(usage.reasoning)} /> : null}
       {total === undefined ? (
-        <p className="status-note">这个模型服务没有报告用量。</p>
+        <p className="status-note">{ui('这个模型服务没有报告用量。')}</p>
       ) : (
-        !cached && <p className="status-note">这个模型服务不报告缓存。</p>
+        !cached && <p className="status-note">{ui('这个模型服务不报告缓存。')}</p>
       )}
     </>
   )
@@ -99,24 +101,24 @@ function TokensCard({ stats }: { stats: SessionStats }) {
 
 /** Where the size of the context is from, said to the person. */
 const SOURCE: Record<NonNullable<ModelInfo['contextSource']>, string> = {
-  manual: '总量是手动填写的。',
-  service: '总量由模型服务报告。',
-  known: '总量来自应用内置的常见模型表。'
+  get manual() { return ui('总量是手动填写的。') },
+  get service() { return ui('总量由模型服务报告。') },
+  get known() { return ui('总量来自应用内置的常见模型表。') }
 }
 
 /** What each part of the context is called. */
 const PART_NAMES: Record<ShownPart, string> = {
-  messages: '对话消息',
-  thinking: '思考',
-  summary: '压缩摘要',
-  toolResults: '工具调用和结果',
-  tools: '内置工具',
-  pluginTools: '插件工具',
-  mcpTools: 'MCP 工具',
-  system: '系统提示词',
-  custom: '自定义提示词',
-  skills: 'Skills 列表',
-  memory: '记忆'
+  get messages() { return ui('对话消息') },
+  get thinking() { return ui('思考') },
+  get summary() { return ui('压缩摘要') },
+  get toolResults() { return ui('工具调用和结果') },
+  get tools() { return ui('内置工具') },
+  get pluginTools() { return ui('插件工具') },
+  get mcpTools() { return ui('MCP 工具') },
+  get system() { return ui('系统提示词') },
+  get custom() { return ui('自定义提示词') },
+  get skills() { return ui('Skills 列表') },
+  get memory() { return ui('记忆') }
 }
 
 /** How full the context is, as a state for colouring: nearly full is a warning, full an alarm. */
@@ -124,11 +126,11 @@ const fullness = (share: number | undefined): '' | ' status-near' | ' status-ful
 
 /** When the conversation is compacted by itself, said in a few words: at a share of the model's room, past a number of tokens, or never. */
 function autoText(compaction: CompactionSettings, room: number | undefined): string {
-  if (!compaction.auto) return '自动压缩已关闭'
+  if (!compaction.auto) return ui('自动压缩已关闭')
   const from = compactFrom(compaction, room)
-  if (from === undefined) return '不知道上下文长度，不会自动压缩'
+  if (from === undefined) return ui('不知道上下文长度，不会自动压缩')
   // The share is what counts unless a limit in tokens comes first.
-  return room && from === Math.floor(room * compaction.share) ? `到 ${Math.round(compaction.share * 100)}% 时自动压缩` : `超过 ${formatTokens(from)} 时自动压缩`
+  return room && from === Math.floor(room * compaction.share) ? ui('到 {0}% 时自动压缩', Math.round(compaction.share * 100)) : ui('超过 {0} 时自动压缩', formatTokens(from))
 }
 
 function ContextCard({
@@ -170,7 +172,7 @@ function ContextCard({
   }
   const submit = (): void => {
     const typed = readWindow(draft ?? '')
-    if (typed === null) return setProblem('写成 128K、1M 或 32768 这样的数字。')
+    if (typed === null) return setProblem(ui('写成 128K、1M 或 32768 这样的数字。'))
     save(typed)
   }
   const edit = (): void => {
@@ -181,15 +183,15 @@ function ContextCard({
   return (
     <>
       <div className="status-head">
-        <span>上下文</span>
+        <span>{ui('上下文')}</span>
         <span>
-          {view ? `${view.exact ? '' : '约 '}${formatTokens(view.tokens)}` : UNKNOWN}
+          {view ? `${view.exact ? '' : ui('约 ')}${formatTokens(view.tokens)}` : UNKNOWN}
           {room ? ` / ${formatTokens(room)}` : ''}
         </span>
       </div>
       {view ? (
         <>
-          {view.share !== undefined && <div className={`status-used${fullness(view.share)}`}>已用 {formatShare(view.share)}</div>}
+          {view.share !== undefined && <div className={`status-used${fullness(view.share)}`}>{uiNodes('已用 {0}', formatShare(view.share))}</div>}
           {/* One piece of the bar for each part, as wide as its share; what is left of the bar is the room left. */}
           <div className="status-bar" aria-hidden="true">
             {view.parts.map(({ part, share }) => (
@@ -202,7 +204,7 @@ function ContextCard({
                 <span className={`status-swatch status-part-${part}`} aria-hidden="true" />
                 {part === 'memory' && onOpenMemory ? (
                   <span className="status-part-name">
-                    <button type="button" className="status-part-link" data-tip="打开记忆页" onClick={onOpenMemory}>
+                    <button type="button" className="status-part-link" data-tip={ui('打开记忆页')} onClick={onOpenMemory}>
                       {PART_NAMES[part]}
                     </button>
                   </span>
@@ -216,32 +218,32 @@ function ContextCard({
             {view.free !== undefined && room && (
               <div className="status-part">
                 <span className="status-swatch status-part-free" aria-hidden="true" />
-                <span className="status-part-name">剩余空间</span>
+                <span className="status-part-name">{ui('剩余空间')}</span>
                 <span className="status-value">{formatTokens(view.free)}</span>
                 <span className="status-share">{formatShareFine(view.free / room)}</span>
               </div>
             )}
           </div>
           <p className="status-note">
-            {view.exact ? '各部分按文字长度估算，合计与模型服务报告的用量一致。' : '模型服务没有报告用量，全部按文字长度估算。'}
-            {thinking && ' "思考"是报告的用量里超出文字的部分：随回复一起带回去的思考。'}
-            {view.share === undefined && ' 百分比是各部分占已用的比例。'}
+            {view.exact ? ui('各部分按文字长度估算，合计与模型服务报告的用量一致。') : ui('模型服务没有报告用量，全部按文字长度估算。')}
+            {thinking && ui(' "思考"是报告的用量里超出文字的部分：随回复一起带回去的思考。')}
+            {view.share === undefined && ui(' 百分比是各部分占已用的比例。')}
           </p>
         </>
       ) : (
-        <p className="status-note">下一次请求之后会显示。</p>
+        <p className="status-note">{ui('下一次请求之后会显示。')}</p>
       )}
       {draft === null ? (
         <p className="status-note">
-          {room && info?.contextSource ? SOURCE[info.contextSource] : '不知道这个模型的上下文长度，所以算不出占了多少。'}{' '}
+          {room && info?.contextSource ? SOURCE[info.contextSource] : ui('不知道这个模型的上下文长度，所以算不出占了多少。')}{' '}
           <button type="button" className="status-link" onClick={edit}>
-            {room ? '修改' : '填写'}
+            {room ? ui('修改') : ui('填写')}
           </button>
           {info?.contextSource === 'manual' && (
             <>
               {' '}
               <button type="button" className="status-link" onClick={() => save(null)}>
-                清除
+                {ui('清除')}
               </button>
             </>
           )}
@@ -257,8 +259,8 @@ function ContextCard({
           <input
             autoFocus
             value={draft}
-            placeholder="例如 128K"
-            aria-label="这个模型的上下文长度"
+            placeholder={ui('例如 128K')}
+            aria-label={ui('这个模型的上下文长度')}
             spellCheck={false}
             onChange={(e) => setDraft(e.target.value)}
             onKeyDown={(e) => {
@@ -269,14 +271,14 @@ function ContextCard({
             }}
           />
           <button type="submit" className="btn btn-small btn-primary">
-            保存
+            {ui('保存')}
           </button>
           <button type="button" className="btn btn-small" onClick={() => setDraft(null)}>
-            取消
+            {ui('取消')}
           </button>
         </form>
       )}
-      {draft !== null && local && <p className="status-note">本地模型的上下文长度是在模型服务那边设置的，这里填它实际的数值。</p>}
+      {draft !== null && local && <p className="status-note">{ui('本地模型的上下文长度是在模型服务那边设置的，这里填它实际的数值。')}</p>}
       {problem && (
         <p className="status-note status-problem" role="alert">
           {problem}
@@ -286,7 +288,7 @@ function ContextCard({
       <div className="status-compact">
         <span>{autoText(compaction, room)}</span>
         <button type="button" className="btn btn-small" disabled={busy} onClick={onCompact}>
-          立即压缩
+          {ui('立即压缩')}
         </button>
       </div>
     </>
@@ -415,16 +417,16 @@ export function StatusRow({
   const total = totalTokens(stats.usage)
   const rate = cacheHitRate(stats.usage)
   const view = stats.context ? contextView(stats.context, modelInfo?.contextWindow) : null
-  const steps = `${stats.turns} 轮 ${stats.steps} 步`
+  const steps = ui('{0} 轮 {1} 步', stats.turns, stats.steps)
   const used = total === undefined ? `${UNKNOWN} tok` : `${formatTokens(total)} tok`
-  const full = !view ? UNKNOWN : view.share !== undefined ? formatShare(view.share) : `${view.exact ? '' : '约 '}${formatTokens(view.tokens)}`
+  const full = !view ? UNKNOWN : view.share !== undefined ? formatShare(view.share) : `${view.exact ? '' : ui('约 ')}${formatTokens(view.tokens)}`
 
   return (
     <div className="status-row" ref={root}>
       <Widget
         {...widget('stats')}
-        tip="会话统计"
-        label={`会话统计：${steps}`}
+        tip={ui('会话统计')}
+        label={ui('会话统计：{0}', steps)}
         chip={
           <>
             <ClockIcon />
@@ -437,13 +439,13 @@ export function StatusRow({
       </Widget>
       <Widget
         {...widget('tokens')}
-        tip="Token 用量"
-        label={`Token 用量：${used}`}
+        tip={ui('Token 用量')}
+        label={ui('Token 用量：{0}', used)}
         chip={
           <>
             <StackIcon />
             {used}
-            {rate !== undefined && ` · 缓存命中 ${formatShare(rate)}`}
+            {rate !== undefined && ui(' · 缓存命中 {0}', formatShare(rate))}
           </>
         }
       >
@@ -451,8 +453,8 @@ export function StatusRow({
       </Widget>
       <Widget
         {...widget('context')}
-        tip={view ? `上下文已用 ${full}` : '上下文'}
-        label={`上下文已用：${full}`}
+        tip={view ? ui('上下文已用 {0}', full) : ui('上下文')}
+        label={ui('上下文已用：{0}', full)}
         chip={
           <>
             <Ring share={view?.share} />

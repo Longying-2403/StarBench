@@ -193,7 +193,7 @@ test('the Responses API: reasoning, a tool call and the answer', async () => {
   assert.deepEqual(result.errors, [])
   assert.equal(result.reasoning, 'Need the file.')
   assert.equal(result.text, 'It says hello.')
-  assert.deepEqual(result.toolResults, ['1\thello from the file'])
+  assert.deepEqual(result.toolResults, ['1\thello from the file\n[EOF]'])
 
   const [first, second] = service.posts()
   assert.equal(first.url, '/responses')
@@ -211,7 +211,7 @@ test('the Responses API: reasoning, a tool call and the answer', async () => {
     { role: 'user', content: 'SKILL\n\nread it' },
     reasoningItem,
     callItem,
-    { type: 'function_call_output', call_id: 'call_1', output: '1\thello from the file' }
+    { type: 'function_call_output', call_id: 'call_1', output: '1\thello from the file\n[EOF]' }
   ])
 
   // Whoever watches is shown the requests as they went out, and not the app's own account of them.
@@ -344,7 +344,7 @@ test('the Messages API: thinking, a tool call and the answer', async () => {
   assert.deepEqual(result.errors, [])
   assert.equal(result.reasoning, 'Need the file.')
   assert.equal(result.text, 'Reading.It says hello.')
-  assert.deepEqual(result.toolResults, ['1\thello from the file'])
+  assert.deepEqual(result.toolResults, ['1\thello from the file\n[EOF]'])
 
   assert.deepEqual(service.requests.filter((r) => r.method === 'GET').map((r) => r.url), ['/v1/models/model-x'], 'the model is asked about once')
   const [first, second] = service.posts()
@@ -373,7 +373,7 @@ test('the Messages API: thinking, a tool call and the answer', async () => {
     second.body.messages[1].content.map((b: any) => (b.type === 'text' ? { type: b.type, text: b.text } : b.type === 'tool_use' ? { type: b.type, id: b.id, name: b.name, input: b.input } : b)),
     replayed
   )
-  assert.deepEqual(second.body.messages[2].content, [{ type: 'tool_result', tool_use_id: 'toolu_1', content: '1\thello from the file' }])
+  assert.deepEqual(second.body.messages[2].content, [{ type: 'tool_result', tool_use_id: 'toolu_1', content: '1\thello from the file\n[EOF]' }])
 
   const stored = messages[1]
   assert.ok(stored.role === 'assistant')

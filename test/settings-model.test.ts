@@ -463,6 +463,29 @@ test('the Enter key in the message box sends the message unless it was set to ma
   assert.deepEqual(model.setEnterKey(model.setTitles(fresh, false), 'newline'), { ...fresh, titles: false, enterKey: 'newline' })
 })
 
+test('the interface language survives a reload and older settings use Simplified Chinese', () => {
+  const original = model.readSettings({ stats: false })
+  assert.equal(model.toPublic(original).uiLanguage, 'zh-CN')
+  let settings = original
+  for (const language of ['en', 'zh-Hant']) {
+    const saved = model.setUiLanguage(settings, language)
+    settings = model.readSettings(JSON.parse(JSON.stringify(saved)))
+    assert.deepEqual(settings, { ...original, uiLanguage: language })
+    assert.equal(model.toPublic(settings).uiLanguage, language)
+  }
+  assert.deepEqual(model.setUiLanguage(settings, 'zh-CN'), original)
+  assert.equal(model.toPublic(model.readSettings({ uiLanguage: 'unknown' })).uiLanguage, 'zh-CN')
+  assert.throws(() => model.setUiLanguage(settings, 'unknown'), /Unknown interface language/)
+})
+
+test('reading settings omits the default interface language and non-string values', () => {
+  for (const uiLanguage of ['zh-CN', 42, null]) {
+    const stored = model.readSettings({ uiLanguage })
+    assert.equal('uiLanguage' in stored, false, String(uiLanguage))
+    assert.equal(model.toPublic(stored).uiLanguage, 'zh-CN')
+  }
+})
+
 test('the app goes by the system for its look unless one was chosen', () => {
   const fresh = model.readSettings(undefined)
   assert.equal('theme' in fresh, false)
@@ -567,4 +590,47 @@ test('a workspace can be given a name of its own, which goes when the workspace 
   ])
   assert.equal(Object.getPrototypeOf(read.workspaceNames), Object.prototype)
   for (const odd of ['names', ['d:/a'], 5, null, {}]) assert.equal('workspaceNames' in model.readSettings({ workspaceNames: odd }), false, String(odd))
+})
+
+test('a workspace can be kept in the list with no conversation, once in whichever spelling, until it is forgotten', () => {
+  const windows = true
+  const fresh = model.readSettings({})
+  assert.equal('listedWorkspaces' in fresh, false)
+  assert.deepEqual(model.toPublic(fresh).listedWorkspaces, [])
+
+  let settings = model.listWorkspace(fresh, ' D:\\Work\\New ', 100, windows)
+  assert.deepEqual(settings.listedWorkspaces, [{ folder: 'D:\\Work\\New', at: 100 }])
+  // Named again in another spelling: the same workspace, which stays where it was.
+  assert.equal(model.listWorkspace(settings, 'd:/work/new/', 500, windows), settings)
+  settings = model.listWorkspace(settings, 'D:\\Notes', 200, windows)
+  assert.deepEqual(
+    settings.listedWorkspaces?.map((entry) => entry.folder),
+    ['D:\\Notes', 'D:\\Work\\New'],
+    'the latest first'
+  )
+  assert.deepEqual(model.toPublic(settings).listedWorkspaces, settings.listedWorkspaces)
+  assert.deepEqual(model.readSettings(JSON.parse(JSON.stringify(settings))), settings, 'kept through a save and a load')
+  assert.deepEqual(settings.providers, fresh.providers, 'nothing else is touched')
+  assert.throws(() => model.listWorkspace(settings, '  ', 1, windows), /No folder was named/)
+
+  // Forgotten with the workspace ("删除工作区"), in whichever spelling.
+  const gone = model.forgetWorkspace(settings, 'd:\\work\\new\\', windows)
+  assert.deepEqual(gone.listedWorkspaces, [{ folder: 'D:\\Notes', at: 200 }])
+  assert.equal('listedWorkspaces' in model.forgetWorkspace(gone, 'D:\\Notes', windows), false)
+
+  // A file that holds something else is read as far as it makes sense.
+  const read = model.readSettings({
+    listedWorkspaces: [{ folder: ' D:\\A ', at: 5 }, { folder: 'D:\\A', at: 9 }, { folder: '', at: 1 }, { folder: 7 }, 'D:\\B', null, { folder: 'D:\\C', at: 'x' }, { folder: 'D:\\D', at: 50 }]
+  })
+  assert.deepEqual(read.listedWorkspaces, [
+    { folder: 'D:\\D', at: 50 },
+    { folder: 'D:\\A', at: 5 },
+    { folder: 'D:\\C', at: 0 }
+  ])
+  for (const odd of ['D:\\A', 5, null, {}, []]) assert.equal('listedWorkspaces' in model.readSettings({ listedWorkspaces: odd }), false, String(odd))
+  // At most so many, the latest kept.
+  const many = Array.from({ length: model.LISTED_MAX + 3 }, (_, i) => ({ folder: `D:\\W${i}`, at: i + 1 }))
+  const kept = model.readSettings({ listedWorkspaces: many }).listedWorkspaces ?? []
+  assert.equal(kept.length, model.LISTED_MAX)
+  assert.equal(kept[0].folder, `D:\\W${model.LISTED_MAX + 2}`)
 })

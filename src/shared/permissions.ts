@@ -68,3 +68,5 @@ export function runsOnItsOwnPart(workspace: string, target: string): string | nu
  */
 export const VIEW_ONLY_RESULT =
   'Not run: the user has set this conversation to view-only. You can read and search files; changing files, running commands and other tools are switched off. Say what you would do, and the user can change the setting.'
+
+export const TOOL_REGISTRATION_CHANGED = 'The tool registration changed. Request this tool again.'

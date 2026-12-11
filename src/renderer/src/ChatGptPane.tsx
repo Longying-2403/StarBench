@@ -2,9 +2,11 @@ import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { CHATGPT_HELP_URL, CHATGPT_USAGE_URL } from '../../shared/types.ts'
 import type { ModelChoice, Settings, SignInOptions, SignInResult } from '../../shared/types.ts'
+import { ui } from '../../shared/ui-text.ts'
 import { Notice } from './Notice.tsx'
 import logoBlack from './assets/chatgpt-logo-black.svg?inline'
 import logoWhite from './assets/chatgpt-logo-white.svg?inline'
+import { uiNodes } from './ui-nodes.tsx'
 import { errorText } from './util.ts'
 
 const api = window.harness
@@ -31,13 +33,13 @@ export function ChatGptButton({ onClick, disabled }: { onClick: () => void; disa
 }
 
 function failureText(result: Extract<SignInResult, { ok: false }>): string {
-  if (result.reason === 'denied') return '你在登录页面上选择了不授权，所以没有登录。'
-  if (result.reason === 'timeout') return '十分钟内没有等到登录完成，已经停止等待。可以重新开始。'
+  if (result.reason === 'denied') return ui('你在登录页面上选择了不授权，所以没有登录。')
+  if (result.reason === 'timeout') return ui('十分钟内没有等到登录完成，已经停止等待。可以重新开始。')
   // OpenAI did not take what the sign-in page handed out, also when asked once more.
   if (/^invalid_grant\b/.test(result.detail)) {
-    return '登录没有完成：OpenAI 没有接受这次登录（invalid_grant），自动再试一次之后仍然如此。请再点一次登录；如果还是不行，到 ChatGPT 的设置里断开 StarBench，然后重新登录。'
+    return ui('登录没有完成：OpenAI 没有接受这次登录（invalid_grant），自动再试一次之后仍然如此。请再点一次登录；如果还是不行，到 ChatGPT 的设置里断开 StarBench，然后重新登录。')
   }
-  return `登录没有完成：${result.detail}`
+  return ui('登录没有完成：{0}', result.detail)
 }
 
 type Phase = { step: 'idle' } | { step: 'opening' } | { step: 'waiting'; url: string; copied: boolean }
@@ -113,7 +115,7 @@ export function ChatGptPane({
       if (result.ok) {
         // The provider the sign-in is with: another one than this pane was opened for, where the list held that registration already.
         setId(result.providerId)
-        if (result.already) setNotice('这个账号的这个工作空间已经在列表里了，没有重复添加，这次登录记在了它那一项上。下面显示的就是它。')
+        if (result.already) setNotice(ui('这个账号的这个工作空间已经在列表里了，没有重复添加，这次登录记在了它那一项上。下面显示的就是它。'))
       } else if (result.reason !== 'cancelled') setError(failureText(result))
     } catch (err) {
       if (mine !== attempt.current) return
@@ -175,8 +177,8 @@ export function ChatGptPane({
       onChanged(next)
       setNotice(
         revoked
-          ? '已退出登录。'
-          : '已在这台电脑上退出登录，但没能通知 OpenAI 撤销授权。如果需要，可以到 ChatGPT 的设置里断开 StarBench。'
+          ? ui('已退出登录。')
+          : ui('已在这台电脑上退出登录，但没能通知 OpenAI 撤销授权。如果需要，可以到 ChatGPT 的设置里断开 StarBench。')
       )
     })
   }
@@ -205,20 +207,20 @@ export function ChatGptPane({
     return (
       <div className="tab-body">
         <div className="plan-card">
-          <div className="plan-title">正在用 ChatGPT 登录</div>
+          <div className="plan-title">{ui('正在用 ChatGPT 登录')}</div>
           {phase.step === 'opening' ? (
-            <p className="hint">正在打开浏览器…</p>
+            <p className="hint">{ui('正在打开浏览器…')}</p>
           ) : (
             <>
               <p className="plan-text">
-                登录页面已经在浏览器里打开。在那里登录并允许 StarBench 使用你的 ChatGPT 套餐，完成后会自动回到这里。
+                {ui('登录页面已经在浏览器里打开。在那里登录并允许 StarBench 使用你的 ChatGPT 套餐，完成后会自动回到这里。')}
               </p>
               <label>
-                <span className="hint">浏览器没有打开？复制这个链接，粘贴到浏览器的地址栏：</span>
+                <span className="hint">{ui('浏览器没有打开？复制这个链接，粘贴到浏览器的地址栏：')}</span>
                 <span className="link-row">
-                  <input ref={linkRef} readOnly value={phase.url} aria-label="登录链接" onFocus={(e) => e.target.select()} />
+                  <input ref={linkRef} readOnly value={phase.url} aria-label={ui('登录链接')} onFocus={(e) => e.target.select()} />
                   <button type="button" className="btn btn-small" onClick={() => void copyLink(phase.url)}>
-                    {phase.copied ? '已复制' : '复制'}
+                    {phase.copied ? ui('已复制') : ui('复制')}
                   </button>
                 </span>
               </label>
@@ -227,7 +229,7 @@ export function ChatGptPane({
         </div>
         <div className="dialog-actions">
           <button type="button" className="btn" onClick={cancel}>
-            取消
+            {ui('取消')}
           </button>
         </div>
       </div>
@@ -239,16 +241,15 @@ export function ChatGptPane({
     return (
       <div className="tab-body">
         <div className="plan-card">
-          <div className="plan-title">使用你的 ChatGPT 套餐</div>
+          <div className="plan-title">{ui('使用你的 ChatGPT 套餐')}</div>
           <p className="plan-text">
-            用 ChatGPT 账号登录后，在这里使用 OpenAI 的模型会计入你 ChatGPT 套餐里的额度，不需要 API Key。登录在浏览器里完成，StarBench
-            不会看到你的密码。
+            {ui('用 ChatGPT 账号登录后，在这里使用 OpenAI 的模型会计入你 ChatGPT 套餐里的额度，不需要 API Key。登录在浏览器里完成，StarBench 不会看到你的密码。')}
           </p>
-          {account?.email && <p className="hint">上次登录的账号：{account.email}</p>}
+          {account?.email && <p className="hint">{uiNodes('上次登录的账号：{0}', account.email)}</p>}
           {/* Adding an account beside those that are signed in already. */}
           {!provider && others > 0 && (
             <p className="hint">
-              已经登录了 {others} 个账号，它们不受影响。这里可以登录另一个账号，也可以登录同一个账号的另一个工作空间（比如个人套餐和 Team），在 OpenAI 的登录页面上选。
+              {uiNodes('已经登录了 {0} 个账号，它们不受影响。这里可以登录另一个账号，也可以登录同一个账号的另一个工作空间（比如个人套餐和 Team），在 OpenAI 的登录页面上选。', others)}
             </p>
           )}
           <div className="toolbar toolbar-wrap">
@@ -256,11 +257,11 @@ export function ChatGptPane({
             {/* A registration belongs to one account; another account needs a new one. */}
             {provider && (
               <button type="button" className="btn" disabled={busy} onClick={() => void signIn({ otherAccount: true })}>
-                换一个账号
+                {ui('换一个账号')}
               </button>
             )}
             <a className="plan-link" href={CHATGPT_HELP_URL} target="_blank" rel="noreferrer">
-              了解更多
+              {ui('了解更多')}
             </a>
           </div>
         </div>
@@ -268,11 +269,11 @@ export function ChatGptPane({
         <div className="dialog-actions">
           {provider && settings.providers.length > 1 && (
             <button type="button" className="btn btn-danger" disabled={busy} onClick={remove}>
-              {confirming ? '确认删除？' : '删除'}
+              {confirming ? ui('确认删除？') : ui('删除')}
             </button>
           )}
           <button type="button" className="btn" onClick={onBack}>
-            返回
+            {ui('返回')}
           </button>
         </div>
       </div>
@@ -283,23 +284,22 @@ export function ChatGptPane({
     <form className="tab-body" onSubmit={save}>
       <div className="plan-card">
         <div className="plan-title">
-          ChatGPT 账号
-          <span className={`badge ${account.planUsage ? 'badge-active' : 'badge-waiting'}`}>{account.planUsage ? '正在使用 ChatGPT 套餐' : '未启用套餐额度'}</span>
+          {ui('ChatGPT 账号')}
+          <span className={`badge ${account.planUsage ? 'badge-active' : 'badge-waiting'}`}>{account.planUsage ? ui('正在使用 ChatGPT 套餐') : ui('未启用套餐额度')}</span>
         </div>
-        <p className="plan-text">{account.email ?? '已登录'}</p>
+        <p className="plan-text">{account.email ?? ui('已登录')}</p>
         {account.planUsage ? (
           <p className="hint">
-            用这个账号发出的请求会计入你的 ChatGPT 套餐额度。
-            <a className="plan-link" href={CHATGPT_USAGE_URL} target="_blank" rel="noreferrer">
-              管理用量
-            </a>
+            {uiNodes('用这个账号发出的请求会计入你的 ChatGPT 套餐额度。{0}', <a className="plan-link" href={CHATGPT_USAGE_URL} target="_blank" rel="noreferrer">
+              {ui('管理用量')}
+            </a>)}
           </p>
         ) : (
           <>
-            <Notice>这个账号已经登录，但还没有允许 StarBench 使用它的 ChatGPT 套餐，所以暂时不能用它发消息。</Notice>
+            <Notice>{ui('这个账号已经登录，但还没有允许 StarBench 使用它的 ChatGPT 套餐，所以暂时不能用它发消息。')}</Notice>
             <div className="toolbar">
               <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void signIn({ consent: true })}>
-                启用套餐额度
+                {ui('启用套餐额度')}
               </button>
             </div>
           </>
@@ -307,34 +307,34 @@ export function ChatGptPane({
       </div>
       {account.planUsage && (
         <label>
-          名称
+          {ui('名称')}
           <input value={name} onChange={(e) => setName(e.target.value)} maxLength={60} placeholder={provider?.name} />
-          <span className="hint">显示在模型列表里。同一个邮箱下的个人套餐和 Team 工作空间各是一项，邮箱一样，起个名字方便区分。</span>
+          <span className="hint">{ui('显示在模型列表里。同一个邮箱下的个人套餐和 Team 工作空间各是一项，邮箱一样，起个名字方便区分。')}</span>
         </label>
       )}
       {account.planUsage && (
         <label>
-          模型
-          <input value={model} onChange={(e) => setModel(e.target.value)} list="plan-models" placeholder="可以留空" />
+          {ui('模型')}
+          <input value={model} onChange={(e) => setModel(e.target.value)} list="plan-models" placeholder={ui('可以留空')} />
           <datalist id="plan-models">
             {models.map((m) => (
               <option key={m.id} value={m.id} label={m.name} />
             ))}
           </datalist>
-          <span className="hint">也可以在输入框右下角点模型名，从这个账号可用的模型里选。</span>
+          <span className="hint">{ui('也可以在输入框右下角点模型名，从这个账号可用的模型里选。')}</span>
         </label>
       )}
       {messages}
       <div className="dialog-actions">
         <button type="button" className="btn btn-danger" disabled={busy} onClick={signOut}>
-          退出登录
+          {ui('退出登录')}
         </button>
         <button type="button" className="btn" onClick={onBack}>
-          返回
+          {ui('返回')}
         </button>
         {account.planUsage && (
           <button type="submit" className="btn btn-primary" disabled={busy}>
-            保存
+            {ui('保存')}
           </button>
         )}
       </div>

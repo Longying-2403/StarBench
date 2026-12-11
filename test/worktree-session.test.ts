@@ -1,8 +1,8 @@
 // A conversation that works in a worktree, as the rest of the app meets it: the person's yes to
 // git in a repository, where such a conversation stands in the list, what its file is taken at
 // its word for, the tools the model has there and how the permission modes rule on them, and what
-// the page may ask for. Git is not run here: the worktrees are stood in for (test/worktrees.test.ts
-// runs the real thing).
+// the page may ask for. Git is not run here: the worktrees are stood in for (the real thing is in
+// test/worktrees*.test.ts).
 
 import assert from 'node:assert/strict'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
@@ -24,7 +24,7 @@ import { rulingFor } from '../src/shared/permissions.ts'
 import type { PermissionMode } from '../src/shared/permissions.ts'
 import type { AgentEvent, SessionSummary } from '../src/shared/types.ts'
 import { MERGES_KEPT, MERGE_FILES_KEPT, mergeRecord, notAllowedText, readMerges, readWorktree } from '../src/shared/worktree.ts'
-import type { ChangedFile, ClashHistory, GoneFolder, MergeOutcome, Merged, RemoveOutcome, ResolveOutcome, UndoOutcome, UpdateOutcome, WorktreeInfo, WorktreeState } from '../src/shared/worktree.ts'
+import type { ChangedFile, ClashHistory, GoneFolder, MergeOutcome, Merged, RemoveOutcome, ResolveOutcome, Unchecked, UndoOutcome, UpdateOutcome, WorktreeInfo, WorktreeState } from '../src/shared/worktree.ts'
 
 const REPO = 'D:\\Projects\\App'
 const INFO: WorktreeInfo = { repo: REPO, name: '1125-1', base: 'a'.repeat(40) }
@@ -293,11 +293,14 @@ function standIn(
     history?: ClashHistory[]
     undo?: UndoOutcome
     remove?: RemoveOutcome
+    stays?: Extract<RemoveOutcome, { kind: 'unchecked' | 'used' }>
     /** Thrown by whatever is asked, in place of an answer. */
     fails?: Error
   } = {}
 ) {
   const asked: unknown[][] = []
+  /** What `stays` was asked about. Nothing of a worktree is looked at for it. */
+  const whether: unknown[][] = []
   const told = <T>(what: string, args: unknown[], answer: T): T => {
     asked.push([what, ...args])
     if (answers.fails) throw answers.fails
@@ -305,6 +308,7 @@ function standIn(
   }
   return {
     asked,
+    whether,
     state: async (...args: unknown[]) => told('state', args, answers.state ?? CLEAN),
     commit: async (...args: unknown[]) => told('commit', args, answers.commit ?? { commit: 'd'.repeat(40), files: 2, unfinished: [], undecided: [] }),
     resolve: async (...args: unknown[]) => told('resolve', args, answers.resolve ?? ({ kind: 'settled', file: 'logo.png', keep: 'main', deleted: false } as const)),
@@ -312,7 +316,12 @@ function standIn(
     update: async (...args: unknown[]) => told('update', args, answers.update ?? ({ kind: 'current' } as const)),
     merge: async (...args: unknown[]) => told('merge', args, answers.merge ?? ({ kind: 'merged', ...MERGED } as const)),
     undo: async (...args: unknown[]) => told('undo', args, answers.undo ?? ({ kind: 'undone' } as const)),
-    remove: async (...args: unknown[]) => told('remove', args, answers.remove ?? ({ kind: 'removed' } as const))
+    remove: async (...args: unknown[]) => told('remove', args, answers.remove ?? ({ kind: 'removed' } as const)),
+    // Asked before the rest, and not written down with it.
+    stays: async (...args: unknown[]) => {
+      whether.push(args)
+      return answers.stays ?? null
+    }
   }
 }
 
@@ -346,7 +355,7 @@ test('the permission modes rule on the worktree tools as on the others: a commit
   base.register({ name: 'write_file', description: 'writes', run: () => 'written' }, 'builtin')
   base.register({ name: 'run_command', description: 'runs', run: () => 'ran' }, 'builtin')
   const tools = worktreeTools(base, { info: INFO, worktrees: standIn(), merged: () => {} })
-  const ruling = async (mode: PermissionMode, name: string): Promise<string> => rulingFor(mode, (await tools.accessFor?.(name, '{}', ctx.workspace)) ?? 'other')
+  const ruling = async (mode: PermissionMode, name: string): Promise<string> => rulingFor(mode, (await tools.accessFor?.(name, '{}', { workspace: ctx.workspace, place: ctx.workspace })) ?? 'other')
   const table: Record<string, Record<PermissionMode, string>> = {
     worktree_status: { view: 'run', ask: 'run', edit: 'run', full: 'run' },
     worktree_commit: { view: 'refuse', ask: 'ask', edit: 'run', full: 'run' },
@@ -422,7 +431,8 @@ test('a merge that did not go through is told to the model with what to do about
   const outcomes: [MergeOutcome, RegExp][] = [
     [{ kind: 'nothing' }, /^Nothing to merge/],
     [{ kind: 'conflict', files: ['a.txt'] }, /^Not merged, and nothing was changed\. .*a\.txt.*worktree_update/],
-    [{ kind: 'blocked', files: ['b.txt'] }, /b\.txt.*They are the user's/],
+    [{ kind: 'blocked', files: ['b.txt', 'sub/'] }, /b\.txt, sub\/\. .*They are the user's/],
+    [{ kind: 'linked', folders: ['docs'] }, /^Not merged, and nothing was changed\. .* they are links: docs\. .* in its place, and merge again\. They are the user's/],
     [{ kind: 'unfinished', files: ['c.txt'], undecided: [] }, /^Not merged\. A merge is still open in this worktree and not solved\. These files hold conflict marks[^:]*: c\.txt\. .*Then call worktree_commit, and merge again\.$/],
     // A file that took no marks is told apart, with how a side is chosen for it.
     [{ kind: 'unfinished', files: [], undecided: ['logo.png'] }, /show no conflict marks: logo\.png\. They are still as the merge left them.*call worktree_resolve/],
@@ -633,6 +643,37 @@ test('a worktree is not taken away where git may not be run any more, which is a
   assert.deepEqual(worktrees.asked, [])
 })
 
+test('what a worktree stays for is told before anything of it is looked at, and before whether git is allowed', async (t) => {
+  // A worktree that is there to be found, for whoever looks.
+  const base = await mkdtemp(path.join(os.tmpdir(), 'starbench wt stays '))
+  t.after(() => rm(base, { recursive: true, force: true }))
+  const info: WorktreeInfo = { repo: path.join(base, 'repo'), name: 'fix', base: 'a'.repeat(40) }
+  await mkdir(path.join(info.repo, '.starbench', 'worktrees', 'fix'), { recursive: true })
+  const unchecked = (['missing', 'moved', 'no-repo'] as const).map((why): Unchecked => ({ kind: 'unchecked', why, repo: info.repo }))
+  for (const stays of [...unchecked, { kind: 'used' as const, by: { id: 'other', title: 'the rail', archived: true as const } }]) {
+    const { ask, worktrees } = ipcOver({
+      worktrees: standIn({ stays }),
+      worktreeOf: async () => ({ info, title: 'fix the rail' }),
+      allows: async () => assert.fail('git was asked about')
+    })
+    // A yes to throwing work away takes nothing away here either.
+    for (const opts of [undefined, { discard: true }]) assert.deepEqual(await ask('worktrees:remove', 'tree', opts), stays)
+    assert.deepEqual(worktrees.asked, [])
+    // The conversation that is being deleted is none that the worktree stays for.
+    assert.deepEqual(worktrees.whether, [[info, ['tree']], [info, ['tree']]])
+  }
+  // Not for a conversation that is at work, which is told as ever.
+  const busy = ipcOver({ worktrees: standIn({ stays: unchecked[0] }) })
+  await assert.rejects(busy.ask('worktrees:remove', 'busy'), /at work/)
+  assert.deepEqual(busy.worktrees.whether, [])
+
+  // That it cannot be told is said to the person, and nothing is done.
+  const worktrees = { ...standIn(), stays: async () => Promise.reject(new Explained('in English', '中文')) }
+  const untold = ipcOver({ worktrees, allows: async () => true })
+  for (const opts of [undefined, { discard: true }]) await assert.rejects(untold.ask('worktrees:remove', 'tree', opts), (err: Error) => err.message === '中文')
+  assert.deepEqual(worktrees.asked, [])
+})
+
 test('where git may not be run any more, the person is told in the language of the app which conversation stays, and where git is allowed again', () => {
   // A conversation deleted by itself: the notice the page shows, and what deleting it any other way is answered with.
   assert.equal(notAllowedText('fix'), '这个会话在 worktree「fix」里进行，删掉它要运行 git，而你在设置里收回了对这个仓库的允许。打开这个会话，在输入框上面那条栏里点“允许运行 git…”，再删除。')
@@ -672,10 +713,10 @@ test("a worktree's work is thrown away only on a plain yes", async () => {
   assert.deepEqual(await kept.ask('worktrees:remove', 'tree'), { kind: 'unmerged', files: 3, commits: 2 })
   for (const opts of [undefined, null, {}, { discard: 'yes' }, { discard: 1 }, 'discard', true]) {
     await kept.ask('worktrees:remove', 'tree', opts)
-    assert.deepEqual(kept.worktrees.asked.at(-1), ['remove', INFO, { discard: false }], JSON.stringify(opts))
+    assert.deepEqual(kept.worktrees.asked.at(-1), ['remove', INFO, { discard: false, leaving: ['tree'] }], JSON.stringify(opts))
   }
   await kept.ask('worktrees:remove', 'tree', { discard: true })
-  assert.deepEqual(kept.worktrees.asked.at(-1), ['remove', INFO, { discard: true }])
+  assert.deepEqual(kept.worktrees.asked.at(-1), ['remove', INFO, { discard: true, leaving: ['tree'] }])
   // A conversation that works in no worktree has none to take away.
   assert.deepEqual(await kept.ask('worktrees:remove', 'no-worktree', { discard: true }), { kind: 'removed' })
   // One the person locked themselves is told to the page as that, with what they wrote, for it to ask them.

@@ -9,7 +9,7 @@ import { after, test } from 'node:test'
 import { runTurn } from '../src/main/agent.ts'
 import { SignInError, startAttempt } from '../src/main/chatgpt/login.ts'
 import type { AttemptOptions } from '../src/main/chatgpt/login.ts'
-import { canUsePlan, clientIsGone, newHostId, readRecord, refreshed, renewalDue, revoke, tokensAreDead } from '../src/main/chatgpt/oauth.ts'
+import { OAuthError, canUsePlan, clientIsGone, exchangeCode, newHostId, readRecord, refreshed, renewalDue, revoke, tokensAreDead } from '../src/main/chatgpt/oauth.ts'
 import type { LoginRecord } from '../src/main/chatgpt/oauth.ts'
 import { adapterFor } from '../src/main/providers/index.ts'
 import type { Connection } from '../src/main/providers/index.ts'
@@ -47,6 +47,7 @@ const failure = (err: unknown): SignInError => {
 
 test('a first sign-in registers the app and comes back with a record that can be used', async () => {
   const fake = await service()
+  const begun = Date.now()
   let opened = ''
   const attempt = await attemptAt(fake, { openBrowser: (url) => void (opened = url) })
   assert.equal(opened, attempt.url, 'the browser is opened once the listener is ready')
@@ -81,7 +82,8 @@ test('a first sign-in registers the app and comes back with a record that can be
     [fake.origin, `${fake.origin}/v1`, 'user-1', 'person@example.com']
   )
   assert.ok(record.idToken && record.tokens?.access && record.tokens.refresh)
-  assert.ok(Math.abs((record.tokens?.expiresAt ?? 0) - (Date.now() + 3600_000)) < 10_000)
+  const expires = (record.tokens?.expiresAt ?? 0) - 3600_000
+  assert.ok(expires >= begun && expires <= Date.now(), `${expires - begun} ms`)
   assert.ok(record.scopes.includes('chatgpt.tokens.use.direct'))
   assert.equal(canUsePlan(record), true)
   // What is stored reads back as it was.
@@ -279,6 +281,72 @@ test('signing out tells the service, and reports when it could not be told', asy
   assert.equal(fake.asked('/api/accounts/oauth/revoke').length, 5)
 })
 
+test('what goes to the sign-in service goes nowhere else, and nothing from elsewhere is taken for its answer', async () => {
+  const listen = async (answer: http.RequestListener): Promise<string> => {
+    const server = http.createServer((req, res) => {
+      req.resume()
+      req.on('end', () => answer(req, res))
+    })
+    after(() => server.close())
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    return `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+  }
+  const json = (res: http.ServerResponse, status: number, body: object, headers: http.OutgoingHttpHeaders = {}): void => {
+    res.writeHead(status, { 'content-type': 'application/json', ...headers }).end(JSON.stringify(body))
+  }
+  const describing = (origin: string): object => ({
+    issuer: origin,
+    authorization_endpoint: `${origin}/authorize`,
+    token_endpoint: `${origin}/token`,
+    revocation_endpoint: `${origin}/revoke`,
+    jwks_uri: `${origin}/keys`
+  })
+
+  // Another site, which would hand out tokens, and say that a token was revoked.
+  const asked: string[] = []
+  const other = await listen((req, res) => {
+    asked.push(`${req.method} ${req.url}`)
+    json(res, 200, { access_token: 'from the other site', refresh_token: 'theirs', expires_in: 3600 })
+  })
+  // The service describes itself, and sends everything else on to that site, saying that the tokens will never work again.
+  let status = 307
+  const here: string[] = []
+  const own: string = await listen((req, res) => {
+    if (req.url?.startsWith('/.well-known/')) return json(res, 200, describing(own))
+    here.push(`${req.method} ${req.url}`)
+    json(res, status, { error: 'invalid_grant' }, { location: `${other}${req.url}?more=kept` })
+  })
+  const record = {
+    issuer: own,
+    resource: 'https://api.example/v1',
+    clientId: 'client',
+    subject: 'person',
+    tokens: { access: 'a', refresh: 'r', expiresAt: 0 },
+    scopes: [],
+    savedAt: ''
+  }
+  const at = (issuer: string): { issuer: string; resource: string } => ({ issuer, resource: record.resource })
+
+  for (status of [301, 302, 303, 307, 308]) {
+    const renewal = await refreshed(at(own), record).catch((err: unknown) => err)
+    const code = await exchangeCode(at(own), { clientId: 'client', code: 'c', verifier: 'v', redirectUri: 'http://127.0.0.1/' }).catch((err: unknown) => err)
+    for (const err of [renewal, code]) {
+      assert.ok(err instanceof OAuthError, `HTTP ${status}: ${String(err)}`)
+      assert.equal(err.message, `http_${status}: The sign-in service sent the request on to ${other}. StarBench does not follow it there.`)
+      // Nothing that signs the person out: the service never answered.
+      assert.deepEqual([tokensAreDead(err), clientIsGone(err)], [false, false])
+    }
+    here.length = 0
+    assert.equal(await revoke(at(own), record, [1, 1]), false, `HTTP ${status}: not taken for revoked`)
+    assert.deepEqual(here, ['POST /revoke'], 'and not asked again')
+  }
+
+  // Nor does another site get to describe the service.
+  const moved = await listen((req, res) => json(res, 307, {}, { location: `${other}${req.url}` }))
+  await assert.rejects(refreshed(at(moved), { ...record, issuer: moved }), /did not describe itself \(HTTP 307\)/)
+  assert.deepEqual(asked, [], 'the other site is never asked')
+})
+
 /** Runs one turn with the built-in tools in a folder that holds note.txt, and reports what happened. */
 async function turn(conn: Connection, messages: ChatMessage[], onFastRefused?: () => void) {
   const workspace = await mkdtemp(path.join(os.tmpdir(), 'starbench-chatgpt-'))
@@ -328,7 +396,9 @@ test('requests on a ChatGPT plan carry the token of the moment, the tools in a g
   const messages: ChatMessage[] = [{ role: 'user', content: 'What is in note.txt?' }]
   const first = await turn(conn, messages)
   assert.deepEqual(first.errors, [])
-  assert.equal(first.text, 'The file says: the magic word is plover')
+  // The fake service echoes the read result after the first line number, including the EOF marker.
+  const echoed = 'The file says: the magic word is plover\n[EOF]'
+  assert.equal(first.text, echoed)
   assert.equal(posts().length, 2)
   assert.deepEqual(asked, [undefined, undefined], 'a token is asked for before every request')
   assert.equal(posts()[0].headers.authorization, `Bearer ${record.tokens?.access}`)
@@ -417,7 +487,7 @@ test('requests on a ChatGPT plan carry the token of the moment, the tools in a g
   let takenBack = 0
   const unhurried = await turn({ ...conn, fast: true }, [{ role: 'user', content: 'What is in note.txt?' }], () => takenBack++)
   assert.deepEqual(unhurried.errors, [])
-  assert.equal(unhurried.text, 'The file says: the magic word is plover')
+  assert.equal(unhurried.text, echoed)
   assert.deepEqual(posts().slice(count).map((p) => p.body.service_tier), ['priority', undefined, undefined])
   assert.deepEqual(unhurried.events.flatMap((e) => (e.type === 'notice' ? [e.code] : [])), ['fast-mode-refused'])
   assert.equal(takenBack, 1)

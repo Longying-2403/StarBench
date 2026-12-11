@@ -4,19 +4,22 @@
 // build. What a look is and what it tells GitHub is in main/update-check.ts.
 
 import { useCallback, useEffect, useState } from 'react'
+import { ui } from '../../shared/ui-text.ts'
 import type { UpdateFailure, UpdateState } from '../../shared/update.ts'
-import { whenExact, whenText } from '../../shared/when.ts'
+import { dateOn, whenExact, whenText } from '../../shared/when.ts'
+import { sayFailure } from './OwnFiles.tsx'
 import { notify } from './Toasts.tsx'
+import { uiNodes } from './ui-nodes.tsx'
 import { errorText, useNow } from './util.ts'
 
 const api = window.harness
 
 /** Why a look came to nothing, said to the person. */
 const FAILURES: Record<UpdateFailure, string> = {
-  offline: '没能检查：连不上 GitHub。',
-  limited: '没能检查：GitHub 暂时不再回答这台电脑的请求，过一个小时再试。',
-  refused: '没能检查：GitHub 没有给出发布列表。',
-  unreadable: '没能检查：读不懂 GitHub 的回答。'
+  get offline() { return ui('没能检查：连不上 GitHub。') },
+  get limited() { return ui('没能检查：GitHub 暂时不再回答这台电脑的请求，过一个小时再试。') },
+  get refused() { return ui('没能检查：GitHub 没有给出发布列表。') },
+  get unreadable() { return ui('没能检查：读不懂 GitHub 的回答。') }
 }
 
 export interface Updates {
@@ -50,17 +53,9 @@ export function useUpdates(): Updates {
   }, [])
   const setAuto = useCallback((on: boolean): void => {
     setError('')
-    api.setAutoUpdateCheck(on).then(setState, (err: unknown) => setError(errorText(err)))
+    api.setAutoUpdateCheck(on).then(setState, (err: unknown) => sayFailure(err, setError))
   }, [])
   return { state, error, check, setAuto }
-}
-
-/**
- * The mark of something that is being tried out: the look for updates is one, for as long as the
- * app itself is in its Beta and its builds are not yet published the way finished ones will be.
- */
-function BetaMark() {
-  return <span className="badge update-beta">Beta</span>
 }
 
 /** The newer build that is known of, if there is one: for the way to it at the foot of the sidebar. */
@@ -68,16 +63,16 @@ export function newerBuild(state: UpdateState | null): { name: string } | null {
   return state?.finding?.state === 'newer' ? { name: state.finding.name } : null
 }
 
-/** Beside the version on the About page: looks now. Marked as being tried out. */
+/**
+ * Beside the version on the About page: looks now. It bears no mark of its own of being tried out:
+ * the app's one mark of its stage, at the head of the page and of the sidebar, says that for all of it.
+ */
 export function UpdateButton({ updates }: { updates: Updates }) {
   const checking = updates.state?.checking === true
   return (
-    <>
-      <button type="button" className="btn btn-small update-check" disabled={!updates.state || checking} onClick={updates.check}>
-        {checking ? '正在检查…' : '检查更新'}
-      </button>
-      <BetaMark />
-    </>
+    <button type="button" className="btn btn-small update-check" disabled={!updates.state || checking} onClick={updates.check}>
+      {checking ? ui('正在检查…') : ui('检查更新')}
+    </button>
   )
 }
 
@@ -86,43 +81,38 @@ export function UpdateStatus({ updates }: { updates: Updates }) {
   const now = useNow(30_000)
   const { state, error } = updates
   // "上次检查：刚刚", "上次检查：今天 08:10": the words in front, so that they read well before a time of day as before "3 分钟前".
-  const when = state?.checked !== undefined ? <span data-tip={`检查于 ${whenExact(state.checked)}`}>上次检查：{whenText(state.checked, now)}</span> : null
+  const when = state?.checked !== undefined ? <span data-tip={ui('检查于 {0}', whenExact(state.checked))}>{uiNodes('上次检查：{0}', whenText(state.checked, now))}</span> : null
   const finding = state?.finding
   return (
     <div className="update-status" role="status">
       {error && <span className="update-failed">{error}</span>}
-      {state?.checking && <span>正在向 GitHub 查询…</span>}
+      {state?.checking && <span>{ui('正在向 GitHub 查询…')}</span>}
       {state && !state.checking && state.failure && <span className="update-failed">{FAILURES[state.failure]}</span>}
       {state && !state.checking && finding?.state === 'newer' && (
         <>
-          <span className="badge badge-active">有新版本 {finding.name}</span>
-          {finding.published !== undefined && <span>{whenExact(finding.published).slice(0, 10)} 发布</span>}
+          <span className="badge badge-active">{uiNodes('有新版本 {0}', finding.name)}</span>
+          {finding.published !== undefined && <span>{uiNodes('{0} 发布', dateOn(new Date(finding.published)))}</span>}
           {/* The page of the release, made by the app from the tag of the build: opened in the browser. */}
           <a className="about-link" href={finding.page} target="_blank" rel="noreferrer">
-            前往下载页面
+            {ui('前往下载页面')}
           </a>
         </>
       )}
-      {state && !state.checking && finding?.state === 'latest' && <span>已是最新版本</span>}
-      {state && !state.checking && finding?.state === 'none' && <span>GitHub 上还没有已发布的版本</span>}
-      {state && !state.checking && !finding && !state.failure && <span>还没有检查过。</span>}
+      {state && !state.checking && finding?.state === 'latest' && <span>{ui('已是最新版本')}</span>}
+      {state && !state.checking && finding?.state === 'none' && <span>{ui('GitHub 上还没有已发布的版本')}</span>}
+      {state && !state.checking && !finding && !state.failure && <span>{ui('还没有检查过。')}</span>}
       {state && !state.checking && finding && when}
-      {/* Said under whatever the look found: it is being tried out, and a Beta build may find nothing. */}
-      <span className="update-note">检查更新还在 Beta 阶段，Beta 版本可能不会生效。</span>
     </div>
   )
 }
 
-/** Under the list on the About page: whether the app looks by itself, and what a look tells GitHub. */
+/** Under the list on the About page: when the app checks for updates and how to install them. */
 export function AutoUpdateRow({ updates }: { updates: Updates }) {
   return (
     <label className="setting-row update-auto">
       <span className="setting-words">
-        <span className="setting-name update-auto-name">
-          自动检查更新
-          <BetaMark />
-        </span>
-        <span className="hint">启动后检查一次，每天最多一次。检查时只向 GitHub 查询已发布的版本，不发送任何个人信息；GitHub 会看到这台电脑的网络地址。应用不会自己下载或安装。</span>
+        <span className="setting-name">{ui('自动检查更新')}</span>
+        <span className="hint">{ui('启动时检查 GitHub 上的新版本，每天最多一次。检查时只向 GitHub 查询已发布的版本，GitHub 会看到这台电脑的网络地址。更新需手动下载和安装。')}</span>
       </span>
       <input type="checkbox" role="switch" className="switch" checked={updates.state?.auto === true} disabled={!updates.state} onChange={(e) => updates.setAuto(e.target.checked)} />
     </label>
@@ -137,13 +127,13 @@ export function useUpdateNotice(): void {
   useEffect(() => {
     const stop = api.onUpdateEvent((event) => {
       if (event.type !== 'found') return
-      notify({
-        title: `有新版本 ${event.finding.name}`,
-        text: `你现在用的是 ${event.current}。`,
-        link: { label: '前往下载页面', href: event.finding.page },
+      notify(() => ({
+        title: ui('有新版本 {0}', event.finding.name),
+        text: ui('你现在用的是 {0}。', event.current),
+        link: { label: ui('前往下载页面'), href: event.finding.page },
         sticky: true,
         key: 'update'
-      })
+      }))
     })
     // Listening from here on: the app may look now, if the person lets it and a look is due. A look that fails is told on the About page and nowhere else.
     api.autoCheckForUpdate().catch(() => {})

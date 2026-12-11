@@ -20,6 +20,7 @@ import type { ExchangeDraft } from '../src/main/trace.ts'
 import { panelOf, pluginUiType, setupOf, slotsOf } from '../src/shared/plugin-ui.ts'
 import type { PluginPlaceProps } from '../src/shared/plugin-ui.ts'
 import type { Exchange } from '../types/starbench-plugin'
+import { until } from './waiting.ts'
 
 const BUILTIN = path.resolve('plugins')
 const at = (file: string): string => pathToFileURL(path.join(BUILTIN, 'debug', file)).href
@@ -418,16 +419,24 @@ test('the debug panel keeps the latest requests, and stops the recording when to
   await kernel.dispose()
 })
 
-test('the debug panel has its settings back at the next start, also those changed a moment before it stopped', async () => {
+test('the debug panel has its settings back at the next start, also those changed a moment before it stopped', async (t) => {
   const first = await app()
   const manager = await first.start()
   await manager.setEnabled('debug', true)
 
   const chosen = params.normalize({ temperature: on(1.3), max_tokens: on(256), record: false })
-  await first.call('configure', chosen)
-  // The file is written once the hand has come to rest, not for every step of a slider.
-  assert.equal((await first.saved()).debug?.config, undefined)
-  await new Promise((resolve) => setTimeout(resolve, 600))
+  // They are saved once the hand has come to rest, not for every step of a slider. What is saved
+  // holds at once, and is in the file later.
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  for (const step of [{ ...chosen, temperature: on(0.2) }, chosen]) {
+    await first.call('configure', step)
+    t.mock.timers.tick(299)
+    assert.deepEqual(manager.configOf('debug'), {})
+  }
+  t.mock.timers.tick(1)
+  t.mock.timers.reset()
+  assert.deepEqual(manager.configOf('debug'), chosen)
+  await until(async () => (await first.saved()).debug?.config !== undefined)
   assert.deepEqual((await first.saved()).debug, { enabled: true, config: chosen })
 
   // Changed and stopped at once: kept all the same, when it is switched off…

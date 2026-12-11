@@ -5,6 +5,7 @@
 import { timingSafeEqual } from 'node:crypto'
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
+import { currentUiLanguage, ui } from '../../shared/ui-text.ts'
 import { OAuthError, REGISTRATION_CLIENT, authorizeUrl, exchangeCode, pkce, randomValue, verifyIdToken } from './oauth.ts'
 import type { AuthService, LoginRecord, TokenSet } from './oauth.ts'
 
@@ -54,7 +55,7 @@ const escapeHtml = (value: string): string =>
 /** What the browser shows when it comes back. Self-contained: it loads nothing. */
 function page(ok: boolean, title: string, body: string): string {
   return `<!doctype html>
-<html lang="zh-CN">
+<html lang="${currentUiLanguage()}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -147,7 +148,7 @@ export async function startAttempt(options: AttemptOptions): Promise<Attempt> {
       throw new SignInError(refused === 'access_denied' ? 'denied' : 'failed', detail)
     }
     const code = params.get('code')
-    if (!code) throw new SignInError('failed', 'The sign-in page came back without a code.')
+    if (!code) throw new SignInError('failed', ui('The sign-in page came back without a code.'))
 
     const given = params.get('client_id')
     /** The registration this round is for: the one to sign in to again, or the one the first round was given. */
@@ -155,11 +156,11 @@ export async function startAttempt(options: AttemptOptions): Promise<Attempt> {
     let clientId: string
     if (expected) {
       // A registration belongs to one account and one of its workspaces; another one's id must not take its place.
-      if (given && given !== expected) throw new SignInError('failed', 'The sign-in page came back for a different registration.')
+      if (given && given !== expected) throw new SignInError('failed', ui('The sign-in page came back for a different registration.'))
       clientId = expected
     } else {
       if (!given || given === REGISTRATION_CLIENT || !/^[\w.~-]{1,200}$/.test(given)) {
-        throw new SignInError('failed', 'The registration was not completed: no client id came back.')
+        throw new SignInError('failed', ui('The registration was not completed: no client id came back.'))
       }
       clientId = given
     }
@@ -171,10 +172,10 @@ export async function startAttempt(options: AttemptOptions): Promise<Attempt> {
       if (err instanceof OAuthError && err.code === 'invalid_grant' && again === undefined) throw new AskAgain(clientId)
       throw err
     }
-    if (!tokens.idToken) throw new SignInError('failed', 'The sign-in service did not say who signed in.')
+    if (!tokens.idToken) throw new SignInError('failed', ui('The sign-in service did not say who signed in.'))
     const who = await verifyIdToken(service, tokens.idToken, { clientId, nonce })
     if (known && who.subject !== known.subject) {
-      throw new SignInError('failed', 'A different account signed in than the one this registration belongs to.')
+      throw new SignInError('failed', ui('A different account signed in than the one this registration belongs to.'))
     }
     return {
       issuer: service.issuer,
@@ -214,13 +215,13 @@ export async function startAttempt(options: AttemptOptions): Promise<Attempt> {
   const receive = async (params: URLSearchParams): Promise<string | { goOn: string }> => {
     // Anything on this computer can call the listener; only the browser that was sent out knows the state.
     if (!sameText(params.get('state') ?? '', state)) {
-      return page(false, '这不是当前的登录请求', '请回到 StarBench，从那里重新开始登录。')
+      return page(false, ui('这不是当前的登录请求'), ui('请回到 StarBench，从那里重新开始登录。'))
     }
-    if (used || finished) return page(false, '这个登录请求已经用过了', '请回到 StarBench 查看结果。')
+    if (used || finished) return page(false, ui('这个登录请求已经用过了'), ui('请回到 StarBench 查看结果。'))
     used = true
     try {
       finish(await complete(params))
-      return page(true, '登录完成', '可以关闭这个页面，回到 StarBench 了。')
+      return page(true, ui('登录完成'), ui('可以关闭这个页面，回到 StarBench 了。'))
     } catch (raised) {
       let err: unknown = raised
       if (err instanceof AskAgain) {
@@ -233,8 +234,8 @@ export async function startAttempt(options: AttemptOptions): Promise<Attempt> {
       const failure = err instanceof SignInError ? err : new SignInError('failed', err instanceof Error ? err.message : String(err))
       finish(failure)
       return failure.reason === 'denied'
-        ? page(false, '没有授权', '你在登录页面上选择了不授权。可以关闭这个页面，回到 StarBench。')
-        : page(false, '登录没有完成', `请回到 StarBench 重试。（${failure.message}）`)
+        ? page(false, ui('没有授权'), ui('你在登录页面上选择了不授权。可以关闭这个页面，回到 StarBench。'))
+        : page(false, ui('登录没有完成'), ui('请回到 StarBench 重试。（{0}）', failure.message))
     }
   }
 
@@ -254,7 +255,7 @@ export async function startAttempt(options: AttemptOptions): Promise<Attempt> {
     const url = new URL(req.url ?? '/', redirectUri)
     // A page on the web can make the browser call this computer, but not under this name.
     if (req.method !== 'GET' || url.pathname !== CALLBACK_PATH || req.headers.host !== new URL(redirectUri).host) {
-      return send(404, page(false, '这里没有内容', '这个地址只用于 StarBench 的登录。'))
+      return send(404, page(false, ui('这里没有内容'), ui('这个地址只用于 StarBench 的登录。')))
     }
     receive(url.searchParams).then(
       (answer) => {
@@ -263,7 +264,7 @@ export async function startAttempt(options: AttemptOptions): Promise<Attempt> {
         // (`authorizeUrl` takes it from what the service says of itself), and holds no code.
         res.writeHead(302, { location: answer.goOn, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' }).end()
       },
-      () => send(500, page(false, '登录没有完成', '请回到 StarBench 重试。'))
+      () => send(500, page(false, ui('登录没有完成'), ui('请回到 StarBench 重试。')))
     )
   }
 
@@ -287,8 +288,8 @@ export async function startAttempt(options: AttemptOptions): Promise<Attempt> {
     finish(new SignInError('failed', err instanceof Error ? err.message : String(err)))
     throw err
   }
-  timer = setTimeout(() => finish(new SignInError('timeout', 'Nobody finished signing in.')), options.timeoutMs ?? TEN_MINUTES)
+  timer = setTimeout(() => finish(new SignInError('timeout', ui('Nobody finished signing in.'))), options.timeoutMs ?? TEN_MINUTES)
   timer.unref()
 
-  return { url, result, cancel: () => finish(new SignInError('cancelled', 'The sign-in was cancelled.')) }
+  return { url, result, cancel: () => finish(new SignInError('cancelled', ui('The sign-in was cancelled.'))) }
 }

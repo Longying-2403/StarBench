@@ -58,7 +58,7 @@ test('the folders are told as Windows reads the parts of a path', () => {
 test('a write into .git, .vscode or .idea is asked about where other edits are not', async (t) => {
   const { workspace } = await repository(t)
   const tools = registry()
-  const access = (name: string, args: Record<string, unknown>) => tools.accessFor(name, JSON.stringify(args), workspace)
+  const access = (name: string, args: Record<string, unknown>) => tools.accessFor(name, JSON.stringify(args), { workspace, place: workspace })
   assert.equal(await access('write_file', { path: 'src/b.ts', content: '' }), 'edit')
   assert.equal(await access('edit_file', { path: 'src/a.ts', old_string: 'export', new_string: 'export' }), 'edit')
   assert.equal(await access('write_file', { path: '.git/config', content: '' }), 'other')
@@ -84,7 +84,7 @@ test('a link to .git, or a second name of a file in it, is seen through', async 
   // A hard link: the same file under another name.
   await link(path.join(workspace, '.git', 'config'), path.join(workspace, 'notes.txt'))
   assert.equal(await runsOnItsOwn(workspace, 'notes.txt'), true)
-  assert.equal(await registry().accessFor('write_file', JSON.stringify({ path: 'notes.txt', content: '' }), workspace), 'other')
+  assert.equal(await registry().accessFor('write_file', JSON.stringify({ path: 'notes.txt', content: '' }), { workspace, place: workspace }), 'other')
   // Everything else is an edit as before.
   assert.equal(await runsOnItsOwn(workspace, 'src/a.ts'), false)
   assert.equal(await runsOnItsOwn(workspace, 'src/new/file.ts'), false)
@@ -110,7 +110,7 @@ test('the memory leaves the judging of a write to the tools', async (t) => {
   const memory = new MemoryService({ dir: path.join(base, 'memory'), windows: process.platform === 'win32', emit: () => {} })
   const turn = { session: 's1', workspace, provider: { id: 'p', local: false }, model: 'm' }
   const { tools } = await memory.forTurn(turn, registry())
-  assert.equal(await tools.accessFor?.('write_file', JSON.stringify({ path: '.git/config', content: '' }), workspace), 'other')
-  assert.equal(await tools.accessFor?.('write_file', JSON.stringify({ path: 'src/b.ts', content: '' }), workspace), 'edit')
-  assert.equal(await tools.accessFor?.('remember', JSON.stringify({ text: 'x', kind: 'user' }), workspace), 'read')
+  assert.equal(await tools.accessFor?.('write_file', JSON.stringify({ path: '.git/config', content: '' }), { workspace, place: workspace }), 'other')
+  assert.equal(await tools.accessFor?.('write_file', JSON.stringify({ path: 'src/b.ts', content: '' }), { workspace, place: workspace }), 'edit')
+  assert.equal(await tools.accessFor?.('remember', JSON.stringify({ text: 'x', kind: 'user' }), { workspace, place: workspace }), 'read')
 })

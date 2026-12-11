@@ -3,21 +3,23 @@
 // sensitive is kept, and how the memory's tool calls read in the record of the conversation.
 // Both boxes look like the question about a tool call, and stand where it stands.
 
-import { useEffect, useRef, useState } from 'react'
-import { KIND_LABELS, NOTICE_MS, cleanText, defaultScope, findSensitive, isMemoryKind, isMemoryTool, memoryIdOf, sensitiveAcross, sensitiveLabels } from '../../shared/memory.ts'
+import { useEffect, useId, useRef, useState } from 'react'
+import { KIND_LABELS, NOTICE_MS, cleanText, defaultScope, findSensitive, isMemoryKind, isMemoryTool, sensitiveLabels } from '../../shared/memory.ts'
 import type { MemoryChange, MemoryEntry, MemoryKind, MemoryScope, SensitiveMatch } from '../../shared/memory.ts'
-import type { PermissionDecision, ToolCall } from '../../shared/types.ts'
+import type { PermissionCall, PermissionDecision, ToolCall } from '../../shared/types.ts'
+import { ui } from '../../shared/ui-text.ts'
 import { memoryApi } from './memory-api.ts'
+import { uiNodes } from './ui-nodes.tsx'
 import { errorText } from './util.ts'
 import './MemoryPage.css'
 
 /** What the record of a conversation calls the memory's tools. */
-export const MEMORY_TOOL_LABELS: Record<string, string> = { remember: '记住', forget: '删除记忆', recall: '查记忆' }
+export const MEMORY_TOOL_LABELS: Record<string, string> = { get remember() { return ui('记住') }, get forget() { return ui('删除记忆') }, get recall() { return ui('查记忆') } }
 
 /** What the result of a call the person turned down reads as: for a note, that it was not kept. */
-export const MEMORY_DENIED_LABEL = '未写入'
+export const MEMORY_DENIED_LABEL = "未写入"
 
-const SCOPE_WORDS: Record<MemoryScope, string> = { global: '全局', workspace: '本工作区' }
+const SCOPE_WORDS: Record<MemoryScope, string> = { get global() { return ui('全局') }, get workspace() { return ui('本工作区') } }
 
 function argsOf(call: ToolCall): Record<string, unknown> {
   try {
@@ -91,20 +93,17 @@ export function Marked({ text, matches }: { text: string; matches: readonly Sens
  * personal data. It stands where the question about a tool call stands, and looks like it. It
  * waits for the answer, whatever the conversation is set to. Not doing it is the first answer.
  */
-export function MemorySensitiveBar({ call, onDecide }: { call: ToolCall; onDecide: (decision: PermissionDecision) => void }) {
+export function MemorySensitiveBar({ call, onDecide }: { call: PermissionCall; onDecide: (decision: PermissionDecision) => void }) {
   const note = noteOf(call)
   const inText = findSensitive(note.text)
   const inDetails = findSensitive(note.details)
   // A key cut between the line and its details, or between this note and one kept a moment ago, has no mark of its own here.
   const marked = inText.length > 0 || inDetails.length > 0
-  const sensitive = call.name === 'remember' && (marked || sensitiveAcross(note.text, note.details))
-  const args = argsOf(call)
-  const target = memoryIdOf(call.name === 'forget' ? args.name : args.replaces)
-  if (!sensitive && target) return <MemoryChangeBar call={call} target={target} onDecide={onDecide} />
+  if (call.memoryBefore) return <MemoryChangeBar call={call} before={call.memoryBefore} onDecide={onDecide} />
   return (
-    <div className="permission memory-sensitive" role="alertdialog" aria-label="敏感资料确认">
-      <div className="permission-title">这条记忆里可能有敏感资料，要写入吗？</div>
-      <div className="hint">写入后，它会随每个请求发给模型服务；{note.scope === 'global' ? '这条是全局的，所有工作区的对话都会带上。' : '这条只在这个工作区的对话里用。'}</div>
+    <div className="permission memory-sensitive" role="alertdialog" aria-label={ui('敏感资料确认')}>
+      <div className="permission-title">{ui('这条记忆里可能有敏感资料，要写入吗？')}</div>
+      <div className="hint">{uiNodes('写入后，它会随每个请求发给模型服务；{0}', note.scope === 'global' ? ui('这条是全局的，所有工作区的对话都会带上。') : ui('这条只在这个工作区的对话里用。'))}</div>
       <div className="permission-body">
         <div className="memory-sensitive-line">
           <span className={`badge memory-kind memory-kind-${note.kind}`}>{KIND_LABELS[note.kind]}</span>
@@ -118,25 +117,19 @@ export function MemorySensitiveBar({ call, onDecide }: { call: ToolCall; onDecid
           </pre>
         )}
         <div className="hint">
-          {marked ? `认出的：${sensitiveLabels([...inText, ...inDetails]).join('、')}（红框）` : '和这条的细节、或这个对话里刚写下的记忆连起来，像是一串密钥。'}
+          {marked ? ui('认出的：{0}（红框）', sensitiveLabels([...inText, ...inDetails]).join(ui('、'))) : ui('和这条的细节、或这个对话里刚写下的记忆连起来，像是一串密钥。')}
         </div>
       </div>
       <div className="permission-actions">
         <button className="btn btn-primary" onClick={() => onDecide('deny')}>
-          不写入
+          {ui('不写入')}
         </button>
         <button className="btn" onClick={() => onDecide('allow')}>
-          写入
+          {ui('写入')}
         </button>
       </div>
     </div>
   )
-}
-
-/** Every note there is, from the page's view of the memory: a note asked about is found by its name. */
-async function noteNamed(id: string): Promise<MemoryEntry | null> {
-  const listing = await memoryApi.list('')
-  return [...listing.global, ...listing.workspaces.flatMap((w) => w.entries)].find((entry) => entry.id === id) ?? null
 }
 
 /**
@@ -144,55 +137,41 @@ async function noteNamed(id: string): Promise<MemoryEntry | null> {
  * page (main/memory.ts, `mustAsk`): what it says now, and what it would say. Not changing it is
  * the first answer. Not asked where the person picked one of the memory's commands.
  */
-function MemoryChangeBar({ call, target, onDecide }: { call: ToolCall; target: string; onDecide: (decision: PermissionDecision) => void }) {
+function MemoryChangeBar({ call, before, onDecide }: { call: PermissionCall; before: MemoryEntry; onDecide: (decision: PermissionDecision) => void }) {
+  const titleId = useId()
   const removing = call.name === 'forget'
   const note = noteOf(call)
-  const [before, setBefore] = useState<MemoryEntry | null | undefined>(undefined)
-  useEffect(() => {
-    let current = true
-    noteNamed(target).then(
-      (found) => current && setBefore(found),
-      () => current && setBefore(null)
-    )
-    return () => {
-      current = false
-    }
-  }, [target])
-  const whose = before?.source?.user ? '这条是你在记忆页写的。' : '这条你在记忆页改过。'
-  const global = (removing ? before?.scope : note.scope) === 'global'
-  const then = removing ? '删除后，从下一轮起不再发给模型。' : `改了以后，从下一个对话起${global ? '（全局的会带进所有工作区）' : ''}都按新的内容。`
+  const whose = before.source?.user ? ui('这条是你在记忆页写的。') : before.byUser ? ui('这条你在记忆页改过。') : ''
+  const global = (removing ? before.scope : note.scope) === 'global'
+  const then = removing ? ui('删除后，从下一轮起不再发给模型。') : ui('改了以后，从下一个对话起{0}都按新的内容。', global ? ui('（全局的会带进所有工作区）') : '')
   return (
-    <div className="permission memory-sensitive" role="alertdialog" aria-label={removing ? '删除你写的记忆' : '修改你写的记忆'}>
-      <div className="permission-title">{removing ? '模型要删除一条你自己写的记忆，同意吗？' : '模型要修改一条你自己写的记忆，同意吗？'}</div>
+    <div className="permission memory-sensitive" role="alertdialog" aria-labelledby={titleId}>
+      <div className="permission-title" id={titleId}>{removing ? ui('模型要删除下面这条记忆，同意吗？') : ui('模型要这样修改这条记忆，同意吗？')}</div>
       <div className="hint">
         {whose}
         {then}
       </div>
       <div className="permission-body memory-change">
-        {before === undefined ? (
-          <div className="hint">正在读取这条记忆…</div>
-        ) : (
-          <div className={`memory-sensitive-line${removing ? '' : ' memory-change-before'}`}>
-            {before && <span className={`badge memory-kind memory-kind-${before.kind}`}>{KIND_LABELS[before.kind]}</span>}
-            <span>
-              {removing ? '' : '原来：'}
-              {before ? before.text : `#${target}（找不到这条记忆）`}
-            </span>
-          </div>
-        )}
+        {call.memorySensitive && <div className="hint">{ui('改成的内容里可能有敏感资料。')}</div>}
+        <div className={`memory-sensitive-line${removing ? '' : ' memory-change-before'}`}>
+          <span className={`badge memory-kind memory-kind-${before.kind}`}>{KIND_LABELS[before.kind]}</span>
+          <span>{removing ? '' : ui('原来：')}{before.text}</span>
+        </div>
+        {before.details && <pre className="code">{before.details}</pre>}
         {!removing && (
           <div className="memory-sensitive-line">
             <span className={`badge memory-kind memory-kind-${note.kind}`}>{KIND_LABELS[note.kind]}</span>
-            <span>改成：{note.text}</span>
+            <span>{ui('改成：')}<Marked text={note.text} matches={findSensitive(note.text)} /></span>
           </div>
         )}
+        {!removing && note.details && <pre className="code"><Marked text={note.details} matches={findSensitive(note.details)} /></pre>}
       </div>
       <div className="permission-actions">
         <button className="btn btn-primary" onClick={() => onDecide('deny')}>
-          {removing ? '不删' : '不改'}
+          {removing ? ui('不删') : ui('不改')}
         </button>
         <button className="btn" onClick={() => onDecide('allow')}>
-          {removing ? '同意删除' : '同意修改'}
+          {removing ? ui('同意删除') : ui('同意修改')}
         </button>
       </div>
     </div>
@@ -211,23 +190,23 @@ interface Row extends MemoryChange {
 const waits = (row: Row): boolean => row.action !== 'deleted' && row.entry.pending === true && !row.undone && !row.confirmed
 
 const titleOf = (rows: readonly Row[]): string => {
-  if (rows.length > 1) return `这一轮改了 ${rows.length} 条记忆`
+  if (rows.length > 1) return ui('这一轮改了 {0} 条记忆', rows.length)
   const row = rows[0]
   const { action, entry } = row
-  if (waits(row)) return action === 'saved' ? '已写入记忆，先只用在这个工作区' : '已更新记忆，先只用在这个工作区'
-  const where = entry.scope === 'global' ? '全局' : '本工作区的'
-  return action === 'saved' ? `已写入${where}记忆` : action === 'updated' ? `已更新${where}记忆` : `已删除一条${where}记忆`
+  if (waits(row)) return action === 'saved' ? ui('已写入记忆，先只用在这个工作区') : ui('已更新记忆，先只用在这个工作区')
+  const where = entry.scope === 'global' ? ui('全局') : ui('本工作区的')
+  return action === 'saved' ? ui('已写入{0}记忆', where) : action === 'updated' ? ui('已更新{0}记忆', where) : ui('已删除一条{0}记忆', where)
 }
 
 const hintOf = (rows: readonly Row[]): string => {
   if (rows.length > 1) {
-    const waiting = rows.some(waits) ? '标着"设为全局"的先只用在这个工作区，点了才进入所有工作区。' : ''
-    return `新写入和改过的从下一个对话起进入清单，删掉的从下一轮起不再发给模型。${waiting}`
+    const waiting = rows.some(waits) ? ui('标着"设为全局"的先只用在这个工作区，点了才进入所有工作区。') : ''
+    return ui('新写入和改过的从下一个对话起进入清单，删掉的从下一轮起不再发给模型。{0}', waiting)
   }
   const row = rows[0]
-  if (row.action === 'deleted') return '从下一轮起不再发给模型。'
-  if (waits(row)) return '点"设为全局"后，所有工作区的新对话才会带上它。不点的话，它一直只在这个工作区里用。'
-  return row.entry.scope === 'global' ? '全局记忆会带进所有工作区的对话，从下一个对话起进入清单。' : '只在这个工作区的对话里用，从下一个对话起进入清单。'
+  if (row.action === 'deleted') return ui('从下一轮起不再发给模型。')
+  if (waits(row)) return ui('点"设为全局"后，所有工作区的新对话才会带上它。不点的话，它一直只在这个工作区里用。')
+  return row.entry.scope === 'global' ? ui('全局记忆会带进所有工作区的对话，从下一个对话起进入清单。') : ui('只在这个工作区的对话里用，从下一个对话起进入清单。')
 }
 
 /**
@@ -292,11 +271,11 @@ export function MemoryNotice({ sessionId, onOpen }: { sessionId: string | null; 
   const undo = (row: Row): void => {
     memoryApi.undo(row.id).then(
       // Not undone: the note was changed again after this (main/memory.ts, `undo`).
-      (did) => setRows((now) => now.map((r) => (r.id === row.id ? { ...r, undone: did, ...(did ? {} : { problem: '撤销不了：它之后又被改过，可以先撤销后面那一步再试' }) } : r))),
-      (err) => setRows((now) => now.map((r) => (r.id === row.id ? { ...r, problem: errorText(err) } : r)))
+      (did) => setRows((now) => now.map((r) => (r.id === row.id ? { ...r, undone: did, problem: did ? undefined : ui('撤销不了：它之后又被改过，可以先撤销后面那一步再试') } : r))),
+      (err) => setRows((now) => now.map((r) => (r.id === row.id ? { ...r, problem: ui('这次没有撤销成，可以再试一次。{0}', errorText(err)) } : r)))
     )
   }
-  const undoText = (row: Row): string => (row.undone ? (row.action === 'deleted' ? '已恢复' : '已撤销') : row.action === 'deleted' ? '恢复' : '撤销')
+  const undoText = (row: Row): string => (row.undone ? (row.action === 'deleted' ? ui('已恢复') : ui('已撤销')) : row.action === 'deleted' ? ui('恢复') : ui('撤销'))
   const confirm = (row: Row): void => {
     memoryApi.confirm(row.entry.id).then(
       () => setRows((now) => now.map((r) => (r.id === row.id ? { ...r, confirmed: true, problem: undefined } : r))),
@@ -323,15 +302,15 @@ export function MemoryNotice({ sessionId, onOpen }: { sessionId: string | null; 
       <div className="permission-body memory-notice-rows">
         {rows.map((row) => (
           <div key={row.id} className={`memory-notice-row${row.action === 'deleted' || row.undone ? ' memory-notice-gone' : ''}`}>
-            {!single && <span className="memory-notice-what">{row.action === 'saved' ? '写入' : row.action === 'updated' ? '更新' : '删除'} · {SCOPE_WORDS[row.entry.scope]}</span>}
+            {!single && <span className="memory-notice-what">{row.action === 'saved' ? ui('写入') : row.action === 'updated' ? ui('更新') : ui('删除')} · {SCOPE_WORDS[row.entry.scope]}</span>}
             <span className={`badge memory-kind memory-kind-${row.entry.kind}`}>{KIND_LABELS[row.entry.kind]}</span>
             <span className="memory-notice-text">{row.entry.text}</span>
             {!single && waits(row) && (
               <button type="button" className="btn btn-small" onClick={() => confirm(row)}>
-                设为全局
+                {ui('设为全局')}
               </button>
             )}
-            {!single && row.confirmed && <span className="memory-notice-what">已设为全局</span>}
+            {!single && row.confirmed && <span className="memory-notice-what">{ui('已设为全局')}</span>}
             {!single && (
               <button type="button" className="btn btn-small" disabled={row.undone} onClick={() => undo(row)}>
                 {undoText(row)}
@@ -343,11 +322,11 @@ export function MemoryNotice({ sessionId, onOpen }: { sessionId: string | null; 
       </div>
       <div className="permission-actions">
         <button className="btn btn-primary" onClick={() => onOpen(rows[rows.length - 1])}>
-          查看
+          {ui('查看')}
         </button>
         {single && (waits(single) || single.confirmed) && (
           <button className="btn" disabled={single.confirmed} onClick={() => confirm(single)}>
-            {single.confirmed ? '已设为全局' : '设为全局'}
+            {single.confirmed ? ui('已设为全局') : ui('设为全局')}
           </button>
         )}
         {single && (

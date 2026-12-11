@@ -1,13 +1,17 @@
 // The files an answer points to: pictures that the page shows in the conversation, and files a
 // link in it opens. Only what lies in the folder of the conversation is ever read or opened,
-// like everything the tools do. Nothing in this file depends on Electron.
+// like everything the tools do. The one other file that is opened is one the person put with a
+// message of their own, pressed in the conversation (`openAttached`): they chose it themselves.
+// Nothing in this file depends on Electron.
 
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { writtenAddress } from '../shared/links.ts'
-import type { FileProblem, ImagePreview } from '../shared/types.ts'
-import { OutsideWorkspace, workspacePath } from './tools.ts'
+import type { FileProblem, ImagePreview, OpenOutcome } from '../shared/types.ts'
+import { hostOf } from './real-path.ts'
+import { strays } from './shell-path.ts'
+import { OutsideWorkspace, StrayedWorkspace, wholePath } from './tools.ts'
 
 /** The kinds of picture the page can draw, with the type each is handed over as. */
 const IMAGE_TYPES: Record<string, string> = {
@@ -59,41 +63,54 @@ export function pathsNamed(address: string): string[] {
 }
 
 export interface NamedFile {
+  /** Where the file really is, seen from the workspace as it was opened: what is read or opened. No name below the workspace is a short one (`wholePath`). */
   full: string
+  /**
+   * The same place as the system itself writes it. What a press on a link to the file does hangs on
+   * this alone (`howToOpen`): a link called `report.txt` can lead to a script, and a short name that
+   * ends with `.TXT` can stand for one that ends with more than these three letters.
+   */
+  real: string
+  /** What the address calls it. */
+  name: string
   directory: boolean
   size: number
 }
 
 /**
  * The file or folder in the workspace that an address in an answer names: `outside` when none of
- * the paths it may stand for lies in the workspace, `missing` when none of those that do is there.
+ * the paths it may stand for lies in the workspace, `missing` when none of those that do is there,
+ * `moved` when the workspace itself leads somewhere else than to `place` (`HeldFolder`).
  */
-export async function findNamed(workspace: string, address: string): Promise<NamedFile | FileProblem> {
+export async function findNamed(workspace: string, address: string, place: string = workspace): Promise<NamedFile | FileProblem> {
   // Without a folder of its own a path would be read against wherever the app happens to run.
   if (!workspace || !path.isAbsolute(workspace)) return 'outside'
   let inside = false
   for (const candidate of pathsNamed(address)) {
-    let full: string
+    let found: { full: string; real: string }
     try {
       // Followed through links as well: a link in the workspace may lead anywhere.
-      full = await workspacePath(workspace, candidate)
+      found = await wholePath(workspace, candidate, place)
     } catch (err) {
-      // Whatever else goes wrong (the folder itself is gone) leaves a file that is missing.
+      if (err instanceof StrayedWorkspace) return 'moved'
+      // Whatever else goes wrong leaves a file that is missing: the folder itself is gone, or there
+      // is a colon in the name, as in `src/index.ts:42`, which is how answers often name a line.
       if (!(err instanceof OutsideWorkspace)) inside = true
       continue
     }
     inside = true
-    const stat = await fs.stat(full).catch(() => null)
-    if (stat) return { full, directory: stat.isDirectory(), size: stat.size }
+    const stat = await fs.stat(found.full).catch(() => null)
+    if (stat) return { ...found, name: path.basename(path.resolve(workspace, candidate)), directory: stat.isDirectory(), size: stat.size }
   }
   return inside ? 'missing' : 'outside'
 }
 
-/** A picture in the workspace as an address the page can draw, or why there is none to show. */
-export async function readImage(workspace: string, address: string): Promise<ImagePreview> {
-  const found = await findNamed(workspace, address)
+/** A picture in the workspace as an address the page can draw, or why there is none to show. `place` is as for `findNamed`. */
+export async function readImage(workspace: string, address: string, place: string = workspace): Promise<ImagePreview> {
+  const found = await findNamed(workspace, address, place)
   if (typeof found === 'string') return { ok: false, reason: found }
-  const type = found.directory ? undefined : IMAGE_TYPES[extension(found.full)]
+  // Told from its own name for a link as well: a picture is only read and drawn.
+  const type = found.directory ? undefined : IMAGE_TYPES[extension(found.name)]
   if (!type) return { ok: false, reason: 'not-image' }
   if (found.size > MAX_IMAGE_BYTES) return { ok: false, reason: 'too-large' }
   const data = await fs.readFile(found.full)
@@ -103,10 +120,73 @@ export async function readImage(workspace: string, address: string): Promise<Ima
 /**
  * What a press on a link to a file does: `open` it with the program the system has for it, or
  * `reveal` it in its folder and leave the opening to the person. A folder is opened, unless its
- * name has an extension: on a Mac such a folder may be an application.
+ * name has an extension: on a Mac such a folder may be an application. Told from where the file
+ * really is, which is also what is opened.
  */
-export function howToOpen(file: Pick<NamedFile, 'full' | 'directory'>): 'open' | 'reveal' {
-  const kind = extension(file.full)
+export function howToOpen(file: Pick<NamedFile, 'real' | 'directory'>): 'open' | 'reveal' {
+  const kind = extension(file.real)
   if (file.directory) return kind ? 'reveal' : 'open'
   return SHOWN_WHEN_OPENED.has(kind) ? 'open' : 'reveal'
+}
+
+/** What hands a path to the system, as Electron's `shell` does. */
+export interface Shell {
+  /** Resolves with what went wrong, and with nothing where the system opened it. */
+  openPath(full: string): Promise<string>
+  showItemInFolder(full: string): void
+}
+
+/**
+ * Does what a press on a link to a file does (`howToOpen`), and on a picture. Nothing is done where
+ * the system would go to something else by the path (`strays`): that was not looked at here, and
+ * can be a program, or lie on another computer. `place` is as for `findNamed`.
+ */
+export async function openNamed(shell: Shell, workspace: string, address: string, place: string = workspace): Promise<OpenOutcome> {
+  const found = await findNamed(workspace, address, place)
+  if (typeof found === 'string') return { ok: false, reason: found }
+  const stray = await strays(found)
+  if (stray) return { ok: false, ...stray }
+  if (howToOpen(found) === 'reveal') {
+    shell.showItemInFolder(found.full)
+    return { ok: true, how: 'revealed' }
+  }
+  const error = await shell.openPath(found.full)
+  return error ? { ok: false, reason: 'failed', detail: error } : { ok: true, how: 'opened' }
+}
+
+/**
+ * Whether the person put the file that lay at `place` with a message of theirs among `messages`:
+ * a file whose content did not go with it, or a PDF. Only such a place is opened for a press in the
+ * conversation (`openAttached`); the page's word alone opens nothing.
+ */
+export function attachedIn(messages: readonly { role: string; attachments?: readonly { kind: string; path?: string }[] }[], place: string): boolean {
+  return place !== '' && messages.some((message) => message.role === 'user' && (message.attachments ?? []).some((file) => (file.kind === 'file' || file.kind === 'pdf') && file.path === place))
+}
+
+/**
+ * Does what a press on a file the person put with a message of theirs does, as for a link to a file
+ * (`howToOpen`): the program the system has for it opens it where it only shows what is in it, and
+ * any other is pointed out in its folder. It may lie anywhere on this computer. What is looked at,
+ * and opened, is where it really is, as the system writes it, links followed. Nothing is done where
+ * it is no file there any more; where it, or what it leads to, is on another computer (`remote`),
+ * which the system would go to; or where the shell would go to something else by its path (`strays`).
+ */
+export async function openAttached(shell: Shell, place: string): Promise<OpenOutcome> {
+  if (!path.isAbsolute(place)) return { ok: false, reason: 'missing' }
+  if (hostOf(place) !== null) return { ok: false, reason: 'remote' }
+  // The promise form of realpath is the system's own: it writes out short names and follows every link.
+  const real = await fs.realpath(place).catch(() => null)
+  if (real === null) return { ok: false, reason: 'missing' }
+  if (hostOf(real) !== null) return { ok: false, reason: 'remote' }
+  const stat = await fs.stat(real).catch(() => null)
+  if (!stat?.isFile()) return { ok: false, reason: 'missing' }
+  const found = { full: real, real, directory: false }
+  const stray = await strays(found)
+  if (stray) return { ok: false, ...stray }
+  if (howToOpen(found) === 'reveal') {
+    shell.showItemInFolder(real)
+    return { ok: true, how: 'revealed' }
+  }
+  const error = await shell.openPath(real)
+  return error ? { ok: false, reason: 'failed', detail: error } : { ok: true, how: 'opened' }
 }

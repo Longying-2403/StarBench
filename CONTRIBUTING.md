@@ -37,7 +37,7 @@ npm run dev
 
 ### 写代码
 
-- 界面文字用简体中文。文档有中文和英文，改的时候两种语言一起改。
+- 界面文字写在 `src/shared/ui-copy/` 里，简体中文、繁體中文和 English 三种一起写，`test/interface-copy.test.ts` 会检查三种是不是一样齐。文档有中文和英文，改的时候两种语言一起改。
 - `src/main` 里除了 `index.ts` 和 `store.ts`，其他模块都不依赖 Electron，可以单独在 Node 里运行和测试；新写的模块也尽量这样。
 - 插件接口的类型在 `types/`，说明在 `docs/plugins.md` 和 `docs/plugin-ui.md`。改接口时一起改，`examples/` 里的示例也要还能用。
 
@@ -80,7 +80,7 @@ To use a separate data directory during development and keep your own conversati
 
 ### Writing code
 
-- Use Simplified Chinese for interface text. Documents are available in Simplified Chinese and English. Update both languages together.
+- Interface text lives in `src/shared/ui-copy/`. Write it in Simplified Chinese, Traditional Chinese, and English together; `test/interface-copy.test.ts` checks that all three are complete. Documents are available in Simplified Chinese and English. Update both languages together.
 - In `src/main`, only `index.ts` and `store.ts` depend on Electron. The other modules can run and be tested on their own in Node. Aim for the same independence in new modules.
 - The plugin API types live in `types/` and its documentation in `docs/plugins.md` and `docs/plugin-ui.md`. Update the types and docs together when you change the API, and keep the examples in `examples/` working.
 

@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import type { MemoryApi, MemoryEvent } from '../shared/memory.ts'
+import type { OwnFilesApi, OwnFilesState } from '../shared/own-files.ts'
 import type { HarnessApi, SessionEvent } from '../shared/types.ts'
 import type { UpdateEvent } from '../shared/update.ts'
 import type { UsageApi, UsageEvent } from '../shared/usage.ts'
@@ -24,16 +25,22 @@ const api: HarnessApi = {
   finishSignIn: () => ipcRenderer.invoke('signin:finish'),
   cancelSignIn: () => ipcRenderer.invoke('signin:cancel'),
   signOut: (providerId) => ipcRenderer.invoke('signin:out', providerId),
-  selectModel: (providerId, model) => ipcRenderer.invoke('models:select', providerId, model),
+  selectModel: (providerId, model, sessionId) => ipcRenderer.invoke('models:select', providerId, model, sessionId),
+  resumeModel: (model) => ipcRenderer.invoke('models:resume', model),
   listModels: (providerId) => ipcRenderer.invoke('models:list', providerId),
+  setModelPicks: (providerId, picks) => ipcRenderer.invoke('models:setPicks', providerId, picks),
+  testProvider: (input, step) => ipcRenderer.invoke('providers:test', input, step),
+  endProviderTest: () => ipcRenderer.send('providers:endTest'),
   setReasoningEffort: (effort) => ipcRenderer.invoke('settings:setEffort', effort),
   setFastMode: (on) => ipcRenderer.invoke('settings:setFast', on),
   setWebSearch: (on) => ipcRenderer.invoke('settings:setWebSearch', on),
   setContextWindow: (providerId, model, tokens) => ipcRenderer.invoke('settings:setWindow', providerId, model, tokens),
   setStats: (on) => ipcRenderer.invoke('settings:setStats', on),
   setTheme: (theme) => ipcRenderer.invoke('settings:setTheme', theme),
+  setUiLanguage: (language) => ipcRenderer.invoke('settings:setUiLanguage', language),
   setTitles: (on) => ipcRenderer.invoke('settings:setTitles', on),
   setSessionTimes: (on) => ipcRenderer.invoke('settings:setSessionTimes', on),
+  setTextLook: (change) => ipcRenderer.invoke('settings:setTextLook', change),
   setEnterKey: (key) => ipcRenderer.invoke('settings:setEnterKey', key),
   setCompaction: (change) => ipcRenderer.invoke('settings:setCompaction', change),
   getModelInfo: () => ipcRenderer.invoke('models:info'),
@@ -48,6 +55,12 @@ const api: HarnessApi = {
     ipcRenderer.on('plugins:changed', handler)
     return () => ipcRenderer.removeListener('plugins:changed', handler)
   },
+  takeUncaught: () => ipcRenderer.invoke('uncaught:take'),
+  onUncaught: (listener) => {
+    const handler = (): void => listener()
+    ipcRenderer.on('uncaught:event', handler)
+    return () => ipcRenderer.removeListener('uncaught:event', handler)
+  },
   callPlugin: (plugin, name, payload) => ipcRenderer.invoke('plugins:call', plugin, name, payload),
   onPluginEvent: (listener) => {
     const handler = (_: unknown, told: { plugin: string; event: string; payload: unknown }): void => listener(told)
@@ -61,24 +74,41 @@ const api: HarnessApi = {
   saveMcp: (config) => ipcRenderer.invoke('mcp:save', config),
   reconnectMcp: () => ipcRenderer.invoke('mcp:reconnect'),
   mcpStatus: () => ipcRenderer.invoke('mcp:status'),
+  setMcpEnabled: (name, enabled) => ipcRenderer.invoke('mcp:setEnabled', name, enabled),
+  saveMcpServer: (was, server) => ipcRenderer.invoke('mcp:saveServer', was, server),
+  removeMcpServer: (name) => ipcRenderer.invoke('mcp:removeServer', name),
+  reconnectMcpServer: (name) => ipcRenderer.invoke('mcp:reconnectServer', name),
+  readPastedMcp: (text) => ipcRenderer.invoke('mcp:readPasted', text),
+  addPastedMcp: (text, names) => ipcRenderer.invoke('mcp:addPasted', text, names),
   pickWorkspace: () => ipcRenderer.invoke('workspace:pick'),
-  trustFolder: (folder) => ipcRenderer.invoke('workspace:trust', folder),
+  folderTrust: (folder) => ipcRenderer.invoke('workspace:standing', folder),
+  trustFolder: (folder, leads) => ipcRenderer.invoke('workspace:trust', folder, leads),
   listWorkspaces: () => ipcRenderer.invoke('workspace:list'),
   renameWorkspace: (folder, name) => ipcRenderer.invoke('workspace:rename', folder, name),
   archiveWorkspace: (folder) => ipcRenderer.invoke('workspace:archive', folder),
-  removeWorkspace: (folder, sessions) => ipcRenderer.invoke('workspace:remove', folder, sessions),
+  removeWorkspace: (folder, sessions, opts) => ipcRenderer.invoke('workspace:remove', folder, sessions, opts),
+  addWorkspace: (folder) => ipcRenderer.invoke('workspace:add', folder),
   readImage: (workspace, address) => ipcRenderer.invoke('files:image', workspace, address),
   openFile: (workspace, address) => ipcRenderer.invoke('files:open', workspace, address),
+  openAttachment: (session, file) => ipcRenderer.invoke('attachments:open', session, file),
   openWeb: (address, answer) => ipcRenderer.invoke('links:open', address, answer),
   forgetSite: (site) => ipcRenderer.invoke('links:forget', site),
   githubRepo: (workspace) => ipcRenderer.invoke('workspace:github', workspace),
   listSessions: () => ipcRenderer.invoke('sessions:list'),
+  onSessionsChanged: (listener) => {
+    const handler = (): void => listener()
+    ipcRenderer.on('sessions:changed', handler)
+    return () => ipcRenderer.removeListener('sessions:changed', handler)
+  },
   searchSessions: (query) => ipcRenderer.invoke('sessions:search', query),
   loadSession: (id) => ipcRenderer.invoke('sessions:load', id),
-  deleteSession: (id) => ipcRenderer.invoke('sessions:delete', id),
+  deleteSession: (id, opts) => ipcRenderer.invoke('sessions:delete', id, opts),
   renameSession: (id, title) => ipcRenderer.invoke('sessions:rename', id, title),
-  setSessionArchived: (id, archived) => ipcRenderer.invoke('sessions:archive', id, archived),
+  setSessionArchived: (id, archived, category) => ipcRenderer.invoke('sessions:archive', id, archived, category ?? null),
+  renameArchiveCategory: (from, to) => ipcRenderer.invoke('archive:category', from, to),
   setSessionIcon: (id, icon) => ipcRenderer.invoke('sessions:icon', id, icon),
+  moveSession: (id, folder) => ipcRenderer.invoke('sessions:move', id, folder),
+  pageConversation: (id) => ipcRenderer.send('page:conversation', id),
   send: (sessionId, workspace, text, skill, extras) => ipcRenderer.invoke('agent:send', sessionId, workspace, text, skill, extras),
   pickAttachments: () => ipcRenderer.invoke('attachments:pick'),
   readAttachments: (files) => ipcRenderer.invoke('attachments:read', files),
@@ -139,6 +169,20 @@ const usage: UsageApi = {
 }
 
 contextBridge.exposeInMainWorld('usage', usage)
+
+/** The page's way to how it stands with the app's own files (main/own-files.ts). */
+const own: OwnFilesApi = {
+  state: () => ipcRenderer.invoke('own:state'),
+  show: (kept) => ipcRenderer.invoke('own:show', kept),
+  openFolder: () => ipcRenderer.invoke('own:folder'),
+  onState: (listener) => {
+    const handler = (_: unknown, state: OwnFilesState): void => listener(state)
+    ipcRenderer.on('own:event', handler)
+    return () => ipcRenderer.removeListener('own:event', handler)
+  }
+}
+
+contextBridge.exposeInMainWorld('own', own)
 
 /** The page's way to the worktrees of repositories (main/worktree-ipc.ts). */
 const worktrees: WorktreeApi<Settings> = {

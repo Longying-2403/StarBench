@@ -3,6 +3,7 @@
 
 import type { ReactNode } from 'react'
 import type { SessionIcon } from '../../shared/types.ts'
+import { ui } from '../../shared/ui-text.ts'
 import { line } from './icons.tsx'
 
 interface Mark {
@@ -15,42 +16,42 @@ interface Mark {
 
 const MARKS: Record<SessionIcon, Mark> = {
   star: {
-    label: '星标',
+    get label() { return ui('星标') },
     tone: 'warn',
     shape: <path d="M12 3 14.5 9.1 21 9.6 16 13.8 17.6 20.2 12 16.7 6.4 20.2 8 13.8 3 9.6 9.5 9.1z" />
   },
   heart: {
-    label: '喜欢',
+    get label() { return ui('喜欢') },
     tone: 'danger',
     shape: <path d="M12 20.5 4.6 12.9a4.7 4.7 0 0 1 6.6-6.7l.8.8.8-.8a4.7 4.7 0 0 1 6.6 6.7z" />
   },
   flag: {
-    label: '旗标',
+    get label() { return ui('旗标') },
     tone: 'danger',
     shape: <path d="M5 21V4h12l-2.5 4.5L17 13H5" />
   },
   bookmark: {
-    label: '书签',
+    get label() { return ui('书签') },
     tone: 'accent',
     shape: <path d="M7 3h10a1 1 0 0 1 1 1v17l-6-4.5L6 21V4a1 1 0 0 1 1-1z" />
   },
   pin: {
-    label: '图钉',
+    get label() { return ui('图钉') },
     tone: 'accent',
     shape: <path d="M9 4h6l-1 6 3.5 3.5V15h-11v-1.5L10 10zM12 15v6" />
   },
   bolt: {
-    label: '闪电',
+    get label() { return ui('闪电') },
     tone: 'warn',
     shape: <path d="M13 3 5 13h6l-1 8 8-10h-6z" />
   },
   bulb: {
-    label: '想法',
+    get label() { return ui('想法') },
     tone: 'warn',
     shape: <path d="M12 2a6 6 0 0 0-4 10.5c.6.6 1 1 1 1.5h6c0-.5.4-.9 1-1.5A6 6 0 0 0 12 2zM9 18h6M10 21.5h4" />
   },
   rocket: {
-    label: '发布',
+    get label() { return ui('发布') },
     tone: 'peak',
     shape: (
       <>
@@ -61,7 +62,7 @@ const MARKS: Record<SessionIcon, Mark> = {
     )
   },
   bug: {
-    label: '排错',
+    get label() { return ui('排错') },
     tone: 'danger',
     shape: (
       <>
@@ -71,12 +72,12 @@ const MARKS: Record<SessionIcon, Mark> = {
     )
   },
   code: {
-    label: '代码',
+    get label() { return ui('代码') },
     tone: 'accent',
     shape: <path d="m8 8-4 4 4 4M16 8l4 4-4 4M13.5 5l-3 14" />
   },
   terminal: {
-    label: '终端',
+    get label() { return ui('终端') },
     tone: 'ok',
     shape: (
       <>
@@ -86,27 +87,27 @@ const MARKS: Record<SessionIcon, Mark> = {
     )
   },
   flask: {
-    label: '实验',
+    get label() { return ui('实验') },
     tone: 'peak',
     shape: <path d="M9 3h6M10 3v6l-5.2 9a2 2 0 0 0 1.7 3h11a2 2 0 0 0 1.7-3L14 9V3M7.5 15h9" />
   },
   book: {
-    label: '文档',
+    get label() { return ui('文档') },
     tone: 'accent',
     shape: <path d="M5 4.5A1.5 1.5 0 0 1 6.5 3H19v18H6.5A1.5 1.5 0 0 1 5 19.5zM5 18.5A1.5 1.5 0 0 1 6.5 17H19" />
   },
   pencil: {
-    label: '写作',
+    get label() { return ui('写作') },
     tone: 'peak',
     shape: <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4zM14 6l3 3" />
   },
   chat: {
-    label: '讨论',
+    get label() { return ui('讨论') },
     tone: 'ok',
     shape: <path d="M5 5h14a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-8l-4.5 3.5V17H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z" />
   },
   globe: {
-    label: '网络',
+    get label() { return ui('网络') },
     tone: 'accent',
     shape: (
       <>
@@ -116,7 +117,7 @@ const MARKS: Record<SessionIcon, Mark> = {
     )
   },
   check: {
-    label: '完成',
+    get label() { return ui('完成') },
     tone: 'ok',
     shape: (
       <>

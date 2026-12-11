@@ -96,7 +96,7 @@
   text-decoration: underline;
 }
 
-/* The line: "余额低于 ¥[ 5 ] 时在右上角提醒一次", with its buttons. */
+/* The balance alert threshold and its buttons. */
 .usage-alert {
   display: flex;
   flex-wrap: wrap;
@@ -130,6 +130,184 @@
 .settings-pane .usage-alert .usage-alert-box input:focus {
   border-color: var(--accent);
   outline: none;
+}
+
+/* The days of use (UsageCalendar.tsx): a square for each day of the last weeks, the darker the
+   more tokens, in the green such calendars have; beside it what the days add up to. */
+.use-card {
+  --use-cell: 11px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: stretch;
+  gap: 16px 20px;
+  flex-shrink: 0;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+}
+.use-main {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.use-title {
+  color: var(--muted);
+  font-size: 12px;
+}
+.use-grid {
+  display: grid;
+  grid-template-rows: auto repeat(7, var(--use-cell));
+  gap: 3px;
+  align-items: center;
+}
+.use-month,
+.use-weekday {
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1;
+  white-space: nowrap;
+}
+.use-month {
+  padding-bottom: 4px;
+}
+.use-weekday {
+  padding-right: 6px;
+}
+.use-day {
+  display: block;
+  width: var(--use-cell);
+  height: var(--use-cell);
+  border-radius: 3px;
+}
+.use-l0 {
+  background: color-mix(in srgb, var(--text) 9%, transparent);
+}
+.use-l1 {
+  background: color-mix(in srgb, var(--use-green) 30%, transparent);
+}
+.use-l2 {
+  background: color-mix(in srgb, var(--use-green) 55%, transparent);
+}
+.use-l3 {
+  background: color-mix(in srgb, var(--use-green) 78%, transparent);
+}
+.use-l4 {
+  background: var(--use-green);
+}
+.use-card,
+.use-legend {
+  --use-green: #2ea043;
+}
+/* The square pointed at, ringed while its card shows. */
+.use-day.use-pointed {
+  outline: 1.5px solid var(--text);
+  outline-offset: 1px;
+}
+/* What a day says when it is pointed at (DayCard in UsageCalendar.tsx): above the page, under nothing. */
+.use-tip {
+  position: fixed;
+  z-index: 60;
+  min-width: 230px;
+  max-width: 320px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+  box-shadow: 0 8px 28px rgb(0 0 0 / 22%);
+  font-size: 12px;
+  pointer-events: none;
+}
+.use-tip-day {
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.use-tip-total {
+  margin: 3px 0 8px;
+  color: var(--muted);
+}
+.use-tip-total strong {
+  color: var(--text);
+  font-size: 16px;
+  font-weight: 600;
+}
+.use-tip-service + .use-tip-service {
+  margin-top: 6px;
+}
+.use-tip-row {
+  display: grid;
+  align-items: center;
+  gap: 8px;
+  line-height: 1.65;
+  font-variant-numeric: tabular-nums;
+}
+.use-tip-head {
+  grid-template-columns: 1fr auto 34px;
+  font-weight: 600;
+}
+.use-tip-model {
+  grid-template-columns: 7px 1fr auto;
+  padding: 0 42px 0 6px;
+  color: var(--muted);
+}
+.use-tip-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.use-tip-share {
+  color: var(--muted);
+  font-weight: 400;
+  text-align: right;
+}
+.use-tip-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+}
+.use-tip-none {
+  margin-top: 3px;
+  color: var(--muted);
+}
+.use-legend {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 11px;
+}
+.use-legend .use-day {
+  width: 10px;
+  height: 10px;
+}
+/* What the days add up to: two by two, apart from the picture by a line. */
+.use-stats {
+  display: grid;
+  grid-template-columns: repeat(2, auto);
+  align-content: center;
+  gap: 14px 24px;
+  margin: 0;
+  padding-left: 20px;
+  border-left: 1px solid var(--border);
+}
+.use-stats dt {
+  color: var(--muted);
+  font-size: 12px;
+}
+.use-stats dd {
+  margin: 0;
+}
+.use-value {
+  font-size: 20px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.use-sub {
+  color: var(--muted);
+  font-size: 12px;
 }
 
 /* Today, this month, the last thirty days. */

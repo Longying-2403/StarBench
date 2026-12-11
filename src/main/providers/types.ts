@@ -1,6 +1,9 @@
 // What the agent loop needs from a model service, whatever format the service speaks.
 
 import type { ChatMessage, CustomPrompt, ErrorHint, ModelChoice, ModelInfo, ProviderKind, ReasoningEffort, WebActivity } from '../../shared/types.ts'
+import { ui } from '../../shared/ui-text.ts'
+import type { UiKey } from '../../shared/ui-text.ts'
+import { forInterface, forModel } from '../interface-language.ts'
 import type { ToolDefinition } from '../tools.ts'
 import type { WireProbe } from '../trace.ts'
 
@@ -71,13 +74,23 @@ export interface Connection {
   plan?: { token(rejected?: string): Promise<string> }
 }
 
+/** An adapter error keeps its original message for classification and traces. Only a person sees the optional translation. */
+export class ProviderFailure extends Error {
+  readonly pageMessage?: string
+
+  constructor(message: string, pageMessage?: string) {
+    super(message)
+    if (pageMessage !== undefined && pageMessage !== message) this.pageMessage = pageMessage
+  }
+}
+
 /** An error the page presents with a way out, not just as text. */
-export class ServiceError extends Error {
+export class ServiceError extends ProviderFailure {
   readonly hint: ErrorHint
   /** The HTTP status, when the error came as one. */
   readonly status?: number
-  constructor(message: string, hint: ErrorHint, status?: number) {
-    super(message)
+  constructor(message: string, hint: ErrorHint, status?: number, pageMessage?: string) {
+    super(message, pageMessage)
     this.hint = hint
     this.status = status
   }
@@ -89,6 +102,20 @@ export class ServiceError extends Error {
  * tools described in the instructions instead; see `Connection.textTools`.
  */
 export class ToolsRefused extends Error {}
+
+/**
+ * Thrown when nothing of what the service answered with is a reply: a web page, for one. The
+ * address is most likely another one than that of the API, unless the service said why in its
+ * answer, as some do instead of refusing the request.
+ */
+export class NoReply extends Error {
+  /** What the service said in the place of a reply, where it said something. */
+  readonly said?: string
+  constructor(said?: string, options?: ErrorOptions) {
+    super(`The service did not answer with a reply${said ? `: ${said}` : '.'}`, options)
+    if (said) this.said = said
+  }
+}
 
 export type AssistantMessage = Extract<ChatMessage, { role: 'assistant' }>
 
@@ -117,6 +144,13 @@ export interface ModelRequest {
    * reply was cut short it says so (`ModelReply.stopped`) instead of handing on what there is.
    */
   unattended?: boolean
+  /**
+   * A provider is being tried out (main/try-provider.ts), and how the request fails is what is
+   * asked for. So it is not made again by itself where the service is busy or the connection
+   * fails, and what cannot be read is said as it is. What a service will not take is left out,
+   * and asked for in another way, as in a conversation.
+   */
+  once?: boolean
   signal: AbortSignal
   onText(delta: string): void
   onReasoning(delta: string): void
@@ -163,8 +197,18 @@ export interface ModelReply {
    * declined the request, or cut the output short. Tool calls in such a message are not run.
    */
   stopped?: string
+  /** App-authored wording for a person where the interface language differs. Traces use stopped. */
+  pageReason?: string
   /** Set when that reason is that the conversation no longer fits the model's context: compacting it may help. */
   tooLong?: boolean
+}
+
+/** Keeps the original reason for traces alongside the one to record in a new turn failure. */
+export function stopReason(key: UiKey, ...args: string[]): { stopped: string; pageReason?: string } {
+  const words = () => ui(key, ...args)
+  const stopped = forModel(words)
+  const pageReason = forInterface(words)
+  return pageReason === stopped ? { stopped } : { stopped, pageReason }
 }
 
 export interface ProviderAdapter {

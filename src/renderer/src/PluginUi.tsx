@@ -15,9 +15,11 @@ import { PLUGIN_UI_API, PLUGIN_UI_ENTRY, PLUGIN_UI_STYLE, disposeOf, panelOf, pl
 import type { PluginUiApi } from '../../../types/starbench-plugin'
 import type { PluginPlaceProps, PluginSlotName } from '../../shared/plugin-ui.ts'
 import type { Settings } from '../../shared/types.ts'
+import { ui as uiText } from '../../shared/ui-text.ts'
 import { PLUGIN_CONTROLS } from './PluginControls.tsx'
 import { notify, toasts } from './Toasts.tsx'
 import { BugIcon, PluginIcon } from './icons.tsx'
+import { uiNodes, useUiLanguage } from './ui-nodes.tsx'
 import { errorText } from './util.ts'
 
 const api = window.harness
@@ -187,7 +189,7 @@ async function load(id: string, name: string, withStyle: boolean): Promise<Plugi
     }
     const module: unknown = await import(/* @vite-ignore */ pluginUiUrl(id, PLUGIN_UI_ENTRY, mine))
     const setup = setupOf(module)
-    if (!setup) throw new Error('ui/index.js has to export a setup(api) function, by default or under that name')
+    if (!setup) throw new Error(uiText('ui/index.js has to export a setup(api) function, by default or under that name'))
     // What a plugin is handed, held by the compiler to what the people who write plugins were told it is.
     const handed: PluginUiApi = Object.freeze({ apiVersion: PLUGIN_UI_API, id, React, controls: PLUGIN_CONTROLS, backend: backendOf(id, own) })
     const given = await setup(handed)
@@ -200,7 +202,7 @@ async function load(id: string, name: string, withStyle: boolean): Promise<Plugi
   }
   let timer: ReturnType<typeof setTimeout> | undefined
   const tooLong = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`It did not finish loading within ${LOAD_LIMIT_MS / 1000} seconds`)), LOAD_LIMIT_MS)
+    timer = setTimeout(() => reject(new Error(uiText('It did not finish loading within {0} seconds', LOAD_LIMIT_MS / 1000))), LOAD_LIMIT_MS)
   })
   try {
     return await Promise.race([read(), tooLong])
@@ -237,18 +239,30 @@ export const usePluginPanels = (): { open: string | null; toggle(id: string): vo
 const FAILURE_NOTICE = 'plugin-ui:'
 const failureNotice = (id: string): string => `${FAILURE_NOTICE}${id}`
 
-/** How many places on show already say what is wrong with the interfaces of plugins. */
+/** What the notice about a plugin's failure in the main process is known by (Uncaught.tsx): one for each plugin at most. */
+const BACKGROUND_NOTICE = 'plugin-main:'
+export const backgroundNotice = (id: string): string => `${BACKGROUND_NOTICE}${id}`
+/** The plugins whose failures in the main process have a notice on show. */
+export const backgroundNotices = (): string[] => toasts.snapshot().flatMap(({ key }) => (key?.startsWith(BACKGROUND_NOTICE) ? [key.slice(BACKGROUND_NOTICE.length)] : []))
+
+/** What the notice about a plugin that has not come to its stop is known by (Uncaught.tsx): one for each plugin at most. */
+const STOP_NOTICE = 'plugin-stop:'
+export const stopNotice = (id: string): string => `${STOP_NOTICE}${id}`
+
+/** How many places on show already say what is wrong with plugins. */
 let inSight = 0
+/** Whether a place on show says what is wrong with plugins, so that no notice has to. */
+export const failuresInSight = (): boolean => inSight > 0
 
 /**
- * For a place that lists what is wrong with the interfaces of plugins, as the page of the
- * plugins does: while it is on show, the notices about them stay away. They would say the same
- * thing a second time, and lie over the very list they are about.
+ * For a place that lists what is wrong with plugins, as their page does: while it is on show, the
+ * notices about that stay away. They would say the same thing a second time, and lie over the very
+ * list they are about.
  */
 export function useFailuresInSight(): void {
   useEffect(() => {
     inSight++
-    for (const toast of toasts.snapshot()) if (toast.key?.startsWith(FAILURE_NOTICE)) toasts.dismiss(toast.id)
+    for (const { id, key } of toasts.snapshot()) if ([FAILURE_NOTICE, BACKGROUND_NOTICE, STOP_NOTICE].some((mine) => key?.startsWith(mine))) toasts.dismiss(id)
     return () => void inSight--
   }, [])
 }
@@ -259,6 +273,7 @@ export function useFailuresInSight(): void {
  * of its that was on the page.
  */
 export function PluginUiProvider({ children }: { children: ReactNode }) {
+  useUiLanguage()
   const [loaded, setUis] = useState<PluginUi[]>([])
   const [open, setOpen] = useState<string | null>(null)
   const [place, setPlace] = useState(NO_PLACE)
@@ -272,11 +287,11 @@ export function PluginUiProvider({ children }: { children: ReactNode }) {
   const told = useRef(new Set<string>())
   useEffect(() => {
     for (const ui of uis) {
-      const failure = ui.error ? { how: 'load', title: '的界面没有加载成功', text: ui.error } : ui.failed ? { how: 'draw', title: '的界面出错了', text: ui.failed } : null
+      const failure = ui.error ? { how: 'load', get title() { return uiText('的界面没有加载成功') }, text: ui.error } : ui.failed ? { how: 'draw', get title() { return uiText('的界面出错了') }, text: ui.failed } : null
       if (!failure || told.current.has(`${ui.load}:${failure.how}`)) continue
       told.current.add(`${ui.load}:${failure.how}`)
       // Not while the list that says it is on show: there it has been said.
-      if (inSight === 0) notify({ kind: 'error', key: failureNotice(ui.id), title: `插件“${ui.name}”${failure.title}`, text: failure.text })
+      if (inSight === 0) notify(() => ({ kind: 'error', key: failureNotice(ui.id), title: uiText('插件“{0}”{1}', ui.name, failure.title), text: failure.text }))
     }
   }, [uis])
   useEffect(() => {
@@ -397,7 +412,7 @@ class Guard extends Component<{ plugin: string; onFail(message: string): void; c
     if (this.state.failed === null) return this.props.children
     return (
       <span className="plugin-failed" role="status" data-tip={this.state.failed}>
-        插件“{this.props.plugin}”的界面出错了
+        {uiNodes('插件“{0}”的界面出错了', this.props.plugin)}
       </span>
     )
   }
@@ -444,7 +459,7 @@ function PluginPanelButtons() {
             aria-pressed={open === ui.id}
             aria-controls="plugin-panel"
             data-set={open === ui.id ? '' : undefined}
-            data-tip={`${open === ui.id ? '收起' : '打开'}插件“${ui.name}”的面板：${ui.panel.title}`}
+            data-tip={uiText('{0}插件“{1}”的面板：{2}', open === ui.id ? uiText('收起') : uiText('打开'), ui.name, ui.panel.title)}
             onClick={() => toggle(ui.id)}
           >
             {/* The panel that comes with the app for looking into a model's behaviour has a drawing of its own; any other goes by the mark of plugins. */}
@@ -487,10 +502,10 @@ export function PluginPanel() {
   if (!ui?.panel) return null
   const Body = ui.panel.component
   return (
-    <aside className="plugin-panel" id="plugin-panel" aria-label={`插件面板：${ui.panel.title}`}>
+    <aside className="plugin-panel" id="plugin-panel" aria-label={uiText('插件面板：{0}', ui.panel.title)}>
       <div className="plugin-panel-head">
-        <h2 data-tip={`来自插件“${ui.name}”`}>{ui.panel.title}</h2>
-        <button type="button" className="icon-btn" onClick={close} aria-label="收起面板">
+        <h2 data-tip={uiText('来自插件“{0}”', ui.name)}>{ui.panel.title}</h2>
+        <button type="button" className="icon-btn" onClick={close} aria-label={uiText('收起面板')}>
           ×
         </button>
       </div>

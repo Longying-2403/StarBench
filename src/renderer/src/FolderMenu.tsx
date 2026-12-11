@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { KeyboardEvent } from 'react'
+import { ui } from '../../shared/ui-text.ts'
 import { CheckIcon, ChevronDownIcon, FolderIcon, PlusIcon } from './icons.tsx'
 import { folderKey, workspaceName } from '../../shared/folders.ts'
 import { isWindows, roomStyle, useOutsidePress, usePopupPlace } from './util.ts'
@@ -88,14 +89,14 @@ export function FolderMenu({
         onClick={() => (open ? close(false) : show())}
       >
         <FolderIcon />
-        <span className="folder-name">{workspace ? workspaceName(workspace, names, isWindows) : '选择工作文件夹'}</span>
+        <span className="folder-name">{workspace ? workspaceName(workspace, names, isWindows) : ui('选择工作文件夹')}</span>
         <ChevronDownIcon />
       </button>
       {open && (
-        <div className="menu" role="menu" aria-label="工作文件夹" data-side={place.side} style={roomStyle(place)} onKeyDown={onKeyDown}>
+        <div className="menu" role="menu" aria-label={ui('工作文件夹')} data-side={place.side} style={roomStyle(place)} onKeyDown={onKeyDown}>
           {folders !== null && folders.length > 0 && (
             <>
-              <div className="menu-label">用过的文件夹</div>
+              <div className="menu-label">{ui('用过的文件夹')}</div>
               <div className="menu-list">
                 {folders.map((dir) => {
                   const current = Boolean(workspace) && sameFolder(dir, workspace)
@@ -126,7 +127,7 @@ export function FolderMenu({
           )}
           <button type="button" role="menuitem" className="menu-item menu-add" onClick={() => void add()}>
             <PlusIcon />
-            新增文件夹…
+            {ui('新增文件夹…')}
           </button>
         </div>
       )}

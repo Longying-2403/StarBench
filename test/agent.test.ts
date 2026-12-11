@@ -133,7 +133,7 @@ test('a turn streams, runs tools with permission checks and feeds results back',
   assert.match(results.c2, /outside the workspace/)
   assert.equal(results.c3, 'The user denied this tool call.')
   assert.match(results.c5, /sub\/a\.txt:2/)
-  assert.equal(results.c6, '1\tline1\n2\tcost $& $2\n3\t', 'read_file numbers lines and strips CR')
+  assert.equal(results.c6, '1\tline1\n2\tcost $& $2\n[EOF]', 'read_file numbers lines and strips CR')
   assert.equal(results.c7, 'got hey')
   // write_file was allowed "always", so its second call did not ask again.
   assert.deepEqual(asked, ['write_file', 'run_command', 'edit_file', 'plugin_tool'])
@@ -155,9 +155,12 @@ test('half a character never leaves in a request: results are cut between charac
   const mark = String.fromCharCode(0xfffd)
   const workspace = await mkdtemp(path.join(os.tmpdir(), 'starbench-agent-'))
   t.after(() => rm(workspace, { recursive: true, force: true }))
-  // A file whose result is cut where the emoji stands: the number of the line and a tab come before the line, and
-  // a result longer than 30,000 units is cut 48 before that, which leaves room for the note of how much is missing.
-  await writeFile(path.join(workspace, 'big.txt'), `${'x'.repeat(29_949)}${emoji} and more ${'z'.repeat(200)}\n`)
+  // Put the two halves of the emoji on either side of the character limit after reserving the partial-line note.
+  const partialNote = (shown: number, total: number): string => `\n[Line 1 of 1 is partial: ${shown} of ${total} characters shown. Use another tool for the rest of this line.]`
+  const prefix = 'x'.repeat(30_000 - '1\t'.length - partialNote(30_000, 30_000).length - 1)
+  const line = `${prefix}${emoji} and more ${'z'.repeat(200)}`
+  const partial = partialNote(prefix.length, line.length)
+  await writeFile(path.join(workspace, 'big.txt'), `${line}\n`)
   // A line that a search finds, with the emoji where a line of a result is cut.
   await writeFile(path.join(workspace, 'hit.txt'), `needle ${'y'.repeat(292)}${emoji} and more\n`)
 
@@ -213,9 +216,8 @@ test('half a character never leaves in a request: results are cut between charac
   assert.equal(messages[2], old)
 
   const results = Object.fromEntries(messages.flatMap((m) => (m.role === 'tool' ? [[m.tool_call_id, m.content]] : []))) as Record<string, string>
-  // The file: cut before the emoji and not inside it. What is missing is counted once, though the result is looked at
-  // twice on its way (by the tool, and when it is handed back): the emoji, the rest of the line and the empty line after it.
-  assert.equal(results.c1, `1\t${'x'.repeat(29_949)}\n… [truncated 215 characters]`)
+  // The preview stops before the emoji and the partial-line note survives the registry's character cap.
+  assert.equal(results.c1, `1\t${prefix}${partial}`)
   assert.ok(results.c1.length <= 30_000)
   assert.equal(sent(1, 'c1'), results.c1)
   // The line the search found, likewise.
@@ -863,7 +865,7 @@ test('a server that takes no tool definitions has the tools described to the mod
   assert.deepEqual(saved.tool_calls?.map((c) => [c.name, JSON.parse(c.arguments)]), [['write_file', { path: 'notes.txt', content: 'line one\nline "two"' }]])
   assert.deepEqual(looked.tool_calls?.map((c) => [c.name, c.arguments]), [['read_file', '{"path":"notes.txt"}'], ['list_dir', '{}']])
   for (const made of [...(saved.tool_calls ?? []), ...(looked.tool_calls ?? [])]) assert.match(made.id, /^[A-Za-z0-9]{9}$/, 'a call that came without an id is given one')
-  assert.deepEqual(messages.flatMap((m) => (m.role === 'tool' ? [m.content] : [])), ['Wrote 19 characters to notes.txt', '1\tline one\n2\tline "two"', 'notes.txt'])
+  assert.deepEqual(messages.flatMap((m) => (m.role === 'tool' ? [m.content] : [])), ['Wrote 19 characters to notes.txt', '1\tline one\n2\tline "two"\n[EOF]', 'notes.txt'])
 
   // What goes back is written the same way: the call in the reply that made it, the results as the user's.
   const written = '<tool_call>\n<function=write_file>\n<parameter=path>\nnotes.txt\n</parameter>\n<parameter=content>\nline one\nline "two"\n</parameter>\n</function>\n</tool_call>'
@@ -875,7 +877,7 @@ test('a server that takes no tool definitions has the tools described to the mod
   assert.deepEqual(model.requests[3].messages.slice(3), [
     { role: 'user', content: '<tool_response>\nWrote 19 characters to notes.txt\n</tool_response>' },
     { role: 'assistant', content: '<tool_call>\n<function=read_file>\n<parameter=path>\nnotes.txt\n</parameter>\n</function>\n</tool_call>\n<tool_call>\n<function=list_dir>\n</function>\n</tool_call>' },
-    { role: 'user', content: '<tool_response>\n1\tline one\n2\tline "two"\n</tool_response>\n<tool_response>\nnotes.txt\n</tool_response>' }
+    { role: 'user', content: '<tool_response>\n1\tline one\n2\tline "two"\n[EOF]\n</tool_response>\n<tool_response>\nnotes.txt\n</tool_response>' }
   ])
 
   // Once that is known, the next message goes out that way at once, and nothing is said again.

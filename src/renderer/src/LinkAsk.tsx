@@ -2,8 +2,10 @@ import { useEffect, useState, useSyncExternalStore } from 'react'
 import { webPlace } from '../../shared/links.ts'
 import type { WebPlace } from '../../shared/links.ts'
 import type { Settings } from '../../shared/types.ts'
+import { ui } from '../../shared/ui-text.ts'
 import { GlobeIcon } from './icons.tsx'
 import { Notice } from './Notice.tsx'
+import { uiNodes } from './ui-nodes.tsx'
 import { errorText } from './util.ts'
 
 const api = window.harness
@@ -37,7 +39,7 @@ export function openWebLink(address: string): void {
   )
 }
 
-const FAILED = '系统没能打开这个网址。可以复制网址，自己在浏览器里打开。'
+const FAILED = "系统没能打开这个网址。可以复制网址，自己在浏览器里打开。"
 
 /**
  * The question before a link of an answer is followed: the whole address, with the site told
@@ -58,7 +60,7 @@ export function LinkAsk({ onSettings }: { onSettings: (settings: Settings) => vo
     setRemember(false)
     setBusy(false)
     setCopied(false)
-    setError(now?.failed ? FAILED : '')
+    setError(now?.failed ? ui(FAILED) : '')
   }, [now])
 
   // The question sits on top of everything, so Escape answers it with a no and reaches nothing underneath.
@@ -87,7 +89,7 @@ export function LinkAsk({ onSettings }: { onSettings: (settings: Settings) => vo
       (outcome) => {
         if (!outcome.opened) {
           setBusy(false)
-          setError(FAILED)
+          setError(ui(FAILED))
           return
         }
         if (outcome.settings) onSettings(outcome.settings)
@@ -102,7 +104,7 @@ export function LinkAsk({ onSettings }: { onSettings: (settings: Settings) => vo
   const copy = (): void => {
     navigator.clipboard.writeText(place.address).then(
       () => setCopied(true),
-      () => setError('没能复制网址。')
+      () => setError(ui('没能复制网址。'))
     )
   }
 
@@ -115,7 +117,7 @@ export function LinkAsk({ onSettings }: { onSettings: (settings: Settings) => vo
       }}
     >
       <div className="dialog dialog-small" role="alertdialog" aria-modal="true" aria-labelledby="link-ask-title" aria-describedby="link-ask-text">
-        <h2 id="link-ask-title">要在浏览器里打开这个网址吗？</h2>
+        <h2 id="link-ask-title">{ui('要在浏览器里打开这个网址吗？')}</h2>
         <div className="trust-path link-address">
           <GlobeIcon />
           <span>
@@ -125,24 +127,24 @@ export function LinkAsk({ onSettings }: { onSettings: (settings: Settings) => vo
           </span>
         </div>
         <p id="link-ask-text" className="hint">
-          链接上的文字是模型写的。实际要去的是上面这个网址，亮着的一段是网站。
+          {ui('链接上的文字是模型写的。实际要去的是上面这个网址，亮着的一段是网站。')}
         </p>
-        {place.named && <Notice role="alert">这个网址在网站前面还写了一段名字（@ 之前的部分），这是把一个网站写得像另一个网站的常见手法。亮着的那一段才是要去的网站。</Notice>}
+        {place.named && <Notice role="alert">{ui('这个网址在网站前面还写了一段名字（@ 之前的部分），这是把一个网站写得像另一个网站的常见手法。亮着的那一段才是要去的网站。')}</Notice>}
         <label className="check-row">
           <input type="checkbox" checked={remember} disabled={busy} onChange={(e) => setRemember(e.target.checked)} />
-          不再询问 {place.host} 的链接
+          {uiNodes('不再询问 {0} 的链接', place.host)}
         </label>
         {error && <Notice role="alert">{error}</Notice>}
         {/* The no has the keyboard: an Enter meant for something else as the question came up opens nothing. */}
         <div className="dialog-actions">
           <button type="button" className="btn link-copy" onClick={copy}>
-            {copied ? '已复制' : '复制网址'}
+            {copied ? ui('已复制') : ui('复制网址')}
           </button>
           <button type="button" className="btn" autoFocus disabled={busy} onClick={close}>
-            取消
+            {ui('取消')}
           </button>
           <button type="button" className="btn btn-primary" disabled={busy} onClick={open}>
-            打开
+            {ui('打开')}
           </button>
         </div>
       </div>

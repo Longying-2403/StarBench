@@ -1,32 +1,50 @@
-import { Fragment, useCallback, useEffect, useReducer, useRef, useState } from 'react'
+import { Fragment, useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { ABOUT } from '../../shared/about.ts'
-import type { Attachment } from '../../shared/attachments.ts'
+import type { Again } from '../../shared/again.ts'
+import type { Attachment, ImageAttachment, TextAttachment } from '../../shared/attachments.ts'
+import { modelToResume } from '../../shared/conversation-model.ts'
 import { folderKey, workspaceName } from '../../shared/folders.ts'
-import { hasHidden, revealHidden } from '../../shared/hidden-chars.ts'
+import { hasHidden } from '../../shared/hidden-chars.ts'
 import { DEFAULT_PERMISSION_MODE, VIEW_ONLY_RESULT, runsOnItsOwnPart } from '../../shared/permissions.ts'
 import type { PermissionMode } from '../../shared/permissions.ts'
+import type { EnterKey } from '../../shared/shortcuts.ts'
 import { formatShare, formatTokens } from '../../shared/stats.ts'
 import { CHATGPT_USAGE_URL, isLocalAddress, notReadyText } from '../../shared/types.ts'
 import type {
+  AskFirst,
   CompactionMark,
+  FolderTrust,
   ModelInfo,
   PermissionDecision,
+  PermissionCall,
   ProviderInfo,
   ReasoningEffort,
+  Sent,
+  Session,
   SessionIcon,
   SessionSummary,
   Settings,
-  ToolCall
+  ToolCall,
+  WorkspaceRemoval
 } from '../../shared/types.ts'
-import { AnswerText } from './AnswerText.tsx'
+import { DEFAULT_UI_LANGUAGE } from '../../shared/ui-language.ts'
+import { selectUiLanguage, ui } from '../../shared/ui-text.ts'
+import { AnswerText, problemWith } from './AnswerText.tsx'
 import { AttachmentRow } from './Attachments.tsx'
+import { AttachmentViewer } from './AttachmentViewer.tsx'
 import { Composer } from './Composer.tsx'
+import type { Returned } from './Composer.tsx'
 import { FolderMenu } from './FolderMenu.tsx'
-import { FolderIcon, PromptIcon, StarIcon, WarningIcon } from './icons.tsx'
+import { ChevronRightIcon, FolderIcon, PromptIcon, StarIcon, WarningIcon } from './icons.tsx'
+import { UNSENT, reasonAfter } from '../../shared/own-files.ts'
 import { whenExact, whenText } from '../../shared/when.ts'
-import { itemsFromSession, lastSummaryAt, turnEnds } from './items.ts'
+import { answerOf, hasAnswer, itemsFromSession, lastSummaryAt, turnEnds } from './items.ts'
+import { groupSummary, grouped, opensByItself, runKind, toolRuns } from './tool-groups.ts'
 import type { Item } from './items.ts'
+import { LongMessage } from './LongMessage.tsx'
+import { AskAgain, EditMessage, ReplyActions, SentActions } from './MessageActions.tsx'
+import { ChatTitle } from './ChatTitle.tsx'
 import { MEMORY_DENIED_LABEL, MEMORY_TOOL_LABELS, MemoryNotice, MemorySensitiveBar, isSensitiveMemoryCall, memoryCallSummary } from './MemoryNotice.tsx'
 import { MemoryPage } from './MemoryPage.tsx'
 import type { MemoryScope } from '../../shared/memory.ts'
@@ -45,19 +63,27 @@ import { BalanceNotices } from './Balance.tsx'
 import { balanceServiceOf } from '../../shared/usage.ts'
 import { newerBuild, useUpdateNotice, useUpdates } from './UpdateCheck.tsx'
 import { LinkAsk } from './LinkAsk.tsx'
+import { Shown } from './Shown.tsx'
+import { useTextLook } from './TextLook.tsx'
 import { TrustDialog } from './TrustDialog.tsx'
+import { folderTrusted, useTrustCount } from './trust-count.ts'
 import { TurnRail } from './TurnRail.tsx'
+import { useUncaught } from './Uncaught.tsx'
+import { uiNodes, useUiLanguage } from './ui-nodes.tsx'
 import { EMPTY_VIEW, draftKey, unseenIds, viewsReducer, workingIds } from './views.ts'
+import { SettingsUnread, sayFailure, useFirstSettings, useOwnFileNotices } from './OwnFiles.tsx'
 import { errorText, isWindows, useNow } from './util.ts'
-import { notAllowedText, suggestWorktreeName } from '../../shared/worktree.ts'
+import { leftNotice, notAllowedText, suggestWorktreeName, uncheckedWords, worktreeOfFolder } from '../../shared/worktree.ts'
 import type { Kept, MergeRecord, RepoInfo, WorktreeInfo, WorktreeState } from '../../shared/worktree.ts'
-import { DiscardDialog, GitDialog, MergeLine, WorktreePlace, WorktreeSwitch, mergeNotice, nameIsFree, undoNotice } from './Worktree.tsx'
+import { DiscardDialog, GitDialog, MergeLine, WorktreePlace, WorktreeSwitch, discardWords, mergeNotice, nameIsFree, undoNotice } from './Worktree.tsx'
 import { worktreesApi } from './worktree-api.ts'
 
 const api = window.harness
 const LAST_WORKSPACE_KEY = 'lastWorkspace'
 /** What the notice about the ChatGPT plan is known by, so that there is one of it at most. */
 const PLAN_NOTICE = 'chatgpt-plan'
+/** And the one about a conversation that could not be opened. */
+const NOT_OPENED = 'not-opened'
 
 function readLastWorkspace(): string {
   try {
@@ -88,20 +114,19 @@ function callSummary(call: ToolCall): string {
 }
 
 const TOOL_LABELS: Record<string, string> = {
-  load_skill: '加载 Skill',
-  read_file: '读取文件',
-  write_file: '写入文件',
-  edit_file: '编辑文件',
-  list_dir: '列出目录',
-  search: '搜索',
-  run_command: '执行命令',
+  get load_skill() { return ui('加载 Skill') },
+  get read_file() { return ui('读取文件') },
+  get write_file() { return ui('写入文件') },
+  get edit_file() { return ui('编辑文件') },
+  get list_dir() { return ui('列出目录') },
+  get search() { return ui('搜索') },
+  get run_command() { return ui('执行命令') },
   // What a model has in a conversation that works in a worktree (main/worktree-tools.ts).
-  worktree_status: '查看 worktree 的状态',
-  worktree_commit: '提交 worktree 里的改动',
-  worktree_update: '把主文件夹的提交并进 worktree',
-  worktree_resolve: '给冲突的文件选定保留哪一边',
-  worktree_merge: '把 worktree 合并到主文件夹',
-  ...MEMORY_TOOL_LABELS
+  get worktree_status() { return ui('查看 worktree 的状态') },
+  get worktree_commit() { return ui('提交 worktree 里的改动') },
+  get worktree_update() { return ui('把主文件夹的提交并进 worktree') },
+  get worktree_resolve() { return ui('给冲突的文件选定保留哪一边') },
+  get worktree_merge() { return ui('把 worktree 合并到主文件夹') }
 }
 
 /** Whether a call was given no argument at all: no text, or an object with nothing in it. */
@@ -144,29 +169,6 @@ function runsOnItsOwnTarget(call: ToolCall, workspace: string): string | null {
   return typeof target === 'string' ? runsOnItsOwnPart(workspace, target) : null
 }
 
-/** How a character that would not show is marked: its code point in a red frame. */
-const HIDDEN_MARK = { color: 'var(--danger)', border: '1px solid var(--danger)', borderRadius: 3, padding: '0 2px', margin: '0 1px', fontSize: '0.85em' } as const
-
-/**
- * Text as it will be used, with every character that would not show marked where it is: a mark
- * that turns the direction of the text around can make a command read as something it is not.
- */
-function Shown({ text }: { text: string }) {
-  return (
-    <>
-      {revealHidden(text).map((piece, i) =>
-        typeof piece === 'string' ? (
-          <Fragment key={i}>{piece}</Fragment>
-        ) : (
-          <span key={i} data-tip="看不见的字符" style={HIDDEN_MARK}>
-            {piece.hidden}
-          </span>
-        )
-      )}
-    </>
-  )
-}
-
 function ToolDetails({ call }: { call: ToolCall }) {
   const { entries, raw } = shownArgs(call)
   if (raw !== null) {
@@ -177,7 +179,7 @@ function ToolDetails({ call }: { call: ToolCall }) {
     )
   }
   // Said in words: an empty pair of braces reads as if something were missing.
-  if (entries.length === 0) return <div className="hint">这次调用不带参数。</div>
+  if (entries.length === 0) return <div className="hint">{ui('这次调用不带参数。')}</div>
   return (
     <>
       {entries.map(([key, value]) => (
@@ -200,32 +202,32 @@ function ToolDetails({ call }: { call: ToolCall }) {
  * being set to view-only. That is their decision at work and not a failure, so it is shown as a
  * warning and not as an error.
  */
-function toolStatus(output: string | undefined): { label: string; how: 'fine' | 'held' | 'failed' } {
-  if (output === undefined) return { label: '运行中…', how: 'fine' }
-  if (output === 'The user denied this tool call.') return { label: '存取被拒', how: 'held' }
+function toolStatus(output: string | undefined): { label: string; how: 'fine' | 'held' | 'failed'; cancelled?: true } {
+  if (output === undefined) return { label: ui('运行中…'), how: 'fine' }
+  if (output === 'The user denied this tool call.') return { label: ui('存取被拒'), how: 'held' }
   // Not run, and nobody was asked: the conversation is set to view-only.
-  if (output === VIEW_ONLY_RESULT) return { label: '存取被拒（仅可查看）', how: 'held' }
+  if (output === VIEW_ONLY_RESULT) return { label: ui('存取被拒（仅可查看）'), how: 'held' }
   // A command stopped part-way keeps the output it had and ends with the reason in brackets.
-  if (output === 'Cancelled by user' || output.endsWith('[Cancelled by user]')) return { label: '已取消', how: 'held' }
-  if (/\[Timed out after \d+s\]$/.test(output)) return { label: '超时', how: 'failed' }
-  if (output.startsWith('Error:')) return { label: '失败', how: 'failed' }
-  return { label: '完成', how: 'fine' }
+  if (output === 'Cancelled by user' || output.endsWith('[Cancelled by user]')) return { label: ui('已取消'), how: 'held', cancelled: true }
+  if (/\[Timed out after \d+s\]$/.test(output)) return { label: ui('超时'), how: 'failed' }
+  if (output.startsWith('Error:')) return { label: ui('失败'), how: 'failed' }
+  return { label: ui('完成'), how: 'fine' }
 }
 
 function ToolCard({ item, faded }: { item: Extract<Item, { kind: 'tool' }>; faded: boolean }) {
   const told = toolStatus(item.output)
   const { how } = told
   // A note the person did not let the memory keep was not kept: their decision, said in those words.
-  const status = how === 'held' && item.call.name === 'remember' && item.output === 'The user denied this tool call.' ? MEMORY_DENIED_LABEL : told.label
+  const status = how === 'held' && item.call.name === 'remember' && item.output === 'The user denied this tool call.' ? ui(MEMORY_DENIED_LABEL) : told.label
   return (
     <details className={`tool${how === 'failed' ? ' tool-failed' : how === 'held' ? ' tool-held' : ''}${faded ? ' faded' : ''}`}>
       <summary>
-        <span className="tool-name">{TOOL_LABELS[item.call.name] ?? item.call.name}</span>
+        <span className="tool-name">{TOOL_LABELS[item.call.name] ?? MEMORY_TOOL_LABELS[item.call.name] ?? item.call.name}</span>
         <span className="tool-summary">
           <Shown text={callSummary(item.call)} />
         </span>
         {/* Still shown here in full; the model is sent a line in its place. */}
-        {item.cleared && <span className="tool-cleared">结果已清理</span>}
+        {item.cleared && <span className="tool-cleared">{ui('结果已清理')}</span>}
         <span className="tool-status">
           {how === 'held' && <WarningIcon />}
           {status}
@@ -234,27 +236,104 @@ function ToolCard({ item, faded }: { item: Extract<Item, { kind: 'tool' }>; fade
       <ToolDetails call={item.call} />
       {item.output !== undefined && (
         <div className="arg">
-          <div className="arg-name">结果</div>
+          <div className="arg-name">{ui('结果')}</div>
           <pre className="code">{item.output}</pre>
-          {item.cleared && <div className="hint">为了给上下文腾出空间，这个结果已经不再发给模型；模型需要时会重新读取或执行。</div>}
+          {item.cleared && <div className="hint">{ui('为了给上下文腾出空间，这个结果已经不再发给模型；模型需要时会重新读取或执行。')}</div>}
         </div>
       )}
     </details>
   )
 }
 
+/**
+ * The thinking of a reply, folded under 「思考过程」. It is open for a reply that came in while the
+ * conversation was on screen, until the reply has words.
+ */
+function Reasoning({ item }: { item: Extract<Item, { kind: 'assistant' }> }) {
+  return (
+    <details className="reasoning" open={item.open && !item.text}>
+      <summary>{ui('思考过程')}</summary>
+      <div className="reasoning-body">{item.reasoning}</div>
+    </details>
+  )
+}
+
+/** What a run is made of: calls, and replies that are only thinking between them (`runKind`). */
+type RunItem = Extract<Item, { kind: 'tool' | 'assistant' }>
+
+/**
+ * A run of calls of tools next to each other (tool-groups.ts). From three calls on it is one line:
+ * how many calls, of which kinds, and how they ended; pressed, it shows the calls one under the
+ * other, each its own line that opens as ever, with the thinking that came between them in its
+ * place. Open by itself while its turn runs and where something in it failed or was held; once
+ * the person opens or closes it, it stays as they left it. A shorter run shows its items as they
+ * always were. The items keep their place among this component's children whichever it is (the
+ * head's place is held even while there is none), so a call the person has opened stays open when
+ * the run grows into a group.
+ */
+function ToolGroup({ items, faded, live }: { items: RunItem[]; faded: boolean; live: boolean }) {
+  const [chosen, setChosen] = useState<boolean | null>(null)
+  const calls = items.filter((item): item is Extract<Item, { kind: 'tool' }> => item.kind === 'tool')
+  const isGroup = grouped(calls.length)
+  const summary = groupSummary(
+    calls.map((item) => {
+      const told = toolStatus(item.output)
+      return { label: TOOL_LABELS[item.call.name] ?? MEMORY_TOOL_LABELS[item.call.name] ?? item.call.name, how: told.how, cancelled: told.cancelled, running: item.output === undefined }
+    })
+  )
+  const open = chosen ?? opensByItself(summary, live)
+  // How the calls ended, where any did not end well: each count in the colour of its kind.
+  const ended: ReactNode[] = []
+  const tell = (className: string, text: string): void => {
+    ended.push(
+      <span key={className + ended.length} className={className}>
+        {ended.length > 0 ? ' · ' : ''}
+        {text}
+      </span>
+    )
+  }
+  if (summary.failed > 0) tell('tool-group-failed', ui('{0} 个失败', summary.failed))
+  if (summary.denied > 0) tell('tool-group-held', ui('{0} 个存取被拒', summary.denied))
+  if (summary.cancelled > 0) tell('tool-group-held', ui('{0} 个已取消', summary.cancelled))
+  return (
+    <div className={`tool-group${faded ? ' faded' : ''}`}>
+      {isGroup && (
+        <button type="button" className="tool-group-head" aria-expanded={open} onClick={() => setChosen(!open)}>
+          <ChevronRightIcon />
+          <span className="tool-name">{ui('{0} 个操作', calls.length)}</span>
+          <span className="tool-summary">{summary.kinds.map(([label, n]) => `${label} ${n}`).join(' · ')}</span>
+          <span className="tool-status">{live || summary.running ? ui('进行中…') : ended.length > 0 ? ended : ui('完成')}</span>
+        </button>
+      )}
+      {(!isGroup || open) && (
+        <div className={`tool-group-calls${isGroup ? ' tool-group-inside' : ''}`}>
+          {items.map((item, i) =>
+            item.kind === 'tool' ? (
+              <ToolCard key={i} item={item} faded={false} />
+            ) : (
+              <div key={i} className="msg msg-assistant">
+                <Reasoning item={item} />
+              </div>
+            )
+          )}
+        </div>
+      )}
+    </div>
+  )
+}
+
 /** What the services' error codes for a search or page read mean; one not listed is shown as it came. */
 const WEB_ERRORS: Record<string, string> = {
-  max_uses_exceeded: '这一步能用的搜索次数用完了',
-  too_many_requests: '请求太频繁，服务暂时拒绝了',
-  query_too_long: '搜索词太长',
-  invalid_input: '服务认为输入无效',
-  invalid_tool_input: '服务认为输入无效',
-  unavailable: '搜索服务暂时不可用',
-  url_not_accessible: '打不开这个网址',
-  url_not_allowed: '这个网址不允许读取',
-  url_too_long: '网址太长',
-  unsupported_content_type: '不支持这种网页内容'
+  get max_uses_exceeded() { return ui('这一步能用的搜索次数用完了') },
+  get too_many_requests() { return ui('请求太频繁，服务暂时拒绝了') },
+  get query_too_long() { return ui('搜索词太长') },
+  get invalid_input() { return ui('服务认为输入无效') },
+  get invalid_tool_input() { return ui('服务认为输入无效') },
+  get unavailable() { return ui('搜索服务暂时不可用') },
+  get url_not_accessible() { return ui('打不开这个网址') },
+  get url_not_allowed() { return ui('这个网址不允许读取') },
+  get url_too_long() { return ui('网址太长') },
+  get unsupported_content_type() { return ui('不支持这种网页内容') }
 }
 
 /** A link in Markdown that shows `title` and leads to `url`, whatever either holds. */
@@ -274,7 +353,7 @@ function SearchSuggestions({ html, faded }: { html: string; faded: boolean }) {
   // a picture from the web would tell its server each time the conversation is opened, past the
   // rule that web pictures load only when pressed.
   const page = `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:"><meta name="color-scheme" content="light dark"><base target="_blank"><style>html,body{margin:0;padding:1px;background:transparent;overflow:hidden}</style></head><body>${html}</body></html>`
-  return <iframe className={`search-suggestions${faded ? ' faded' : ''}`} title="Google 搜索建议" sandbox="allow-popups" srcDoc={page} />
+  return <iframe className={`search-suggestions${faded ? ' faded' : ''}`} title={ui('Google 搜索建议')} sandbox="allow-popups" srcDoc={page} />
 }
 
 /**
@@ -285,13 +364,13 @@ function WebCard({ item, faded, workspace }: { item: Extract<Item, { kind: 'web'
   const { activity } = item
   const reading = activity.kind === 'open'
   const sources = activity.sources ?? []
-  const status = activity.status === 'running' ? (reading ? '读取中…' : '搜索中…') : activity.status === 'failed' ? '失败' : '完成'
+  const status = activity.status === 'running' ? (reading ? ui('读取中…') : ui('搜索中…')) : activity.status === 'failed' ? ui('失败') : ui('完成')
   const summary = reading ? (activity.url ?? activity.queries?.join(' · ') ?? '') : (activity.queries?.join(' · ') ?? '')
   return (
     <>
       <details className={`tool tool-web${activity.status === 'failed' ? ' tool-failed' : ''}${faded ? ' faded' : ''}`}>
         <summary>
-          <span className="tool-name">{reading ? '读取网页' : '搜索网页'}</span>
+          <span className="tool-name">{reading ? ui('读取网页') : ui('搜索网页')}</span>
           <span className="tool-summary">
             <Shown text={summary} />
           </span>
@@ -299,18 +378,18 @@ function WebCard({ item, faded, workspace }: { item: Extract<Item, { kind: 'web'
         </summary>
         {activity.error && (
           <div className="arg">
-            <div className="arg-name">原因</div>
+            <div className="arg-name">{ui('原因')}</div>
             {/* A name of the service's choosing finds only the table's own entries, never what every object inherits. */}
             <div className="hint">{(Object.hasOwn(WEB_ERRORS, activity.error) ? WEB_ERRORS[activity.error] : undefined) ?? String(activity.error)}</div>
           </div>
         )}
         {sources.length > 0 && (
           <div className="arg web-sources">
-            <div className="arg-name">{reading ? '读到的网页' : `找到 ${sources.length} 个网页`}</div>
+            <div className="arg-name">{reading ? ui('读到的网页') : ui('找到 {0} 个网页', sources.length)}</div>
             <AnswerText text={sources.map((s) => `1. ${linkTo(s.title ?? s.url, s.url)}`).join('\n')} workspace={workspace} />
           </div>
         )}
-        {activity.status !== 'running' && sources.length === 0 && !activity.error && <div className="hint">服务没有列出找到的网页。</div>}
+        {activity.status !== 'running' && sources.length === 0 && !activity.error && <div className="hint">{ui('服务没有列出找到的网页。')}</div>}
       </details>
       {/* Not folded away with the search: Google wants these seen with the answer. */}
       {activity.suggestions && <SearchSuggestions html={activity.suggestions} faded={faded} />}
@@ -332,20 +411,20 @@ const inShares = (mark: CompactionMark): boolean => mark.window !== undefined &&
 function MarkLine({ mark, workspace, faded }: { mark: CompactionMark; workspace: string; faded: boolean }) {
   const [open, setOpen] = useState(false)
   const { summary } = mark
-  const what = summary ? `以上 ${summary.covers} 条消息已压缩为摘要` : `已清理 ${mark.cleared ?? 0} 个较早的工具结果`
+  const what = summary ? ui('以上 {0} 条消息已压缩为摘要', summary.covers) : ui('已清理 {0} 个较早的工具结果', mark.cleared ?? 0)
   const full = (tokens: number): string => (inShares(mark) && mark.window ? formatShare(Math.min(1, tokens / mark.window)) : formatTokens(tokens))
   // What is left is the app's guess until the service has counted it.
-  const saved = `${full(mark.before)} → ${mark.rough ? '约 ' : ''}${full(mark.after)}${inShares(mark) ? '' : ' token'}`
+  const saved = `${full(mark.before)} → ${mark.rough ? ui('约 ') : ''}${full(mark.after)}${inShares(mark) ? '' : ui(' token')}`
   return (
     <div className={`compact${faded ? ' faded' : ''}`}>
-      <div className="compact-line" role="separator" aria-label={`${what}，上下文占用 ${saved}`}>
+      <div className="compact-line" role="separator" aria-label={ui('{0}，上下文占用 {1}', what, saved)}>
         <span className="compact-text">
           {/* The numbers stay together where the line has to break. */}
           {what} · <span className="compact-saved">{saved}</span>
         </span>
         {summary && (
           <button type="button" className="status-link" aria-expanded={open} onClick={() => setOpen((now) => !now)}>
-            {open ? '收起摘要' : '查看摘要'}
+            {open ? ui('收起摘要') : ui('查看摘要')}
           </button>
         )}
       </div>
@@ -353,12 +432,7 @@ function MarkLine({ mark, workspace, faded }: { mark: CompactionMark; workspace:
         <div className="compact-summary">
           <AnswerText text={summary.text} workspace={workspace} />
           <p className="hint">
-            这是模型现在看到的摘要，代替上面的消息。
-            {summary.said > 0 && `摘要后面还附有你说过的 ${summary.said} 条原话`}
-            {summary.said > 0 && summary.files > 0 && '，以及'}
-            {summary.said === 0 && summary.files > 0 && '摘要后面还附有'}
-            {summary.files > 0 && `读过、改过的 ${summary.files} 个文件的清单`}
-            {(summary.said > 0 || summary.files > 0) && '。'}
+            {uiNodes('这是模型现在看到的摘要，代替上面的消息。{0}{1}{2}{3}{4}', summary.said > 0 && ui('摘要后面还附有你说过的 {0} 条原话', summary.said), summary.said > 0 && summary.files > 0 && ui('，以及'), summary.said === 0 && summary.files > 0 && ui('摘要后面还附有'), summary.files > 0 && ui('读过、改过的 {0} 个文件的清单', summary.files), (summary.said > 0 || summary.files > 0) && ui('。'))}
           </p>
         </div>
       )}
@@ -387,24 +461,39 @@ function MessageTime({
   now,
   sent,
   plain,
-  faded
+  written,
+  done,
+  faded,
+  actions
 }: {
-  at: number
+  /** None for a message kept before the app wrote times down: its row then holds only its buttons. */
+  at: number | undefined
   now: number
   /** Under a message of the person, at the right like the message. */
   sent?: boolean
   /** The message went out as a plain chat, which is said in front of its time. */
   plain?: boolean
+  /** Under a message a plugin wrote into the conversation, which was written then, not sent or finished. */
+  written?: boolean
+  /** Where a turn ended, under the last thing of it: the row reaches up to that, for its button. */
+  done?: boolean
   faded: boolean
+  /**
+   * Before the time of a message of the person: 重新发送, 修改 and 复制. After the time where a turn
+   * ended: 复制 of what the model wrote in it. MessageActions.tsx; shown while what they are of is pointed at.
+   */
+  actions?: ReactNode
 }) {
   return (
-    <div className={`msg-time${sent ? ' msg-time-sent' : ''}${faded ? ' faded' : ''}`}>
+    <div className={`msg-time${sent ? ' msg-time-sent' : ''}${done ? ' msg-time-done' : ''}${faded ? ' faded' : ''}`}>
+      {sent && actions}
       {plain && (
-        <span className="badge msg-plain" data-tip="这条消息是以纯对话发出的：没有给模型任何工具，也没有带 StarBench 的提示词、Skills 列表和记忆。">
-          纯对话
+        <span className="badge msg-plain" data-tip={ui('这条消息是以纯对话发出的：没有给模型任何工具，也没有带 StarBench 的提示词、Skills 列表和记忆。')}>
+          {ui('纯对话')}
         </span>
       )}
-      <span data-tip={`${sent ? '发送于' : '完成于'} ${whenExact(at)}`}>{whenText(at, now)}</span>
+      {at !== undefined && <span data-tip={`${sent ? ui('发送于') : written ? ui('写入于') : ui('完成于')} ${whenExact(at)}`}>{whenText(at, now)}</span>}
+      {!sent && actions}
     </div>
   )
 }
@@ -416,7 +505,11 @@ function Transcript({
   providers,
   mergeFocus,
   onUndoMerge,
-  onOpenSettings
+  onOpenSettings,
+  enterKey,
+  busy,
+  onAgain,
+  onOpenFile
 }: {
   items: Item[]
   workspace: string
@@ -429,46 +522,171 @@ function Transcript({
   /** Takes a merge of the conversation's worktree back. */
   onUndoMerge: (record: MergeRecord) => Promise<void>
   onOpenSettings: () => void
+  /** What the Enter key does in the message box, and so where a message is changed (shared/shortcuts.ts). */
+  enterKey: EnterKey
+  /**
+   * The conversation is at work: a turn, or a compaction the person asked for between turns (which
+   * `running` leaves out, the last turn being over). Nothing is sent again until it is done.
+   */
+  busy: boolean
+  /**
+   * 重新发送 and 修改: the person's message of turn `again.turn`, which shows `again.said`, goes again as
+   * `text` (shared/again.ts). False where it could not go then, and nothing was done.
+   */
+  onAgain: (again: Again, text: string, item: Extract<Item, { kind: 'user' }>) => boolean
+  /** A file the person put with one of their messages, pressed there: to look at it, or to open it. */
+  onOpenFile: (file: Attachment) => void
 }) {
   // What stands above the last summary is no longer sent to the model. It stays, paler, for the person to read.
   const from = lastSummaryAt(items)
   // Under each message of the person, when it was sent; under the last thing of each turn, when the model had finished.
   const ends = turnEnds(items, running)
   const now = useNow(30_000)
+  /** The turn of the message being changed (修改), and of the one whose 重新发送 waits for a yes. */
+  const [editing, setEditing] = useState<number | null>(null)
+  const [asking, setAsking] = useState<number | null>(null)
+  /** The button the keyboard goes back to once the box or the question is given up; 复制 where that one is gone (above a summary). */
+  const [backTo, setBackTo] = useState<{ turn: number; act: 'edit' | 'again' } | null>(null)
+  useEffect(() => {
+    if (!backTo) return
+    const acts = document.querySelector(`.transcript .msg-acts[data-acts="${backTo.turn}"]`)
+    const button = acts?.querySelector<HTMLButtonElement>(`[data-act="${backTo.act}"]`) ?? acts?.querySelector<HTMLButtonElement>('[data-act="copy"]')
+    button?.focus()
+    setBackTo(null)
+  }, [backTo])
+  // The turn of each message of the person, counted from 1 as the main process counts them.
+  let counted = 0
+  const turnAt = items.map((item) => (item.kind === 'user' ? ++counted : 0))
+  const turns = counted
+  // The turn each item belongs to: while `running`, the last one is under way.
+  let seen = 0
+  const turnOf = items.map((item) => (item.kind === 'user' ? ++seen : seen))
+  // Calls of tools next to each other, with the thinking between them, are drawn by one ToolGroup
+  // (tool-groups.ts), from three calls on as a group: its first item stands for the whole run, and
+  // the others are drawn inside it. It goes by its turn and by its place among the runs of that
+  // turn, as a message of the person goes by its turn, and by its first call: a summary put in
+  // above it, or a cut by 重新发送 below it, does not draw it anew, and a run that is new in its
+  // place starts as new.
+  const runs = toolRuns(items.map(runKind))
+  const runAt = new Map(runs.map((run) => [run.start, run]))
+  const inRun = new Set(runs.flatMap((run) => Array.from({ length: run.end - run.start - 1 }, (_, k) => run.start + 1 + k)))
+  const runKey = new Map<number, string>()
+  const runsInTurn = new Map<number, number>()
+  for (const run of runs) {
+    const turn = turnOf[run.start]
+    const place = runsInTurn.get(turn) ?? 0
+    runsInTurn.set(turn, place + 1)
+    const first = items[run.start]
+    runKey.set(run.start, `tools-${turn}-${place}-${first.kind === 'tool' ? first.call.id : ''}`)
+  }
 
   /** One item as it is drawn, with the moment a message of the person was sent under it. */
-  const draw = (item: Item, faded: boolean): ReactNode => {
+  const draw = (item: Item, faded: boolean, index: number): ReactNode => {
     const pale = faded ? ' faded' : ''
     if (item.kind === 'mark') return <MarkLine mark={item.mark} workspace={workspace} faded={faded} />
     if (item.kind === 'merge') return <MergeLine record={item.record} now={now} focus={mergeFocus?.id === item.record.id ? mergeFocus.n : 0} faded={faded} onUndo={onUndoMerge} />
     if (item.kind === 'user') {
+      const turn = turnAt[index]
+      const later = turns - turn
+      const head = (
+        <>
+          {item.skill && <span className="chip chip-block">Skill · {item.skill}</span>}
+          {item.attachments && <AttachmentRow files={item.attachments} sent onOpen={onOpenFile} />}
+        </>
+      )
+      // The box and the question go once the message went; a message that could not go keeps what was written.
+      const again = (text: string): void => {
+        if (!onAgain({ turn, said: item.text }, text, item)) return
+        setEditing(null)
+        setAsking(null)
+      }
+      // A message that went into a summary while it was being changed keeps its box, with what was written, to be given up.
+      if (editing === turn) {
+        return (
+          <EditMessage
+            text={item.text}
+            head={head}
+            hasFiles={Boolean(item.attachments?.length)}
+            later={later}
+            enter={enterKey}
+            busy={busy}
+            summed={faded}
+            onCancel={() => {
+              setEditing(null)
+              setBackTo({ turn, act: 'edit' })
+            }}
+            onSend={again}
+          />
+        )
+      }
       return (
         <>
           {/* `data-turn`: where a turn begins, for the rail of the turns (TurnRail.tsx). */}
           <div className={`msg msg-user${pale}`} data-turn="">
-            {item.skill && <span className="chip chip-block">Skill · {item.skill}</span>}
-            {item.attachments && <AttachmentRow files={item.attachments} sent />}
-            {item.text}
+            {head}
+            {item.text && <LongMessage text={item.text} />}
           </div>
-          {item.at !== undefined && <MessageTime at={item.at} now={now} sent plain={item.plain} faded={faded} />}
+          {/* A message kept before times were written down has the row all the same, for its buttons. */}
+          <MessageTime
+            at={item.at}
+            now={now}
+            sent
+            plain={item.plain}
+            faded={faded}
+            actions={
+              <SentActions
+                turn={turn}
+                text={item.text}
+                // Not while the conversation is at work, nor above a summary, which would have to go with it.
+                mayAgain={!busy && !faded}
+                onAgain={() => (later > 0 ? setAsking(turn) : again(item.text))}
+                onEdit={() => {
+                  setAsking(null)
+                  setEditing(turn)
+                }}
+              />
+            }
+          />
+          {asking === turn && !busy && !faded && (
+            <AskAgain
+              later={later}
+              onGo={() => again(item.text)}
+              onCancel={() => {
+                setAsking(null)
+                setBackTo({ turn, act: 'again' })
+              }}
+            />
+          )}
         </>
       )
     }
     if (item.kind === 'assistant') {
       return (
         <div className={`msg msg-assistant${pale}`}>
-          {item.reasoning && (
-            <details className="reasoning" open={item.open && !item.text}>
-              <summary>思考过程</summary>
-              <div className="reasoning-body">{item.reasoning}</div>
-            </details>
-          )}
+          {item.reasoning && <Reasoning item={item} />}
           {item.text && <AnswerText text={item.text} workspace={workspace} />}
         </div>
       )
     }
     if (item.kind === 'tool') return <ToolCard item={item} faded={faded} />
     if (item.kind === 'web') return <WebCard item={item} faded={faded} workspace={workspace} />
+    // What a plugin wrote (GitHub issue #3): under its name and the plugin's, never in the person's place.
+    if (item.kind === 'plugin') {
+      return (
+        <>
+          <div className={`msg msg-plugin${pale}`}>
+            <div className="msg-plugin-who">
+              <span className="msg-plugin-name">{item.name}</span>
+              <span className="msg-plugin-from" data-tip={ui('这条消息是插件写进对话的，不是你发的，也不是模型的回答')}>
+                {uiNodes('插件：{0}', item.plugin)}
+              </span>
+            </div>
+            <AnswerText text={item.text} workspace={workspace} />
+          </div>
+          <MessageTime at={item.at} now={now} written faded={faded} />
+        </>
+      )
+    }
     if (item.kind === 'notice') {
       return (
         <Notice className={`msg${pale}`} role="status">
@@ -478,21 +696,21 @@ function Transcript({
     }
     // Whose request it was: several ChatGPT accounts can be signed in, and the way out is that account's.
     const account = item.provider ? providers.find((p) => p.id === item.provider)?.account?.email : undefined
-    const whose = account ? `账号 ${account}：` : ''
+    const whose = account ? ui('账号 {0}：', account) : ''
     if (item.hint === 'chatgpt-usage') {
       return (
-        <ErrorNotice title="ChatGPT 套餐：已达到用量上限" text={`${whose}请到 ChatGPT 的设置里查看你的套餐用量，或者给这个应用设置的用量上限。`} detail={item.message}>
+        <ErrorNotice title={ui('ChatGPT 套餐：已达到用量上限')} text={ui('{0}请到 ChatGPT 的设置里查看你的套餐用量，或者给这个应用设置的用量上限。', whose)} detail={item.message}>
           <a className="btn btn-primary" href={CHATGPT_USAGE_URL} target="_blank" rel="noreferrer">
-            管理用量
+            {ui('管理用量')}
           </a>
         </ErrorNotice>
       )
     }
     if (item.hint === 'chatgpt-sign-in') {
       return (
-        <ErrorNotice title="ChatGPT 登录已失效" text={`${whose}需要重新用 ChatGPT 登录，才能继续使用套餐额度。`} detail={item.message}>
+        <ErrorNotice title={ui('ChatGPT 登录已失效')} text={ui('{0}需要重新用 ChatGPT 登录，才能继续使用套餐额度。', whose)} detail={item.message}>
           <button className="btn btn-primary" onClick={onOpenSettings}>
-            打开设置重新登录
+            {ui('打开设置重新登录')}
           </button>
         </ErrorNotice>
       )
@@ -507,13 +725,37 @@ function Transcript({
   return (
     <>
       {items.map((item, index) => {
+        if (inRun.has(index)) return null
         const faded = index < from
+        const run = runAt.get(index)
+        if (run) {
+          const members = items.slice(run.start, run.end).filter((one): one is RunItem => one.kind === 'tool' || one.kind === 'assistant')
+          // A turn that ends on a call of the group has its time after the whole group.
+          let ended: number | undefined
+          for (let at = run.start; at < run.end && ended === undefined; at++) ended = ends.get(at)
+          // Where in the group that turn ends: its 复制 takes what the model wrote in it up to there, as below.
+          let endAt = run.start
+          while (endAt < run.end - 1 && !ends.has(endAt)) endAt++
+          return (
+            <Fragment key={runKey.get(run.start)}>
+              <ToolGroup items={members} faded={faded} live={running && turnOf[index] === turns} />
+              {ended !== undefined && (
+                <MessageTime at={ended} now={now} done faded={faded} actions={hasAnswer(items, endAt) ? <ReplyActions answer={() => answerOf(items, endAt)} /> : undefined} />
+              )}
+            </Fragment>
+          )
+        }
         const finished = ends.get(index)
         return (
-          <Fragment key={index}>
-            {draw(item, faded)}
+          // A message of the person goes by its turn: a summary put in above it (a compaction) does
+          // not draw it anew, and the box it is being changed in keeps what was written there.
+          <Fragment key={item.kind === 'user' ? `turn-${turnAt[index]}` : index}>
+            {draw(item, faded, index)}
             {/* Where a turn ends: when the model had finished the last thing it wrote in it. */}
-            {finished !== undefined && <MessageTime at={finished} now={now} faded={faded} />}
+            {/* With 复制 of what the model wrote in the turn, where it wrote words: put together when pressed. */}
+            {finished !== undefined && (
+              <MessageTime at={finished} now={now} done faded={faded} actions={hasAnswer(items, index) ? <ReplyActions answer={() => answerOf(items, index)} /> : undefined} />
+            )}
           </Fragment>
         )
       })}
@@ -526,27 +768,27 @@ function PermissionBar({
   workspace,
   onDecide
 }: {
-  call: ToolCall
+  call: PermissionCall
   /** The folder of the conversation that asks: where its files are, and where a command runs. */
   workspace: string
   onDecide: (decision: PermissionDecision) => void
 }) {
   // A note that looks sensitive is asked about in the memory's own words (MemoryNotice.tsx).
   if (isSensitiveMemoryCall(call)) return <MemorySensitiveBar call={call} onDecide={onDecide} />
-  const label = TOOL_LABELS[call.name]
+  const label = TOOL_LABELS[call.name] ?? MEMORY_TOOL_LABELS[call.name]
   const runsCommands = runsOnItsOwnTarget(call, workspace)
   return (
-    <div className="permission" role="alertdialog" aria-label="权限确认">
-      <div className="permission-title">{label ? `允许${label}？` : `允许调用工具 ${call.name}？`}</div>
+    <div className="permission" role="alertdialog" aria-label={ui('权限确认')}>
+      <div className="permission-title">{label ? ui('允许{0}？', label) : ui('允许调用工具 {0}？', call.name)}</div>
       <div className="hint" data-tip={workspace}>
-        工作文件夹：{workspace || '（未选择）'}
+        {uiNodes('工作文件夹：{0}', workspace || ui('（未选择）'))}
       </div>
       {hidesCharacters(call) && (
-        <Notice role="alert">这次调用里有看不见的字符，已用红框标出。显示出来的内容可能和实际执行的不一样，看清楚再决定。</Notice>
+        <Notice role="alert">{ui('这次调用里有看不见的字符，已用红框标出。显示出来的内容可能和实际执行的不一样，看清楚再决定。')}</Notice>
       )}
       {runsCommands && (
         <Notice role="status">
-          要改的文件在 {runsCommands} 文件夹里。git 和编辑器会自己运行这类文件夹里写的命令（编辑器打开文件夹时就会运行 git），所以这类改动在“工作区内修改”模式下也会先问你。
+          {uiNodes('要改的文件在 {0} 文件夹里。git 和编辑器会自己运行这类文件夹里写的命令（编辑器打开文件夹时就会运行 git），所以这类改动在“工作区内修改”模式下也会先问你。', runsCommands)}
         </Notice>
       )}
       <div className="permission-body">
@@ -554,14 +796,14 @@ function PermissionBar({
       </div>
       <div className="permission-actions">
         <button className="btn btn-primary" onClick={() => onDecide('allow')}>
-          允许
+          {ui('允许')}
         </button>
         {/* What it lets through is said on it: every later call of this kind in this conversation, until the app starts again. */}
-        <button className="btn" onClick={() => onDecide('always')} data-tip="这个对话里之后同类的调用都直接放行，重启应用后恢复询问。">
-          {`本次会话不再询问「${label ?? call.name}」`}
+        <button className="btn" onClick={() => onDecide('always')} data-tip={ui('这个对话里之后同类的调用都直接放行，重启应用后恢复询问。')}>
+          {ui('本次会话不再询问「{0}」', label ?? call.name)}
         </button>
         <button className="btn" onClick={() => onDecide('deny')}>
-          拒绝
+          {ui('拒绝')}
         </button>
       </div>
     </div>
@@ -576,18 +818,28 @@ function PermissionBar({
 function PromptButton({ settings, onOpen }: { settings: Settings | null; onOpen: () => void }) {
   /** What the person wrote for the models of the provider in use, if anything. */
   const prompt = settings?.providers.find((p) => p.id === settings.activeProviderId)?.prompt
-  const text = !prompt ? '提示词：给当前模型服务写一段固定的要求' : prompt.replace ? '提示词：已设置，替换了内置提示' : '提示词：已设置，加在内置提示后面'
+  const text = !prompt ? ui('提示词：给当前模型服务写一段固定的要求') : prompt.replace ? ui('提示词：已设置，替换了内置提示') : ui('提示词：已设置，加在内置提示后面')
   return (
     // Does not wait for a folder or a model: what it sets counts from the next message, whenever that is.
     <button type="button" className="btn btn-small" aria-haspopup="dialog" aria-label={text} data-tip={text} data-set={prompt ? '' : undefined} disabled={!settings} onClick={onOpen}>
       <PromptIcon />
-      <span>提示词</span>
+      <span>{ui('提示词')}</span>
     </button>
   )
 }
 
 export function App() {
   const [settings, setSettings] = useState<Settings | null>(null)
+  const uiLanguage = settings?.uiLanguage ?? DEFAULT_UI_LANGUAGE
+  useUiLanguage()
+  useLayoutEffect(() => {
+    selectUiLanguage(uiLanguage)
+    document.documentElement.lang = uiLanguage
+  }, [uiLanguage])
+  useTextLook(settings?.textLook)
+  /** The settings as they are now, for what reads them after waiting on something (`openSession`). */
+  const settingsRef = useRef<Settings | null>(null)
+  settingsRef.current = settings
   const [modelInfo, setModelInfo] = useState<ModelInfo | null>(null)
   /** Counts saves made on the settings page. */
   const [saves, setSaves] = useState(0)
@@ -597,6 +849,9 @@ export function App() {
   const [memoryFocus, setMemoryFocus] = useState<{ id: string; scope: MemoryScope; workspace?: string } | null>(null)
   /** The person's own prompt for the provider in use is being edited. */
   const [showPrompt, setShowPrompt] = useState(false)
+  /** A picture or a text file of a message of the person's, looked at in the window (AttachmentViewer.tsx). */
+  const [viewing, setViewing] = useState<ImageAttachment | TextAttachment | null>(null)
+  const closeViewer = useCallback(() => setViewing(null), [])
   /** The note shown once, after the first sign-in with ChatGPT plan usage. */
   const [welcome, setWelcome] = useState(false)
   const [sessions, setSessions] = useState<SessionSummary[]>([])
@@ -608,11 +863,19 @@ export function App() {
   const modeRef = useRef(mode)
   modeRef.current = mode
   /**
-   * The folder a new chat is about to be in that the app has not been in before, while the person
-   * is asked whether a model may read it. `entered`: the chat is in it already (it was the folder
-   * used last), so a no has to take the chat out of it again.
+   * The folder the person is asked about: may a model read it, where it leads now (`askTrust`)?
+   * `told` is how it stands with the folder. `sending`: a message waits for the answer, in a
+   * conversation with that permission mode.
    */
-  const [trust, setTrust] = useState<{ folder: string; entered?: true } | null>(null)
+  const [trust, setTrust] = useState<{ folder: string; told: FolderTrust; sending?: PermissionMode; answer: (yes: boolean) => void } | null>(null)
+  /** That question, until it is answered: the next one waits for it. */
+  const asking = useRef<Promise<unknown> | null>(null)
+  /** Counts the folders chosen for a new chat: of two chosen one right after the other, only the last is entered (`chooseWorkspace`). */
+  const choices = useRef(0)
+  /** How often the person said yes to a folder: what was turned down before is asked again then. */
+  const trustCount = useTrustCount()
+  /** The last message that was not sent after all, for the message box to take back. */
+  const [returned, setReturned] = useState<Returned | null>(null)
   /**
    * The worktree the conversation on the page works in (shared/worktree.ts), and how it stands
    * against the main folder: asked for when the conversation is opened, when a turn of it ends,
@@ -634,9 +897,11 @@ export function App() {
   const [mergeFocus, setMergeFocus] = useState<{ id: string; n: number } | null>(null)
   /**
    * The conversation being deleted whose worktree keeps it from going unasked, while the person is
-   * asked about that: work that was not merged, files left in what was a worktree, or their own lock.
+   * asked about that: work that was not merged, files left in what was a worktree, their own lock,
+   * or that nobody can tell what it holds. For that last one, also a whole workspace, with the
+   * conversations that go with it.
    */
-  const [discard, setDiscard] = useState<{ id: string; name: string; kept: Kept } | null>(null)
+  const [discard, setDiscard] = useState<{ id: string; name: string; kept: Kept } | { folder: string; ids: string[]; kept: Exclude<WorkspaceRemoval, { kind: 'removed' }> } | null>(null)
   /**
    * What the page holds of each conversation: the one on show, and every other that is at work
    * (views.ts). Several can be at work at once, and each goes on being followed while another is
@@ -663,13 +928,17 @@ export function App() {
    * session whether that is on the page or not: going back to the session shows it again, and a
    * question is never shown with another session's conversation.
    */
-  const [prompts, setPrompts] = useState<Record<string, { id: string; call: ToolCall }>>({})
+  const [prompts, setPrompts] = useState<Record<string, { id: string; call: PermissionCall }>>({})
   const permission = sessionId ? (prompts[sessionId] ?? null) : null
 
   // The components of plugins are told which conversation is on the page, and which model it talks to.
   useAnnouncePlace(sessionId, workspace, running, settings)
   // A newer build that a look of the app's own finds is said in the corner of the window.
   useUpdateNotice()
+  // So is what failed in the main process where nobody caught it, in a plugin or in the app itself.
+  useUncaught(() => setPage('plugins'))
+  // And which of the app's own files cannot be read for now, or were broken.
+  useOwnFileNotices()
   /** What is known about newer builds: while one is out, the way to it stands beside the settings at the foot of the sidebar. */
   const updates = useUpdates()
   /** The section of the settings the person was sent to. Forgotten when they leave the settings, so that the next visit starts where it always does. */
@@ -680,12 +949,18 @@ export function App() {
 
   // The event listener is registered once, so it reads the current session through a ref.
   const sessionRef = useRef<string | null>(null)
+  /** Counts the conversations asked to be opened: of two pressed one right after the other, only the last is opened (`openSession`). */
+  const openings = useRef(0)
   /** The sessions other than the one on the page that were heard to be at work, until their turn ends. */
   const elsewhere = useRef(new Set<string>())
   const scrollRef = useRef<HTMLDivElement>(null)
   const stickToBottom = useRef(true)
   /** Where the conversation was scrolled to when last looked at, to tell the person moving up from the conversation growing. */
   const lastTop = useRef(0)
+  // Which saved conversation is open, for the plugins that write into the one open (plugin-chat.ts).
+  useEffect(() => {
+    api.pageConversation(sessionId)
+  }, [sessionId])
 
   /** Brings the end of the conversation into view, unless the person has moved away from it. */
   const keepEndInView = useCallback((): void => {
@@ -696,8 +971,10 @@ export function App() {
   }, [])
 
   const refreshSessions = useCallback(() => {
-    void api.listSessions().then(setSessions)
+    // Where it cannot be had, the list on the page stays.
+    api.listSessions().then(setSessions, (err: unknown) => console.error('[sessions]', errorText(err)))
   }, [])
+  useEffect(() => api.onSessionsChanged(refreshSessions), [refreshSessions])
 
   /** Asks how the worktree of a conversation stands. What comes back for a conversation the page has left by then is dropped. */
   const refreshTree = useCallback((id: string): void => {
@@ -719,37 +996,35 @@ export function App() {
   const showMergeRef = useRef<(id: string, mergeId: string) => void>(() => {})
   const undoMergeRef = useRef<(id: string, record: MergeRecord) => Promise<void>>(async () => {})
 
+  const first = useFirstSettings((s) => {
+    setSettings(s)
+    // Nothing can be sent yet: the settings are where that is put right.
+    if (!s.ready) setPage('settings')
+  })
+
   useEffect(() => {
-    void api.getSettings().then((s) => {
-      setSettings(s)
-      // Nothing can be sent yet: the settings are where that is put right.
-      if (!s.ready) setPage('settings')
-    })
     refreshSessions()
     return api.onEvent(({ sessionId: id, event }) => {
       // A conversation was given the name the model wrote for it: nothing of a turn, and the list is all that shows it.
       if (event.type === 'titled') return refreshSessions()
+      // A plugin wrote into a conversation (GitHub issue #3), which is nothing of a turn either: the
+      // list puts it among the latest, and a view the page holds of it shows the message (views.ts).
+      if (event.type === 'plugin_message') {
+        refreshSessions()
+        dispatchViews({ type: 'event', key: id, event, onPage: id === sessionRef.current })
+        return
+      }
       // The switch was taken back for the model, whichever session found out; the page shows it at once.
       if (event.type === 'notice' && event.code === 'fast-mode-refused') setSettings((s) => (s ? { ...s, fastMode: false } : s))
       // So was a level of thinking the service would not take. What the model is at now depends on
       // the model, and it may not be the one in use any more: the settings are read again.
       if (event.type === 'notice' && event.code === 'effort-refused') void api.getSettings().then(setSettings)
       // A question is kept with the session that asked it, and goes when that session's turn ends.
+      // Where it is not on show, a notice in the corner names it (the effect after `openSession`).
       if (event.type === 'permission_request') {
         setPrompts((all) => ({ ...all, [id]: { id: event.id, call: event.call } }))
-        if (id !== sessionRef.current) {
-          // A session started elsewhere than on this page: it is put in the list, if it is not there yet, and named in a notice.
-          const tell = (title?: string): void => {
-            notify({ key: `permission:${id}`, title: '有对话在等你确认', text: `${title ? `「${title}」` : '另一个对话'}要调用一个需要你允许的工具，打开它就能看到。` })
-          }
-          api.listSessions().then(
-            (list) => {
-              setSessions(list)
-              tell(list.find((s) => s.id === id)?.title)
-            },
-            () => tell()
-          )
-        }
+        // A session started elsewhere than on this page is put in the list, if it is not there yet, so that the notice can name it.
+        if (id !== sessionRef.current) refreshSessions()
       }
       if (event.type === 'turn_end') {
         setPrompts(({ [id]: _ended, ...rest }) => rest)
@@ -760,15 +1035,15 @@ export function App() {
       // said in the corner whichever conversation is on show, with the way to look at it and to take it back.
       if (event.type === 'merged') {
         const { record } = event
-        notify({
+        notify(() => ({
           kind: 'success',
-          title: `已合并到 ${record.target}`,
-          text: `来自 worktree ${event.name}：${record.fileCount} 个文件，${record.commits} 个提交`,
+          title: ui('已合并到 {0}', record.target),
+          text: ui('来自 worktree {0}：{1} 个文件，{2} 个提交', event.name, record.fileCount, record.commits),
           actions: [
-            { label: '查看', run: () => showMergeRef.current(id, record.id) },
-            { label: '撤回', run: () => void undoMergeRef.current(id, record) }
+            { label: ui('查看'), run: () => showMergeRef.current(id, record.id) },
+            { label: ui('撤回'), run: () => void undoMergeRef.current(id, record) }
           ]
-        })
+        }))
       }
       // How the worktree of the conversation on show stands may have changed with any of these.
       if ((event.type === 'turn_end' || event.type === 'merged' || event.type === 'merge_undone') && id === sessionRef.current) refreshTree(id)
@@ -789,10 +1064,14 @@ export function App() {
         // A turn the page did not follow from its start may show with gaps: the conversation is
         // read from its file, now that it is whole there. Not if the person has sent again meanwhile.
         if (viewsRef.current[id]?.partial) {
-          void api.loadSession(id).then((session) => {
-            if (!session || sessionRef.current !== id || viewsRef.current[id]?.running) return
-            dispatchViews({ type: 'opened', id, items: itemsFromSession(session), stats: session.stats ?? null, running: false })
-          })
+          api.loadSession(id).then(
+            (session) => {
+              if (!session || sessionRef.current !== id || viewsRef.current[id]?.running) return
+              dispatchViews({ type: 'opened', id, items: itemsFromSession(session), stats: session.stats ?? null, running: false })
+            },
+            // It shows as it was followed, then.
+            () => {}
+          )
         }
       }
       // The sign-in was given up behind the page's back; what it shows about it is out of date.
@@ -804,7 +1083,8 @@ export function App() {
   }, [refreshSessions, refreshTree])
 
   // What the folder of a new chat is to git: asked when the folder changes, and when the person's
-  // yes to git in a repository does. Not for a conversation that has begun: where it works is settled.
+  // yes to a folder, or to git in a repository, does. Not for a conversation that has begun: where
+  // it works is settled.
   const gitRepos = settings?.gitRepos
   useEffect(() => {
     if (sessionId || !workspace) {
@@ -819,16 +1099,16 @@ export function App() {
     return () => {
       current = false
     }
-  }, [sessionId, workspace, gitRepos])
+  }, [sessionId, workspace, gitRepos, trustCount])
   // A new chat, or another folder for it, starts with the switch off.
   useEffect(() => setTree({ on: false, name: '' }), [draft, workspace])
 
-  // How the worktree of the conversation on show stands.
+  // How the worktree of the conversation on show stands. Asked again once the person has said yes to a folder, which may be its repository.
   useEffect(() => {
     setTreeState(null)
     setTreeProblem('')
     if (sessionId && worktree) refreshTree(sessionId)
-  }, [sessionId, worktree, refreshTree])
+  }, [sessionId, worktree, refreshTree, trustCount])
 
   // The welcome note sits on top of everything, so Escape closes it and nothing underneath.
   useEffect(() => {
@@ -873,7 +1153,18 @@ export function App() {
   const openSession = async (id: string): Promise<void> => {
     // A question this session asked is answered on its page, which is about to show.
     toasts.dismissKey(`permission:${id}`)
-    const session = await api.loadSession(id)
+    toasts.dismissKey(NOT_OPENED)
+    const opening = ++openings.current
+    let session: Session | null
+    try {
+      session = await api.loadSession(id)
+    } catch (err) {
+      // It is there, and what is on the page stays.
+      if (opening === openings.current) notify(() => ({ kind: 'error', key: NOT_OPENED, title: ui('没有打开这个对话'), text: errorText(err) }))
+      return
+    }
+    // Another conversation was asked for while this one was read: that one is opened, and nothing of this one is.
+    if (opening !== openings.current) return
     if (!session) return refreshSessions()
     leave(id)
     sessionRef.current = id
@@ -882,6 +1173,17 @@ export function App() {
     setWorkspace(session.workspace)
     setWorktree(session.worktree ?? null)
     setMode(modesAtWork.current.get(id) ?? session.permissionMode ?? DEFAULT_PERMISSION_MODE)
+    // It goes on with the model it was last sent to, or picked in since (GitHub issue #2), where that is still to be had.
+    // Asked for even where it is in use: the switch of a conversation opened a moment before may be on its way.
+    const known = settingsRef.current
+    const resume = known ? modelToResume(session, known) : null
+    if (resume) {
+      api.resumeModel(resume).then(
+        (now) => setSettings(now),
+        // Gone just then (removed): the model in use stays, which is all there is to say.
+        () => {}
+      )
+    }
     stickToBottom.current = true
     // Where the conversation before this one was scrolled to says nothing about this one.
     lastTop.current = 0
@@ -897,8 +1199,81 @@ export function App() {
     }
   }
 
-  /** Whether the person said a model may read a folder. Unknown, and taken for yes, until the settings have been read. */
+  /**
+   * A question of the model's is shown in its own conversation only. Wherever else the person is,
+   * in another conversation or on a page such as 设置, a notice in the corner names each conversation
+   * that waits: in the blue of something to know (the person's choice), staying until that
+   * conversation is opened or its question is gone, and opening it with one press. One closed by
+   * hand comes back only once the person has been to that conversation and left it again while it
+   * still waits.
+   */
+  const toldWaiting = useRef(new Map<string, string | undefined>())
+  const openSessionRef = useRef(openSession)
+  openSessionRef.current = openSession
+  useEffect(() => {
+    const onShow = page === 'chat' ? sessionId : null
+    const waiting = new Map<string, string | undefined>()
+    for (const id of Object.keys(prompts)) if (id !== onShow) waiting.set(id, sessions.find((s) => s.id === id)?.title)
+    for (const [id, title] of waiting) {
+      // Told already, by the name it has: nothing new to say. A name learnt since is said anew in its place.
+      if (toldWaiting.current.has(id) && toldWaiting.current.get(id) === title) continue
+      toldWaiting.current.set(id, title)
+      notify(() => ({
+        kind: 'info',
+        sticky: true,
+        key: `permission:${id}`,
+        title: ui('有对话在等你确认'),
+        text: ui('{0}要调用一个需要你允许的工具，打开它就能看到。', title ? ui('「{0}」', title) : ui('另一个对话')),
+        // The conversation on show before a page was opened is gone back to as it is; another one is opened.
+        actions: [{ label: ui('打开对话'), run: () => (id === sessionRef.current ? setPage('chat') : void openSessionRef.current(id)) }]
+      }))
+    }
+    for (const id of [...toldWaiting.current.keys()]) {
+      if (waiting.has(id)) continue
+      toldWaiting.current.delete(id)
+      toasts.dismissKey(`permission:${id}`)
+    }
+  }, [prompts, sessionId, page, sessions])
+
+  /**
+   * Whether the person said a model may read a folder, as far as its path tells. Where it leads now
+   * is for the main process to say (`askTrust`). Unknown, and taken for yes, until the settings
+   * have been read.
+   */
   const trusted = (dir: string): boolean => !settings || settings.trustedFolders.some((known) => folderKey(known, isWindows) === folderKey(dir, isWindows))
+
+  /**
+   * Has the person say whether a model may read a folder, unless they said yes to it and it leads
+   * where it did then. Resolves with whether they say yes, once that is written down. `sending` is
+   * for a message that waits for it. `wanted` says whether the answer is still of use: where it is
+   * not by the time they would be asked, they are not.
+   */
+  const askTrust = async (folder: string, { sending, wanted }: { sending?: PermissionMode; wanted?: () => boolean } = {}): Promise<boolean> => {
+    let told = await api.folderTrust(folder)
+    // One question at a time. What they say to the one that is up may be the answer to this one.
+    while (asking.current) {
+      await asking.current
+      told = await api.folderTrust(folder)
+    }
+    if (told.kind === 'trusted') return true
+    if (wanted && !wanted()) return false
+    const answered = new Promise<boolean>((resolve) => {
+      setTrust({
+        folder,
+        told,
+        ...(sending ? { sending } : {}),
+        answer: (yes) => {
+          // Only the first answer counts. A later one would close the question that came up since, which nobody could answer then.
+          if (asking.current !== answered) return
+          asking.current = null
+          setTrust(null)
+          resolve(yes)
+        }
+      })
+    })
+    asking.current = answered
+    return answered
+  }
 
   /** Makes a folder the one the chat on the page is in, and the one a new chat starts in. */
   const enterWorkspace = (dir: string): void => {
@@ -910,44 +1285,67 @@ export function App() {
     }
   }
 
-  /** A folder was chosen for a new chat. One the app has not been in before is asked about first. */
-  const chooseWorkspace = (dir: string): void => {
-    if (trusted(dir)) enterWorkspace(dir)
-    else setTrust({ folder: dir })
+  /** Takes the new chat on the page out of its folder, which the person said no to. */
+  const leaveWorkspace = (): void => {
+    setWorkspace('')
+    try {
+      localStorage.removeItem(LAST_WORKSPACE_KEY)
+    } catch {
+      // Nothing else depends on it.
+    }
   }
 
-  // A new chat starts in the folder used last. Should that be one the person never said yes to
-  // (the settings were changed by hand, or the workspace was taken out of the app), it is asked
-  // about like any other, and a no leaves the chat without a folder.
-  const unasked = !sessionId && Boolean(workspace) && !trust && !trusted(workspace)
-  useEffect(() => {
-    if (unasked) setTrust({ folder: workspace, entered: true })
-  }, [unasked, workspace])
+  /**
+   * A folder was chosen for a new chat. It goes in there once it is sure that the person says yes
+   * to it, where it leads now; on their no it stays where it was. `key` is the chat it is chosen for.
+   */
+  const chooseWorkspace = (dir: string, key: string = pageKeyRef.current): void => {
+    const choice = ++choices.current
+    const wanted = (): boolean => choice === choices.current && key === pageKeyRef.current
+    askTrust(dir, { wanted }).then(
+      (yes) => {
+        if (yes && wanted()) enterWorkspace(dir)
+      },
+      (err: unknown) => notify(() => ({ kind: 'error', title: ui('没有选择这个文件夹'), text: errorText(err) }))
+    )
+  }
 
-  /** The person's yes to the folder they are asked about. */
+  // A new chat starts in the folder used last, or in that of the workspace it was started in. Should
+  // that be one the person never said yes to (the settings were changed by hand, or the workspace
+  // was taken out of the app), or one that leads somewhere else by now, it is asked about like any
+  // other, and a no leaves the chat without a folder.
+  // It is looked at when the chat begins, and when it goes into another folder. The main process
+  // looks at it again with every message.
+  const known = Boolean(settings)
+  useEffect(() => {
+    if (sessionId || !workspace || !known) return
+    let current = true
+    const wanted = (): boolean => current
+    askTrust(workspace, { wanted }).then(
+      (yes) => {
+        if (!yes && current) leaveWorkspace()
+      },
+      // It is asked about again as the first message is sent.
+      () => {}
+    )
+    return () => {
+      current = false
+    }
+  }, [sessionId, draft, workspace, known])
+
+  /** The person's yes to the folder they are asked about, where they were shown that it leads. */
   const trustFolder = async (): Promise<void> => {
     if (!trust) return
-    const saved = await api.trustFolder(trust.folder)
-    setSettings(saved)
-    enterWorkspace(trust.folder)
-    setTrust(null)
-  }
-
-  /** Their no. A chat that was already in the folder is taken out of it; otherwise it stays where it was. */
-  const distrustFolder = (): void => {
-    if (trust?.entered) {
-      setWorkspace('')
-      try {
-        localStorage.removeItem(LAST_WORKSPACE_KEY)
-      } catch {
-        // Nothing else depends on it.
-      }
-    }
-    setTrust(null)
+    const { folder, told, answer } = trust
+    setSettings(await api.trustFolder(folder, told.kind === 'ask' ? told.leads : undefined))
+    folderTrusted()
+    answer(true)
   }
 
   /** Starts an empty chat: in the given folder, or else in the one used last. */
   const newChat = (dir?: string): void => {
+    // A conversation asked for a moment before, and still being read, is not opened over the new chat.
+    openings.current += 1
     const key = draftKey(++drafts.current)
     leave(key)
     dispatchViews({ type: 'draft', key })
@@ -959,20 +1357,29 @@ export function App() {
     setWorktree(null)
     // What a conversation was allowed is not carried over to the next one.
     setMode(DEFAULT_PERMISSION_MODE)
+    // Nor is the model it went on with: a new chat has the one picked last.
+    api.resumeModel(null).then(setSettings, (err) => {
+      sayFailure(err, complain)
+    })
     if (dir && trusted(dir)) enterWorkspace(dir)
     else {
       // Not the folder of the conversation that was on the page: a new chat is in the one used last, until another is said yes to.
       setWorkspace(readLastWorkspace())
-      if (dir) setTrust({ folder: dir })
+      if (dir) chooseWorkspace(dir, key)
     }
   }
 
-  /** Deletes a conversation whose worktree, if it had one, is gone or has nothing of its own. */
-  const finishRemove = async (id: string): Promise<void> => {
-    await api.deleteSession(id)
+  /**
+   * Deletes a conversation whose worktree, if it had one, is gone or has nothing of its own. With
+   * `leaveWorktree`, the person said yes to deleting it alone, as its worktree cannot be looked at.
+   */
+  const finishRemove = async (id: string, leaveWorktree = false): Promise<void> => {
+    const left = await api.deleteSession(id, { leaveWorktree })
     if (id === sessionId) newChat()
     dispatchViews({ type: 'dropped', key: id })
     refreshSessions()
+    // Not what is expected of a deletion: it stays until it has been read.
+    if (left) notify(() => ({ sticky: true, ...leftNotice([left]) }))
   }
 
   /**
@@ -983,9 +1390,9 @@ export function App() {
   const notAllowedNotice = (id: string, name: string): ToastInput => ({
     kind: 'warning',
     sticky: true,
-    title: '没有删除：这个仓库里现在不能运行 git',
+    title: ui('没有删除：这个仓库里现在不能运行 git'),
     text: notAllowedText(name),
-    actions: [{ label: '打开会话', run: () => void openSession(id) }]
+    actions: [{ label: ui('打开会话'), run: () => void openSession(id) }]
   })
 
   const removeSession = async (id: string): Promise<void> => {
@@ -995,30 +1402,39 @@ export function App() {
     if (!tree) return finishRemove(id)
     try {
       const gone = await worktreesApi.remove(id)
-      // Locked by the person themselves, it is asked about as well: their word that it stays, until they say otherwise here.
-      if (gone.kind === 'unmerged' || gone.kind === 'left' || gone.kind === 'locked') return setDiscard({ id, name: tree.name, kept: gone })
-      if (gone.kind === 'not-allowed') return void notify(notAllowedNotice(id, tree.name))
+      if (gone.kind === 'not-allowed') return void notify(() => notAllowedNotice(id, tree.name))
+      // Whatever else keeps it is asked about (`Kept`): work in it, the person's own lock, or that
+      // nobody can tell. Not that another conversation works in it: it stays then, and that is said
+      // once the conversation is deleted.
+      if (gone.kind !== 'removed' && gone.kind !== 'used') return setDiscard({ id, name: tree.name, kept: gone })
       await finishRemove(id)
     } catch (err) {
       // What git said can be long, a whole path among it: it is said in the corner, where there is room for it.
-      notify({ kind: 'error', title: '没有删除这个会话', text: errorText(err) })
+      notify(() => ({ kind: 'error', title: ui('没有删除这个会话'), text: errorText(err) }))
     }
   }
 
   /**
-   * The person's yes to that question. The question stays open until the conversation is gone:
-   * what goes wrong on the way is said in it (`DiscardDialog`).
+   * The person's yes to that question. The question stays open until what they were asked about is
+   * gone: what goes wrong on the way is said in it (`DiscardDialog`).
    */
   const discardAndRemove = async (): Promise<void> => {
     if (!discard) return
-    const { id, name } = discard
-    const gone = await worktreesApi.remove(id, { discard: true })
-    if (gone.kind === 'not-allowed') {
-      setDiscard(null)
-      notify(notAllowedNotice(id, name))
-      return
+    if ('folder' in discard) await removeWorkspace(discard.folder, discard.ids, true)
+    // Their yes is to deleting the conversation alone: it is not passed on as one to throwing work away.
+    else if (discard.kept.kind === 'unchecked') await finishRemove(discard.id, true)
+    else {
+      const { id, name } = discard
+      const gone = await worktreesApi.remove(id, { discard: true })
+      if (gone.kind === 'not-allowed') {
+        setDiscard(null)
+        notify(() => notAllowedNotice(id, name))
+        return
+      }
+      // It could be looked at when they were asked, and now it cannot. That is another question.
+      if (gone.kind === 'unchecked') return setDiscard({ id, name, kept: gone })
+      await finishRemove(id)
     }
-    await finishRemove(id)
     setDiscard(null)
   }
 
@@ -1032,11 +1448,23 @@ export function App() {
     refreshSessions()
   }
 
-  const archiveSession = async (id: string, archived: boolean): Promise<void> => {
-    await api.setSessionArchived(id, archived)
+  const archiveSession = async (id: string, archived: boolean, category?: string | null): Promise<void> => {
+    // One that was archived before only goes into another category (GitHub issue #6): it stays where it is on show.
+    const leaves = archived && !sessions.some((s) => s.id === id && s.archived)
+    await api.setSessionArchived(id, archived, category ?? null)
     // The session leaves the list, so the window moves on from it too.
-    if (archived && id === sessionId) newChat()
+    if (leaves && id === sessionId) newChat()
     refreshSessions()
+  }
+
+  /** A category of the archived conversations gets another name, or, with null, is taken away; its conversations stay archived. */
+  const renameArchiveCategory = async (from: string, to: string | null): Promise<void> => {
+    try {
+      await api.renameArchiveCategory(from, to)
+    } finally {
+      // Also when it failed: the list then shows how far it came.
+      refreshSessions()
+    }
   }
 
   const renameWorkspace = async (folder: string, name: string): Promise<void> => {
@@ -1053,10 +1481,17 @@ export function App() {
     }
   }
 
-  /** Deletes the sessions the person was shown under a workspace, and takes the workspace out of the list and out of the folders on offer. */
-  const removeWorkspace = async (folder: string, ids: string[]): Promise<void> => {
+  /**
+   * Deletes the sessions the person was shown under a workspace, and takes the workspace out of the
+   * list and out of the folders on offer. Where worktrees of theirs cannot be looked at, they are
+   * asked first; `leaveWorktrees` is their yes to leaving those.
+   */
+  const removeWorkspace = async (folder: string, ids: string[], leaveWorktrees = false): Promise<void> => {
     try {
-      setSettings(await api.removeWorkspace(folder, ids))
+      const done = await api.removeWorkspace(folder, ids, { leaveWorktrees })
+      if (done.kind === 'unchecked') return setDiscard({ folder, ids, kept: done })
+      setSettings(done.settings)
+      if (done.left.length > 0) notify(() => ({ sticky: true, ...leftNotice(done.left) }))
       const same = (dir: string): boolean => folderKey(dir, isWindows) === folderKey(folder, isWindows)
       // A new chat no longer starts in the folder by itself.
       if (same(readLastWorkspace())) {
@@ -1077,6 +1512,52 @@ export function App() {
     if (picked) chooseWorkspace(picked)
   }
 
+  /**
+   * The + beside 工作区: a folder picked in the system dialog goes into the list as a workspace,
+   * before any conversation is in it, once it is sure that the person says yes to it. The chat on
+   * the page stays in its own.
+   */
+  const addWorkspace = async (): Promise<void> => {
+    const picked = await api.pickWorkspace()
+    if (!picked) return
+    // Said before the question about the folder, which a worktree's would not need: it is no workspace of its own.
+    if (worktreeOfFolder(picked, isWindows)) throw new Error(ui('这是 StarBench 为一个对话建的 worktree 的文件夹，它属于所在的仓库，不能单独作为工作区。'))
+    if (await askTrust(picked)) setSettings(await api.addWorkspace(picked))
+  }
+
+  /** Puts a conversation in the workspace of `folder` and the page after it; the one on show then works there. */
+  const placeSession = async (id: string, folder: string): Promise<void> => {
+    setSettings(await api.moveSession(id, folder))
+    refreshSessions()
+    if (sessionRef.current === id) setWorkspace(folder)
+  }
+
+  /**
+   * A conversation dragged onto another workspace, or moved there from its menu: from its next
+   * message it works in that folder (the model is told it moved), as long as the person says yes to
+   * where that leads now. Said in the corner, with the way back while the notice lasts.
+   */
+  const moveSession = async (id: string, folder: string): Promise<void> => {
+    const from = sessions.find((s) => s.id === id)?.workspace
+    if (!(await askTrust(folder))) return
+    await placeSession(id, folder)
+    if (!from) return
+    notify(() => ({
+      kind: 'success',
+      title: ui('已移到“{0}”', workspaceName(folder, settings?.workspaceNames, isWindows)),
+      text: ui('之后的消息在这个文件夹里进行：{0}', folder),
+      actions: [
+        {
+          label: ui('撤销'),
+          run: () =>
+            void askTrust(from)
+              .then((yes) => (yes ? placeSession(id, from) : undefined))
+              .catch((err: unknown) => notify(() => ({ kind: 'error', title: ui('没有撤销'), text: errorText(err) })))
+        }
+      ]
+    }))
+  }
+
   /** Sets what the model may do without asking in the conversation on the page. A saved one keeps it; in one at work it counts from the next tool call. */
   const changeMode = (next: PermissionMode): void => {
     setMode(next)
@@ -1086,31 +1567,117 @@ export function App() {
     saveMode(sessionId, next)
   }
   const saveMode = (id: string, next: PermissionMode): void => {
-    api.setPermissionMode(id, next).catch((err: unknown) => notify({ kind: 'error', title: '权限设置没有保存', text: errorText(err) }))
+    api.setPermissionMode(id, next).catch((err: unknown) => notify(() => ({ kind: 'error', title: ui('权限设置没有保存'), text: errorText(err) })))
   }
 
-  const send = async (text: string, skill: string | undefined, attachments: Attachment[]): Promise<void> => {
+  /**
+   * Takes back a message that was not sent: it is gone from the conversation and back in the
+   * message box, which is the same one for all of them. Left under its conversation, it would be
+   * lost: a conversation is read from its file again, and a new chat cannot be gone back to.
+   * Says whether that conversation is still on show. A person who is in another one by now (a
+   * notice in the corner can take them there) is told, and `why` it was not sent. So are they
+   * where nothing else shows them why (`tell`).
+   */
+  const takeBack = (key: string, at: number, message: Returned, why: string, tell = false): boolean => {
+    const onPage = pageKeyRef.current === key
+    dispatchViews({ type: 'unsent', key, at })
+    setReturned(message)
+    if (!onPage || tell) notify(() => ({
+      kind: 'warning',
+      title: ui('刚才的消息没有发送'),
+      text: why ? ui('{0}你写的内容放回输入框了。', why) : ui('你写的内容放回输入框了。')
+    }))
+    return onPage
+  }
+
+  /**
+   * Shows a conversation as its file has it once more. A message sent again (重新发送, 修改) that
+   * did not go: the page had taken the conversation back to that message, and the file, which the
+   * main process changes only once the message goes, still holds all of it.
+   */
+  const showAsKept = async (id: string): Promise<void> => {
+    const kept = await api.loadSession(id).catch(() => null)
+    if (kept) dispatchViews({ type: 'opened', id, items: itemsFromSession(kept), stats: kept.stats ?? null, running: false })
+  }
+
+  /** `again`: the message is one of the conversation's, sent once more as `text` (MessageActions.tsx, shared/again.ts). */
+  const send = async (text: string, skill: string | undefined, attachments: Attachment[], again?: Again): Promise<void> => {
     // Of the conversation on show: others may be at work at the same time.
     if (running || !workspace) return
+    if (again && !sessionId) return
+    const message: Returned = { text, skill, attachments }
+    // A new chat that is to work in a worktree, where git may not be run any more: without one it
+    // would work in the main folder, so the person is asked first, and has the message back.
+    if (!sessionId && tree.on && repo?.kind === 'main' && !repo.allowed) {
+      setReturned(message)
+      setGitAsk(workspace)
+      return
+    }
     const key = pageKey
     stickToBottom.current = true
     lastTop.current = 0
     const sentAt = Date.now()
+    // Sent again, the conversation shows itself taken back to that message, as it will be kept.
+    if (again) dispatchViews({ type: 'cut', key, turn: again.turn })
     dispatchViews({ type: 'user', key, text, skill, attachments, at: sentAt })
+    /** Not sent after all: the person has it back in the box, and a conversation that was taken back is shown whole again. */
+    const back = (why: string, tell = false): boolean => {
+      const onPage = takeBack(key, sentAt, message, why, tell)
+      if (again && sessionId) void showAsKept(sessionId)
+      return onPage
+    }
     const sentMode = mode
     // A new chat that is to work in a worktree: made under the name on the switch, or, where that
     // one has been taken meanwhile, under the next free one. The message is sent either way.
     const askedName = tree.name
     const treeName = !sessionId && tree.on && repo?.kind === 'main' && repo.allowed ? (nameIsFree(repo, askedName) ? askedName : suggestWorktreeName(repo.taken)) : ''
-    try {
-      const { id, plain, worktree: made } = await api.send(sessionId, workspace, text, skill, {
+    /** Sends the message as it was pressed, also where that has to be done more than once. */
+    const deliver = (): Promise<Sent | AskFirst> =>
+      api.send(sessionId, workspace, text, again ? undefined : skill, {
         mode: sentMode,
-        ...(attachments.length ? { attachments } : {}),
-        ...(treeName ? { worktree: { name: treeName } } : {})
+        // Sent again, it goes with the files and the skill it had, which the main process keeps.
+        ...(attachments.length && !again ? { attachments } : {}),
+        ...(treeName ? { worktree: { name: treeName } } : {}),
+        ...(again ? { again } : {})
       })
+    try {
+      let sent = await deliver()
+      // The person has to say yes to its folder first, and is asked where they still are in that
+      // conversation. Nothing was done yet, and the message is sent again on their yes. One yes is
+      // enough, unless the folder leads somewhere else again by then.
+      for (let asked = 0; 'ask' in sent; asked++) {
+        if (asked === 3 || !(await askTrust(sent.ask, { sending: sentMode, wanted: () => pageKeyRef.current === key }))) {
+          const onPage = back(ui('那个对话的工作文件夹还没有得到你的信任。'))
+          // A new chat is taken out of the folder as well, which they said no to.
+          if (onPage && !sessionId) leaveWorkspace()
+          return
+        }
+        // In another conversation by now, they have its model in use (GitHub issue #2), of another
+        // service maybe. Sent now, the message would go there, and not where it was to go.
+        if (pageKeyRef.current !== key) {
+          back(ui('文件夹已经信任了，但你已经切换到别的对话，正在使用的模型可能不同，所以没有自动发送。'))
+          return
+        }
+        // Their yes to git was for where the folder led before. They are asked for it anew, where
+        // the chat is to work in a worktree: without one it would work in the main folder. Not
+        // where their yes turns out not to be enough: then they are asked about the folder again.
+        if (treeName && (await api.folderTrust(workspace)).kind === 'trusted') {
+          const now = await worktreesApi.repo(workspace)
+          if (now.kind !== 'main') {
+            back(ui('工作文件夹现在不是 git 仓库的主文件夹，建不了 worktree。'), true)
+            return
+          }
+          if (!now.allowed) {
+            if (back(ui('要先允许在那个仓库里运行 git，才能建 worktree。'))) setGitAsk(workspace)
+            return
+          }
+        }
+        sent = await deliver()
+      }
+      const { id, plain, worktree: made } = sent
       // Made under another name than the one on the switch: said, so that the name in the bar is no surprise.
       if (made && askedName && made.name !== askedName) {
-        notify({ title: `这个 worktree 改叫 ${made.name}`, text: `名字 ${askedName} 已经被占用（有同名的 worktree 或 git 分支），换成了下一个空闲的名字。` })
+        notify(() => ({ title: ui('这个 worktree 改叫 {0}', made.name), text: ui('名字 {0} 已经被占用（有同名的 worktree 或 git 分支），换成了下一个空闲的名字。', askedName) }))
       }
       // The person may have gone to another conversation while the message was on its way: the
       // page stays where they are, and this one goes on in the list.
@@ -1136,7 +1703,21 @@ export function App() {
       }
       refreshSessions()
     } catch (err) {
-      dispatchViews({ type: 'failed', key, message: errorText(err) })
+      const why = errorText(err)
+      // Its conversation could not be read, so it is in none: they have it back.
+      const unsent = reasonAfter(why, UNSENT)
+      if (unsent !== undefined) {
+        back(unsent, true)
+        return
+      }
+      // Sent again, nothing of the conversation was changed: it shows whole again, and why the message did not go is said in the corner.
+      if (again && sessionId) {
+        void showAsKept(sessionId)
+        notify(() => ({ kind: 'error', title: ui('这条消息没有重新发送'), text: why }))
+        void api.getSettings().then(setSettings)
+        return
+      }
+      dispatchViews({ type: 'failed', key, message: why })
       // A sign-in that turned out to be over is the usual reason; the page then says so by the message box.
       void api.getSettings().then(setSettings)
     }
@@ -1168,10 +1749,10 @@ export function App() {
     const id = sessionId
     setMerging(true)
     try {
-      const told = mergeNotice(await worktreesApi.merge(id))
-      if (told) notify(told)
+      const outcome = await worktreesApi.merge(id)
+      if (mergeNotice(outcome)) notify(() => mergeNotice(outcome)!)
     } catch (err) {
-      notify({ kind: 'error', title: '没有合并', text: errorText(err) })
+      notify(() => ({ kind: 'error', title: ui('没有合并'), text: errorText(err) }))
     } finally {
       setMerging(false)
       if (sessionRef.current === id) refreshTree(id)
@@ -1182,9 +1763,9 @@ export function App() {
   const undoMerge = async (id: string, record: MergeRecord): Promise<void> => {
     try {
       const outcome = await worktreesApi.undo(id, record.id)
-      notify(undoNotice(outcome) ?? { kind: 'success', title: '已撤回这次合并', text: `主文件夹的 ${record.target} 回到了合并之前，worktree 里的提交没有动。` })
+      notify(() => undoNotice(outcome) ?? { kind: 'success', title: ui('已撤回这次合并'), text: ui('主文件夹的 {0} 回到了合并之前，worktree 里的提交没有动。', record.target) })
     } catch (err) {
-      notify({ kind: 'error', title: '没有撤回', text: errorText(err) })
+      notify(() => ({ kind: 'error', title: ui('没有撤回'), text: errorText(err) }))
     }
   }
   undoMergeRef.current = undoMerge
@@ -1201,7 +1782,7 @@ export function App() {
     // Shown at once; the saved settings replace it when they come back.
     setSettings((s) => (s ? { ...s, reasoningEffort: effort } : s))
     api.setReasoningEffort(effort).then(setSettings, (err) => {
-      complain(errorText(err))
+      sayFailure(err, complain)
       void api.getSettings().then(setSettings)
     })
   }
@@ -1210,7 +1791,7 @@ export function App() {
     // Shown at once, like the effort; the saved settings replace it when they come back.
     setSettings((s) => (s ? { ...s, fastMode: on } : s))
     api.setFastMode(on).then(setSettings, (err) => {
-      complain(errorText(err))
+      sayFailure(err, complain)
       void api.getSettings().then(setSettings)
     })
   }
@@ -1219,14 +1800,15 @@ export function App() {
     // Like Fast Mode: shown at once, replaced by the saved settings when they come back.
     setSettings((s) => (s ? { ...s, webSearch: on } : s))
     api.setWebSearch(on).then(setSettings, (err) => {
-      complain(errorText(err))
+      sayFailure(err, complain)
       void api.getSettings().then(setSettings)
     })
   }
 
+  /** The model picked in the message box. A saved conversation on the page keeps it as the one it goes on with (GitHub issue #2). */
   const selectModel = (providerId: string, modelId: string): void => {
-    api.selectModel(providerId, modelId).then(setSettings, (err) => {
-      complain(errorText(err))
+    api.selectModel(providerId, modelId, sessionRef.current ?? undefined).then(setSettings, (err) => {
+      sayFailure(err, complain)
     })
   }
 
@@ -1245,12 +1827,15 @@ export function App() {
     try {
       const report = await api.compactSession(id)
       if (report.problem) {
-        notify({ kind: 'error', title: '没能写出摘要', text: report.done ? `较早的工具结果已经清理。服务返回：${report.problem}` : `服务返回：${report.problem}` })
+        notify(() => ({ kind: 'error', title: ui('没能写出摘要'), text: report.done ? ui('较早的工具结果已经清理。服务返回：{0}', report.problem) : ui('服务返回：{0}', report.problem) }))
       } else if (!report.done) {
-        notify({ title: '没有可以压缩的内容', text: '对话还不长，或者较早的部分已经压缩过了。' })
+        const text = () => report.withheldFor
+          ? ui('为了保护记忆，前面的对话不交给「{0}」压缩；能交给它的部分还不长，或者已经压缩过了。', report.withheldFor)
+          : ui('对话还不长，或者较早的部分已经压缩过了。')
+        notify(() => ({ title: ui('没有可以压缩的内容'), text: text() }))
       }
     } catch (err) {
-      notify({ kind: 'error', title: '压缩没有完成', text: errorText(err) })
+      notify(() => ({ kind: 'error', title: ui('压缩没有完成'), text: errorText(err) }))
     } finally {
       dispatchViews({ type: 'work', key: id, on: false })
       refreshSessions()
@@ -1267,9 +1852,11 @@ export function App() {
   /** Requests go to a signed-in ChatGPT account and count against its plan. */
   const onPlan = active?.auth === 'chatgpt' && active.ready
   // The same words the main process uses where it is asked for something the page did not stop (`notReadyText`).
-  const blocked = notReadyText(settings) || (!workspace ? '请先选择工作文件夹' : '')
+  const blocked = notReadyText(settings) || (!workspace ? ui('请先选择工作文件夹') : '')
   /** A new chat with nothing in it: the message box sits in the middle of the window. */
   const empty = items.length === 0
+  /** The conversation on show as the list has it, for its name at the top. */
+  const current = sessionId ? sessions.find((s) => s.id === sessionId) : undefined
 
   // Whose quota a message uses is said when that becomes the plan: as the app starts with it in
   // use, and when a model of it is picked. The note of the very first sign-in says the same at
@@ -1284,19 +1871,30 @@ export function App() {
     if (planTold.current) return
     planTold.current = true
     if (welcome) return
-    notify({
+    notify(() => ({
       key: PLAN_NOTICE,
-      title: '正在使用 ChatGPT 套餐',
-      text: '消息会计入你的套餐额度。',
-      link: { label: '管理用量', href: CHATGPT_USAGE_URL }
-    })
+      title: ui('正在使用 ChatGPT 套餐'),
+      text: ui('消息会计入你的套餐额度。'),
+      link: { label: ui('管理用量'), href: CHATGPT_USAGE_URL }
+    }))
   }, [onPlan, welcome])
+
+  if (!settings && first.problem !== null) {
+    return (
+      <div className="app">
+        <SettingsUnread problem={first.problem} onRetry={first.retry} />
+        <ToastStack />
+      </div>
+    )
+  }
 
   return (
     <div className="app">
       <Sidebar
         sessions={sessions}
+        uiLanguage={uiLanguage}
         names={settings?.workspaceNames}
+        listed={settings?.listedWorkspaces}
         // While another page lies over the conversation, the list points at none of them.
         activeId={page === 'chat' ? sessionId : null}
         // The conversations the page knows to be at work: its own at once, and those it has heard of. Of the rest the list says so.
@@ -1314,9 +1912,12 @@ export function App() {
         onArchive={archiveSession}
         onIcon={markSession}
         onDelete={removeSession}
+        onMove={moveSession}
+        onAddWorkspace={addWorkspace}
         onRenameWorkspace={renameWorkspace}
         onArchiveWorkspace={archiveWorkspace}
         onRemoveWorkspace={removeWorkspace}
+        onRenameCategory={renameArchiveCategory}
         onSearch={api.searchSessions}
         onPlugins={() => setPage((now) => (now === 'plugins' ? 'chat' : 'plugins'))}
         onMemory={() => {
@@ -1350,15 +1951,30 @@ export function App() {
             </h1>
           ) : (
             <>
+              {/* The conversation's name (ChatTitle.tsx), and not its folder's whole path, which is in the
+                  tip of the folder above the message box: a path under the person's own folder put the
+                  name of their account into every picture taken of the window. Before the conversation
+                  has a name of its own, its folder by name, and a way to choose another. */}
               <header className="header">
-                <span className="workspace" data-tip={workspace}>
-                  {workspace || '未选择工作文件夹'}
-                </span>
-                {/* A session is tied to the folder it started in. */}
-                {!sessionId && (
-                  <button className="btn" onClick={() => void pickWorkspace()}>
-                    选择文件夹
-                  </button>
+                {sessionId ? (
+                  current && (
+                    <ChatTitle
+                      key={current.id}
+                      title={current.title}
+                      busy={running}
+                      onRename={(title) => void renameSession(current.id, title).catch((err: unknown) => notify(() => ({ kind: 'error', title: ui('没有改名'), text: errorText(err) })))}
+                    />
+                  )
+                ) : (
+                  <>
+                    <span className="workspace" data-tip={workspace}>
+                      {workspace ? workspaceName(workspace, settings?.workspaceNames, isWindows) : ui('未选择工作文件夹')}
+                    </span>
+                    {/* A session is tied to the folder it started in. */}
+                    <button className="btn" onClick={() => void pickWorkspace()}>
+                      {ui('选择文件夹')}
+                    </button>
+                  </>
                 )}
               </header>
 
@@ -1379,7 +1995,9 @@ export function App() {
                   // A picture takes its room only once it is read, after the answer it belongs to was drawn.
                   onLoadCapture={keepEndInView}
                 >
+                  {/* Drawn anew for each conversation: what was opened or folded in one, at some place, is not so in the next. */}
                   <Transcript
+                    key={sessionId ?? ''}
                     items={items}
                     workspace={workspace}
                     running={running && !betweenTurns}
@@ -1387,6 +2005,29 @@ export function App() {
                     mergeFocus={mergeFocus}
                     onUndoMerge={(record) => (sessionId ? undoMerge(sessionId, record) : Promise.resolve())}
                     onOpenSettings={() => setPage('settings')}
+                    enterKey={settings?.enterKey ?? 'send'}
+                    busy={running}
+                    onAgain={(again, text, item) => {
+                      // What `send` would turn back without a word: the box stays open then, with what was written in it.
+                      if (running || !workspace || !sessionId) return false
+                      void send(text, item.skill, item.attachments ?? [], again)
+                      return true
+                    }}
+                    onOpenFile={(file) => {
+                      // A picture or a text file is what the message kept, and is looked at here.
+                      if (file.kind === 'image' || file.kind === 'text') return setViewing(file)
+                      // Any other is opened, or pointed out in its folder, by the main process, and only as one of this conversation's.
+                      if (!sessionId || !file.path) return
+                      const said = (text: string): void => {
+                        notify(() => ({ kind: 'error', title: ui('没有打开 {0}', file.name), text }))
+                      }
+                      api.openAttachment(sessionId, file.path).then(
+                        (outcome) => {
+                          if (!outcome.ok) said(problemWith(outcome))
+                        },
+                        () => said(problemWith({ ok: false, reason: 'failed' }))
+                      )
+                    }}
                   />
                   {running && !permission && (
                     <div className="working">
@@ -1395,7 +2036,7 @@ export function App() {
                         <span className="working-slash" />
                         <span className="working-cursor" />
                       </span>
-                      {compacting ? '正在压缩上下文…' : '工作中…'}
+                      {compacting ? ui('正在压缩上下文…') : ui('工作中…')}
                     </div>
                   )}
                 </div>
@@ -1417,7 +2058,8 @@ export function App() {
           <div className="dock">
             {/* The box stands in a frame with a bar on top of it, for what the chat is set in. That is
                 its folder: chosen there before the first message, and only said once the conversation
-                has begun, since a conversation stays in the folder it started in. */}
+                has begun. It then changes only where the conversation is moved to another workspace
+                (the sidebar: dragged there, or 移到… in its menu). */}
             <div className="composer-frame">
               <div className="composer-top">
                 {sessionId ? (
@@ -1436,7 +2078,7 @@ export function App() {
                       onAllow={settings && !settings.gitRepos.some((dir) => folderKey(dir, isWindows) === folderKey(worktree.repo, isWindows)) ? () => setGitAsk(worktree.repo) : undefined}
                     />
                   ) : (
-                    <span className="composer-place" data-tip={`工作文件夹：${workspace}`}>
+                    <span className="composer-place" data-tip={ui('工作文件夹：{0}', workspace)}>
                       <FolderIcon />
                       <span>{workspaceName(workspace, settings?.workspaceNames, isWindows)}</span>
                     </span>
@@ -1466,6 +2108,7 @@ export function App() {
                 onWebSearchChange={changeWebSearch}
                 onSelectModel={selectModel}
                 onOpenSettings={() => setPage('settings')}
+                returned={returned}
                 onSend={(text, skill, attachments) => void send(text, skill, attachments)}
                 onStop={() => sessionId && void api.stop(sessionId)}
               />
@@ -1499,14 +2142,13 @@ export function App() {
         {page === 'plugins' && (
           <section className="page" aria-labelledby="plugins-title">
             <PluginsPage
+              uiLanguage={uiLanguage}
               onBack={() => setPage('chat')}
               onOpenMemory={() => {
                 setMemoryFocus(null)
                 setPage('memory')
               }}
             />
-            {/* The model waits for an answer wherever the person is looking. */}
-            {permission && <PermissionBar call={permission.call} workspace={workspace} onDecide={decide} />}
           </section>
         )}
         {page === 'settings' && settings && (
@@ -1521,15 +2163,19 @@ export function App() {
               }}
               onWelcome={() => setWelcome(true)}
             />
-            {/* As on the page of the plugins: a question of the model's is answered wherever the person is looking. */}
-            {permission && <PermissionBar call={permission.call} workspace={workspace} onDecide={decide} />}
           </section>
         )}
         {page === 'memory' && (
           <section className="page" aria-labelledby="memory-title">
             {/* The notes of a workspace are those of the repository, also for a conversation in a worktree of it. */}
-            <MemoryPage workspace={worktree?.repo ?? workspace} names={settings?.workspaceNames} providers={settings?.providers ?? []} focus={memoryFocus} onBack={() => setPage('chat')} />
-            {permission && <PermissionBar call={permission.call} workspace={workspace} onDecide={decide} />}
+            <MemoryPage
+              workspace={worktree?.repo ?? workspace}
+              names={settings?.workspaceNames}
+              providers={settings?.providers ?? []}
+              uiLanguage={uiLanguage}
+              focus={memoryFocus}
+              onBack={() => setPage('chat')}
+            />
           </section>
         )}
       </div>
@@ -1538,14 +2184,20 @@ export function App() {
       <PluginPanel />
 
       {showPrompt && active && <PromptDialog provider={active} onClose={() => setShowPrompt(false)} onSaved={setSettings} />}
+      {viewing && <AttachmentViewer file={viewing} onClose={closeViewer} />}
 
-      {/* Asked anew for each folder: what was typed into the one before is not left in it. */}
-      {trust && <TrustDialog key={trust.folder} folder={trust.folder} onTrust={trustFolder} onCancel={distrustFolder} />}
+      {/* Asked before a model reads a folder for the first time, and again where it leads somewhere else by now. */}
+      {trust && <TrustDialog key={trust.folder} folder={trust.folder} told={trust.told} sending={trust.sending} onTrust={trustFolder} onCancel={() => trust.answer(false)} />}
       {/* Before git is run in a repository for the first time: asked as the switch for a worktree is turned on there. */}
       {gitAsk && <GitDialog key={gitAsk} folder={gitAsk} onAllow={allowGit} onCancel={() => setGitAsk(null)} />}
-      {/* Before a conversation is deleted whose worktree holds work that was not merged. */}
+      {/* Before a conversation is deleted whose worktree holds work that was not merged, or cannot be looked at. Another question begins anew. */}
       {discard && (
-        <DiscardDialog key={discard.id} name={discard.name} kept={discard.kept} onDiscard={discardAndRemove} onCancel={() => setDiscard(null)} />
+        <DiscardDialog
+          key={`${'folder' in discard ? discard.folder : discard.id} ${discard.kept.kind}`}
+          words={'folder' in discard ? uncheckedWords(discard.kept, discard.kept.names, discard.ids.length) : discardWords(discard.name, discard.kept)}
+          onDiscard={discardAndRemove}
+          onCancel={() => setDiscard(null)}
+        />
       )}
       {/* The question before a link of an answer is followed to the web; a site kept as one not to ask about again shows in the settings at once. */}
       <LinkAsk onSettings={setSettings} />
@@ -1553,16 +2205,16 @@ export function App() {
       {welcome && (
         <div className="overlay">
           <div className="dialog dialog-small" role="dialog" aria-modal="true" aria-labelledby="welcome-title">
-            <h2 id="welcome-title">你正在使用 ChatGPT 套餐</h2>
+            <h2 id="welcome-title">{ui('你正在使用 ChatGPT 套餐')}</h2>
             <p className="plan-text">
-              在 StarBench 里用这个 ChatGPT 账号发出的请求，会计入你的 ChatGPT 套餐额度。用量可以在 ChatGPT 的设置里查看和管理。
+              {ui('在 StarBench 里用这个 ChatGPT 账号发出的请求，会计入你的 ChatGPT 套餐额度。用量可以在 ChatGPT 的设置里查看和管理。')}
             </p>
             <div className="dialog-actions">
               <a className="btn" href={CHATGPT_USAGE_URL} target="_blank" rel="noreferrer">
-                管理用量
+                {ui('管理用量')}
               </a>
               <button className="btn btn-primary" autoFocus onClick={() => setWelcome(false)}>
-                知道了
+                {ui('知道了')}
               </button>
             </div>
           </div>

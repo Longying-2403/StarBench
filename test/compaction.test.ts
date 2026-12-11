@@ -4,6 +4,7 @@ import { test } from 'node:test'
 import { CARRY_ON, SAID_BEFORE, carriedTokens, compact, dropThinking, fitTokens, saysTooLong, sendable, storedWeight, summaryPrompt, windowSaid } from '../src/main/compaction.ts'
 import type { CompactJob } from '../src/main/compaction.ts'
 import { weigh } from '../src/main/meter.ts'
+import { pluginText } from '../src/main/plugin-chat.ts'
 import { chatMessages } from '../src/main/providers/chat.ts'
 import { thinkingReturns } from '../src/main/providers/history.ts'
 import type { Connection } from '../src/main/providers/index.ts'
@@ -699,4 +700,32 @@ test('the record a summary is made from names the web searches a service did by 
   assert.ok(record.includes('\n\n[assistant read the web page Changelog <https://example.com/c>]\n\n[user]\nu4 '))
   // A reply without a search is written as it always was.
   assert.ok(record.startsWith(`<record>\n[user]\n${words(100, 'u1 ')}\n\n[assistant]\n${words(700, 'a1 ')}\n\n[user]\nu2 `))
+})
+
+test("what a plugin wrote is sent in the user's place, wrapped, weighed as sent, and summed up as another participant's words (GitHub issue #3)", async () => {
+  const bot: StoredMessage = { role: 'plugin', plugin: 'bot-guests', name: '小美', content: '大家好', at: 5 }
+  const wrapped = pluginText(bot)
+  // A message of its own in the user's role, wrapped: never sent as if the person had said it.
+  assert.deepEqual(sendable([user('hi'), says('hello'), bot, user('who is that?')]), [user('hi'), says('hello'), { role: 'user', content: wrapped }, user('who is that?')])
+  // Right after a summary, the summary goes in front of it, as it does of the person's message.
+  const mark = summed(`${SUMMARY_OPEN}\nwhat happened\n${SUMMARY_CLOSE}`)
+  assert.deepEqual(sendable([user('old'), mark, bot, user('and now?')]), [{ role: 'user', content: `${mark.summary!.sent}\n\n${wrapped}` }, user('and now?')])
+  assert.equal(storedWeight(bot), estimateTokens(wrapped))
+
+  // In the record a summary is made from it stands under its name and its plugin's, as not the user's.
+  const messages = tenTurns()
+  messages.splice(2, 0, { role: 'plugin', plugin: 'bot-guests', name: '小美', content: 'p1 hello there', at: 6 })
+  let record = ''
+  const done = await compact(
+    job(messages, {
+      summarize: async (_system, given) => {
+        record = given
+        return 'The gist.'
+      }
+    })
+  )
+  assert.ok(record.includes(`\n\n[小美, a message of the plugin "bot-guests", not the user's]\np1 hello there\n\n[user]\nu2 `), record.slice(0, 300))
+  // It is not quoted among what the person wrote, and the page counts it among the messages the summary stands for.
+  assert.doesNotMatch(done.mark?.summary?.sent ?? '', /p1 hello/)
+  assert.equal(done.mark?.summary?.covers, 17)
 })

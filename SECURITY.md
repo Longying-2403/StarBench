@@ -8,7 +8,7 @@
 
 ### 支持的版本
 
-StarBench 还在 Beta 阶段。安全问题只在最新的修订版里修复：修好的代码随下一个修订版推送到 `main`，旧的修订版不单独打补丁。你用的修订号在"设置 → 关于"里（例如 0.1.0-r.14）。
+StarBench 还在 Beta 阶段。安全问题只在最新的修订版里修复：修好的代码随下一个修订版推送到 `main`，旧的修订版不单独打补丁。你用的修订号在"设置 → 关于"里（例如 0.1.0-r.16）。
 
 已知的安全问题，包括已经修好的，都列在 [KNOWN_ISSUES.md](KNOWN_ISSUES.md) 里：每一条影响哪些版本、在哪个版本修好。
 
@@ -56,7 +56,7 @@ StarBench 由作者个人维护，没有固定的回复时间。确认是问题�
 
 ### Supported versions
 
-StarBench is in beta. Security fixes go into the latest revision only. The author pushes the fix to `main` with the next revision. Older revisions do not receive separate patches. Find your revision number in Settings → About (设置 → 关于), for example 0.1.0-r.14.
+StarBench is in beta. Security fixes go into the latest revision only. The author pushes the fix to `main` with the next revision. Older revisions do not receive separate patches. Find your revision number in Settings → About (设置 → 关于), for example 0.1.0-r.16.
 
 [KNOWN_ISSUES.md](KNOWN_ISSUES.md#english) lists known security issues, including those already fixed. Each entry gives the affected versions and the version containing the fix.
 

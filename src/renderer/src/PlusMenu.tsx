@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { KeyboardEvent } from 'react'
 import type { SkillInfo } from '../../shared/types.ts'
+import { ui } from '../../shared/ui-text.ts'
 import { BookIcon, ChevronRightIcon, PaperclipIcon, PlusIcon, line } from './icons.tsx'
 import { menuItems, moveInMenu } from './menu.ts'
 import { roomStyle, useOutsidePress, usePopupPlace } from './util.ts'
@@ -122,8 +123,8 @@ export function PlusMenu({
         className="plus-trigger"
         aria-haspopup="menu"
         aria-expanded={open}
-        aria-label="添加文件或 Skill"
-        data-tip="添加文件或 Skill"
+        aria-label={ui('添加文件或 Skill')}
+        data-tip={ui('添加文件或 Skill')}
         disabled={disabled}
         onClick={() => (open ? close(false) : show())}
       >
@@ -131,7 +132,7 @@ export function PlusMenu({
       </button>
       {open && (
         <div className="plus-pop" data-side={place.side} style={roomStyle(place)}>
-          <div ref={menuRef} className="menu plus-menu" role="menu" aria-label="添加" onKeyDown={onMenuKey}>
+          <div ref={menuRef} className="menu plus-menu" role="menu" aria-label={ui('添加')} onKeyDown={onMenuKey}>
             <button
               type="button"
               role="menuitem"
@@ -143,7 +144,7 @@ export function PlusMenu({
               }}
             >
               <PaperclipIcon />
-              <span className="menu-item-grow">添加文件…</span>
+              <span className="menu-item-grow">{ui('添加文件…')}</span>
             </button>
             <button
               ref={skillsItemRef}
@@ -171,20 +172,20 @@ export function PlusMenu({
                 aria-haspopup="menu"
                 aria-expanded={sub === 'commands'}
                 data-open={sub === 'commands' ? '' : undefined}
-                data-tip="只由你选用的 Skill，模型自己不会调用"
+                data-tip={ui('只由你选用的 Skill，模型自己不会调用')}
                 onMouseEnter={() => openSub('commands', false)}
                 onClick={() => openSub('commands', true)}
               >
                 <CommandIcon />
-                <span className="menu-item-grow">指令</span>
+                <span className="menu-item-grow">{ui('指令')}</span>
                 <ChevronRightIcon />
               </button>
             )}
           </div>
           {sub && (
-            <div ref={subRef} className="menu plus-sub" role="menu" aria-label={sub === 'commands' ? '指令' : 'Skills'} onKeyDown={onSubKey}>
+            <div ref={subRef} className="menu plus-sub" role="menu" aria-label={sub === 'commands' ? ui('指令') : 'Skills'} onKeyDown={onSubKey}>
               {listed === null ? null : listed.length === 0 ? (
-                <div className="skill-empty">还没有 Skill。在“设置 → Skills”里可以打开文件夹添加。</div>
+                <div className="skill-empty">{ui('还没有 Skill。在“插件”页的 Skills 里可以打开文件夹添加。')}</div>
               ) : (
                 <div className="menu-list">
                   {listed.map((skill) => (

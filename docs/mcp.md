@@ -10,7 +10,7 @@ MCP（Model Context Protocol）是给模型接入外部工具的通用协议。�
 
 ### 配置
 
-打开"设置 → MCP"，在编辑框里填写配置，然后点"保存并连接"。格式是各家应用通用的 `mcpServers`，其他应用里的配置可以直接粘贴过来：
+打开侧栏的"插件"页，切到"MCP"标签，点"添加 MCP 服务器"：可以填"用一条命令在这台电脑上启动"或"填网址，连到别处的服务器"这两种表单，也可以选"粘贴 JSON 配置"或"直接编辑 mcp.json"。格式是各家应用通用的 `mcpServers`，其他应用里的配置可以直接粘贴过来：
 
 ```json
 {
@@ -31,10 +31,10 @@ MCP（Model Context Protocol）是给模型接入外部工具的通用协议。�
 
 **本地进程**
 
-- `command` — 要运行的程序，需要能在 PATH 里找到。
+- `command` — 要运行的程序：能在 PATH 里找到的名字，或者带文件夹的路径（不是完整路径的，例如 `.\start.cmd`，从 `cwd` 算起）。在 Windows 上，只写名字而 PATH 里找不到时就不启动，也不会到 `cwd` 里找同名程序；应用打开之后才装的程序，要重新启动应用才找得到。PATH 里同时有微软商店的别名（例如商店版 Python 的 `python.exe`）和同名的普通程序时，不管谁在前面，都用普通程序；要用商店版，就写完整路径。
 - `args` — 命令行参数，字符串数组。
 - `env` — 额外的环境变量。
-- `cwd` — 工作目录。
+- `cwd` — 工作目录。不要设成来源不明的文件夹：`npx` 会直接运行那里 `node_modules\.bin` 里的同名程序，这是它自己的做法，应用拦不住。在 Windows 上，经过 `cmd.exe` 启动的程序（包括 `npx` 这类 `.cmd` 脚本）再按名字启动别的程序时，也只在 PATH 里找，不先看这个文件夹。所以用 `cmd` 启动这个文件夹里的脚本时，要写成 `.\名字`，例如 `"command": "cmd", "args": ["/c", ".\\start.cmd"]`；只写 `start.cmd` 会说找不到，脚本里启动同一个文件夹里的另一个脚本也一样。
 
 **远程服务**
 
@@ -51,6 +51,8 @@ MCP（Model Context Protocol）是给模型接入外部工具的通用协议。�
 ### 工具
 
 服务器提供的工具以 `mcp__服务器名__工具名` 的形式出现，名字里不合规的字符会被替换成下划线。
+
+工具列表可以分很多页返回，应用全部读完才使用。一个服务器最多 1000 个工具、100 页，读完整个列表最多 2 分钟；超过其中一项，或者服务器两次给出同一页作为下一页，这个服务器就算出错，它的工具一个都不使用，原因写在状态下面。
 
 除了"完全权限"（直接执行）和"仅可查看"（不执行），每次调用 MCP 工具前都会征求你的同意，因为工具的说明是服务器自己写的，无法据此判断它是否安全。确认框里可以选"本次会话不再询问「工具名」"，它只对这一个工具生效，重启应用后恢复询问。
 
@@ -80,7 +82,7 @@ MCP (Model Context Protocol) is a standard way to give models access to external
 
 ### Configuration
 
-Open Settings → MCP (设置 → MCP), enter the configuration in the editor, and select **Save and connect** (保存并连接). StarBench uses the same `mcpServers` format as other apps, so you can paste a configuration from another app directly.
+Open **Plugins** (插件) in the sidebar, switch to the **MCP** tab, and select **Add MCP server** (添加 MCP 服务器). You can fill in one of two forms, **Started by a command on this computer** (用一条命令在这台电脑上启动) or **A server elsewhere, reached by its URL** (填网址，连到别处的服务器), or choose **Paste JSON configuration** (粘贴 JSON 配置) or **Edit mcp.json directly** (直接编辑 mcp.json). StarBench uses the same `mcpServers` format as other apps, so you can paste a configuration from another app directly.
 
 ```json
 {
@@ -101,10 +103,10 @@ Each server has either a `command` to start a process on your computer or a `url
 
 **Local process**
 
-- `command` — The program to run. It must be available on PATH.
+- `command` — The program to run: a name that can be found on PATH, or a path with a folder (a path that is not complete, such as `.\start.cmd`, is taken from `cwd`). On Windows, a bare name that cannot be found on PATH is not started, and StarBench does not look for a program of that name in `cwd`. A program installed after StarBench was opened is found only after StarBench restarts. When PATH has both a Microsoft Store alias (such as `python.exe` of the Store version of Python) and an ordinary program of the same name, the ordinary program is used, whichever comes first. To use the Store version, write its full path.
 - `args` — Command-line arguments as an array of strings.
 - `env` — Additional environment variables.
-- `cwd` — Working directory.
+- `cwd` — Working directory. Do not set it to a folder of unknown origin: `npx` runs a program of the same name in that folder's `node_modules\.bin` directly. This is how `npx` itself works, and StarBench cannot prevent it. On Windows, when a program started through `cmd.exe` (including `.cmd` scripts such as `npx`) starts another program by name, it also looks only on PATH, not in this folder first. So to start a script in this folder with `cmd`, write it as `.\name`, for example `"command": "cmd", "args": ["/c", ".\\start.cmd"]`. Writing just `start.cmd` reports that it cannot be found, and the same goes for a script that starts another script in the same folder.
 
 **Remote service**
 
@@ -121,6 +123,8 @@ StarBench saves the configuration in `mcp.json` in the data directory. It encryp
 ### Tools
 
 Tools provided by a server appear as `mcp__服务器名__工具名`, where the two components are the server and tool names. Unsupported characters in a name are replaced with underscores.
+
+A server can return its tool list in many pages, and StarBench reads all of them before using any tool. A server can have at most 1,000 tools and 100 pages, and reading the whole list can take at most 2 minutes. If a server goes over any of these limits, or gives the same page as the next page twice, it counts as failed: none of its tools are used, and the reason is shown below its status.
 
 Except in Full access (完全权限), where MCP tools run without asking, and View only (仅可查看), where they do not run, StarBench asks for your approval before each MCP tool call, because the server supplies its own tool descriptions and StarBench cannot use them to determine whether a tool is safe. In the approval dialog you can select **Don't ask again about this tool in this conversation** (本次会话不再询问「工具名」). That choice applies only to that tool. Restarting StarBench brings the prompts back.
 

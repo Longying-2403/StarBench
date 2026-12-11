@@ -1,14 +1,16 @@
 import { Fragment, useEffect, useRef, useState } from 'react'
 import type { KeyboardEvent } from 'react'
-import { HEAD_BYTES, MAX_ATTACHMENTS, MAX_IMAGE_FILE_BYTES } from '../../shared/attachments.ts'
+import { HEAD_BYTES, MAX_ATTACHMENTS, MAX_IMAGE_FILE_BYTES, onlyPlaceReaches } from '../../shared/attachments.ts'
 import type { Attachment, AttachmentsRead, FileAttachment } from '../../shared/attachments.ts'
 import type { PermissionMode } from '../../shared/permissions.ts'
 import { SEND_KEYS, keysInText, sendsMessage } from '../../shared/shortcuts.ts'
 import type { ModelInfo, ReasoningEffort, Settings, SkillInfo } from '../../shared/types.ts'
+import { ui } from '../../shared/ui-text.ts'
 import { AttachmentRow, attachable, largeText, problemsText } from './Attachments.tsx'
 import { ModeMenu } from './ModeMenu.tsx'
 import { ModelControl } from './ModelControl.tsx'
 import { PlusMenu } from './PlusMenu.tsx'
+import { placeNews, placeNotice } from './place-notice.ts'
 import { notify } from './Toasts.tsx'
 import { EnterIcon, StopIcon } from './icons.tsx'
 import { errorText, isMac, roomStyle, usePopupPlace } from './util.ts'
@@ -23,6 +25,13 @@ function droppedFiles(data: DataTransfer): { file: File; folder: boolean }[] {
   const entries = [...data.items].filter((item) => item.kind === 'file').map((item) => item.webkitGetAsEntry?.() ?? null)
   // The entries stand in the order of the files; where their number differs, nothing is told by them.
   return [...data.files].map((file, i) => ({ file, folder: entries.length === data.files.length && entries[i]?.isDirectory === true }))
+}
+
+/** A message that was not sent after all. */
+export interface Returned {
+  text: string
+  skill?: string
+  attachments: Attachment[]
 }
 
 /**
@@ -43,6 +52,7 @@ export function Composer({
   onWebSearchChange,
   onSelectModel,
   onOpenSettings,
+  returned,
   onSend,
   onStop
 }: {
@@ -61,6 +71,8 @@ export function Composer({
   onWebSearchChange: (on: boolean) => void
   onSelectModel: (providerId: string, model: string) => void
   onOpenSettings: () => void
+  /** The last message that was not sent after all, which goes back into the box. A new one each time. */
+  returned: Returned | null
   onSend: (text: string, skill: string | undefined, attachments: Attachment[]) => void
   onStop: () => void
 }) {
@@ -79,6 +91,18 @@ export function Composer({
   /** How many files the message holds, for the reading that ends later than the press that began it. */
   const held = useRef(0)
   held.current = files.length
+  /**
+   * The files of the message the person was told reach the model in use only by their place: told
+   * as they are put with it, and told again where another model, picked before it goes, makes it so
+   * (place-notice.ts). Judged by the model the message would go to now, the one in use.
+   */
+  const toldPlace = useRef(new Set<Attachment>())
+  const provider = settings?.providers.find((p) => p.id === settings.activeProviderId)
+  const providerKey = provider ? `${provider.kind}\n${provider.baseURL}\n${provider.auth ?? ''}` : ''
+  useEffect(() => {
+    const fresh = placeNews(files, provider, toldPlace.current)
+    if (fresh.length) notify(() => ({ kind: 'warning', ...placeNotice(fresh) }))
+  }, [files, providerKey])
 
   // "/name" with nothing after it is a skill search; "/usr/bin is missing" is an ordinary message.
   const slash = /^\/([\w-]*)$/.exec(draft)
@@ -90,7 +114,7 @@ export function Composer({
   const matches = [...found.filter((s) => s.userOnly), ...found.filter((s) => !s.userOnly)]
   const headingAt = (index: number): string | null => {
     if (!matches.some((s) => s.userOnly)) return null
-    if (index === 0) return matches[0].userOnly ? '指令' : 'Skills'
+    if (index === 0) return matches[0].userOnly ? ui('指令') : 'Skills'
     return matches[index - 1].userOnly && !matches[index].userOnly ? 'Skills' : null
   }
   const activeIndex = Math.min(active, Math.max(matches.length - 1, 0))
@@ -101,6 +125,15 @@ export function Composer({
   // Below the box while it sits in the middle of a new chat and the whole menu fits there, above
   // it once it is at the bottom. `.skill-menu` is 300px at its tallest and sits 6px from the box.
   const menuPlace = usePopupPlace(visible, areaRef, 300, 6)
+
+  // A message that was not sent after all is put back as it was, in front of what was typed since.
+  useEffect(() => {
+    if (!returned) return
+    setDraft((now) => [returned.text, now].filter(Boolean).join('\n'))
+    setPicked((now) => now ?? returned.skill ?? null)
+    setFiles((now) => [...returned.attachments, ...now].slice(0, MAX_ATTACHMENTS))
+    inputRef.current?.focus()
+  }, [returned])
 
   // Read the list each time the menu opens: skills can be added while the app is running.
   useEffect(() => {
@@ -126,11 +159,11 @@ export function Composer({
     try {
       const { files: more, problems } = await attachable(await reading, MAX_ATTACHMENTS - held.current)
       if (more.length) setFiles((now) => [...now, ...more].slice(0, MAX_ATTACHMENTS))
-      if (problems.length) notify({ kind: 'error', title: problems.length > 1 ? `${problems.length} 个文件没有添加` : '有一个文件没有添加', text: problemsText(problems) })
+      if (problems.length) notify(() => ({ kind: 'error', title: problems.length > 1 ? ui('{0} 个文件没有添加', problems.length) : ui('有一个文件没有添加'), text: problemsText(problems) }))
       const large = more.filter((file): file is FileAttachment => file.kind === 'file' && file.tooLarge !== undefined)
-      if (large.length) notify({ kind: 'warning', title: large.length > 1 ? `${large.length} 个文件过大` : '文件过大', text: largeText(large) })
+      if (large.length) notify(() => ({ kind: 'warning', title: large.length > 1 ? ui('{0} 个文件过大', large.length) : ui('文件过大'), text: largeText(large) }))
     } catch (err) {
-      notify({ kind: 'error', title: '添加文件没有成功', text: errorText(err) })
+      notify(() => ({ kind: 'error', title: ui('添加文件没有成功'), text: errorText(err) }))
     }
     inputRef.current?.focus()
   }
@@ -233,7 +266,7 @@ export function Composer({
         <div className="skill-menu" id="skill-menu" role="listbox" aria-label="Skills" data-side={menuPlace.side} style={roomStyle(menuPlace)}>
           {matches.length === 0 ? (
             <div className="skill-empty">
-              {skills.length === 0 ? '还没有 Skill。在"设置 → Skills"里可以打开文件夹添加。' : '没有匹配的 Skill'}
+              {skills.length === 0 ? ui('还没有 Skill。在“插件”页的 Skills 里可以打开文件夹添加。') : ui('没有匹配的 Skill')}
             </div>
           ) : (
             matches.map((skill, index) => (
@@ -263,8 +296,14 @@ export function Composer({
           )}
         </div>
       )}
-      <AttachmentRow files={files} onRemove={(index) => setFiles((now) => now.filter((_, i) => i !== index))} />
+      <AttachmentRow
+        files={files}
+        onRemove={(index) => setFiles((now) => now.filter((_, i) => i !== index))}
+        // Judged by the model in use, as the notice is: another one picked turns the marks with it.
+        placeOnly={(file) => onlyPlaceReaches(file, provider)}
+      />
       <textarea
+        data-message-box
         ref={inputRef}
         value={draft}
         onChange={(e) => {
@@ -278,10 +317,10 @@ export function Composer({
           e.preventDefault()
           void attachDropped(droppedFiles(e.clipboardData))
         }}
-        placeholder={blocked || `输入消息，${enter === 'send' ? `${keysInText('Shift+Enter', isMac)} 换行` : `${sendKeys} 发送`}，输入 / 选择 Skill`}
+        placeholder={blocked || ui('输入消息，{0}，输入 / 选择 Skill', enter === 'send' ? ui('{0} 换行', keysInText('Shift+Enter', isMac)) : ui('{0} 发送', sendKeys))}
         disabled={Boolean(blocked)}
         rows={1}
-        aria-label="消息"
+        aria-label={ui('消息')}
         aria-controls={visible ? 'skill-menu' : undefined}
       />
       <div className="composer-bar">
@@ -291,7 +330,7 @@ export function Composer({
         {picked && (
           <span className="chip">
             {picked}
-            <button className="chip-remove" onClick={() => setPicked(null)} aria-label={`取消使用 Skill ${picked}`}>
+            <button className="chip-remove" onClick={() => setPicked(null)} aria-label={ui('取消使用 Skill {0}', picked)}>
               ×
             </button>
           </span>
@@ -308,7 +347,7 @@ export function Composer({
           />
         )}
         {running ? (
-          <button type="button" className="send send-stop" onClick={onStop} aria-label="停止" data-tip="停止">
+          <button type="button" className="send send-stop" onClick={onStop} aria-label={ui('停止')} data-tip={ui('停止')}>
             <StopIcon />
           </button>
         ) : (
@@ -317,8 +356,8 @@ export function Composer({
             className="send"
             onClick={submit}
             disabled={Boolean(blocked) || (!draft.trim() && files.length === 0)}
-            aria-label="发送"
-            data-tip={`发送（${sendKeys}）`}
+            aria-label={ui('发送')}
+            data-tip={ui('发送（{0}）', sendKeys)}
           >
             <EnterIcon />
           </button>

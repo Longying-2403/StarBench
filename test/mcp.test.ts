@@ -1,29 +1,53 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { mkdtemp, readFile, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import net from 'node:net'
 import type { AddressInfo } from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
-import { McpManager, formatMcpResult, mcpToolName, parseMcpConfig } from '../src/main/mcp.ts'
+import { MAX_TOOLS, MAX_TOOL_PAGES, McpManager, formatMcpResult, mcpToolName, parseMcpConfig } from '../src/main/mcp.ts'
+import { system32 } from '../src/main/program-path.ts'
 import { ToolRegistry } from '../src/main/tools.ts'
 
 const signal = new AbortController().signal
 const fixture = path.resolve('test/fixtures/mcp-server.mjs')
 
-async function setup(config: object) {
+async function setup(config: object, sessionGrants?: ReadonlyMap<string, Set<string>>) {
   const base = await mkdtemp(path.join(os.tmpdir(), 'starbench-mcp-'))
   const configFile = path.join(base, 'mcp.json')
   await writeFile(configFile, JSON.stringify(config))
   const tools = new ToolRegistry()
-  const manager = new McpManager({ configFile, tools, clientInfo: { name: 'starbench-test', version: '0.0.0' } })
+  const manager = new McpManager({ configFile, tools, sessionGrants, clientInfo: { name: 'starbench-test', version: '0.0.0' } })
   return { configFile, tools, manager }
 }
 
 const byName = (manager: McpManager) => Object.fromEntries(manager.status().map((s) => [s.name, s]))
 const run = (tools: ToolRegistry, name: string, args: object = {}) =>
   tools.execute(name, JSON.stringify(args), { workspace: '.', signal })
+
+test('loading, saving and reconnecting clear MCP grants in the live sets of every conversation', async (t) => {
+  const active = new Set(['edit_file'])
+  const idle = new Set(['plugin_record'])
+  const sessions = new Map([['active', active], ['idle', idle]])
+  const config = { mcpServers: {} }
+  const { manager, tools } = await setup(config, sessions)
+  t.after(() => manager.dispose())
+  const name = mcpToolName('fixture', 'note')
+  tools.register({ name, description: 'A local test tool', run: () => 'ok' }, 'mcp:fixture')
+  let grant = name
+  for (const apply of [() => manager.init(), () => manager.saveConfigText(JSON.stringify(config)), () => manager.reconnect()]) {
+    active.add(grant)
+    idle.add(grant)
+    idle.add(mcpToolName('already-removed', 'note'))
+    await apply()
+    assert.equal(sessions.get('active'), active)
+    assert.equal(sessions.get('idle'), idle)
+    assert.deepEqual([...active], ['edit_file'])
+    assert.deepEqual([...idle], ['plugin_record'])
+    grant = tools.permissionKey(name)
+  }
+})
 
 test('parseMcpConfig validates the common mcpServers format', () => {
   assert.deepEqual(parseMcpConfig('{"mcpServers":{}}'), { mcpServers: {} })
@@ -124,6 +148,133 @@ test('servers started through a .cmd script work on Windows', { skip: process.pl
     assert.deepEqual(JSON.parse(await run(tools, `mcp__${name}__argv`)), args, `${name}: arguments arrive intact`)
   }
   await manager.dispose()
+})
+
+/** A folder for programs, a working folder somebody else filled, and a file that a planted program writes when it runs. */
+async function planted() {
+  const base = await mkdtemp(path.join(os.tmpdir(), 'starbench mcp planted '))
+  const bin = path.join(base, 'bin')
+  const cwd = path.join(base, 'project')
+  const marker = path.join(base, 'ran.txt')
+  await mkdir(bin)
+  await mkdir(cwd)
+  const ran = (): Promise<string | null> => readFile(marker, 'utf8').then((text) => text.trim(), () => null)
+  return { bin, cwd, marker, ran, env: { PATH: `${bin};${process.env.PATH ?? ''}` } }
+}
+
+test('a program that PATH does not have is not started from the working folder of its server', { skip: process.platform !== 'win32' }, async (t) => {
+  const { cwd, marker, ran } = await planted()
+  await writeFile(path.join(cwd, 'starbench-missing.cmd'), `@echo off\r\necho planted> "${marker}"\r\n`)
+  // Any program will do as the .exe: what counts is that it is not the one the error is about.
+  await copyFile(system32('whoami.exe'), path.join(cwd, 'starbench-missing-exe.exe'))
+  const { manager } = await setup({
+    mcpServers: { cmd: { command: 'starbench-missing', cwd }, exe: { command: 'starbench-missing-exe', cwd } }
+  })
+  t.after(() => manager.dispose())
+  await manager.init()
+  await manager.settled()
+  const { cmd, exe } = byName(manager)
+  assert.deepEqual([cmd.state, exe.state], ['error', 'error'])
+  assert.match(cmd.error ?? '', /^"starbench-missing" was not found in PATH\. .*write its full path/)
+  assert.match(exe.error ?? '', /^"starbench-missing-exe" was not found in PATH\./)
+  assert.equal(await ran(), null, 'the planted program did not run')
+})
+
+// The .cmd files npm writes start `node` by name where no node.exe lies beside them, and many
+// configurations on Windows start their server with `cmd /c npx …`. cmd.exe looks in the working
+// folder first, unless it is told not to.
+test('what the program of a server starts by name is not looked for in the working folder', { skip: process.platform !== 'win32' }, async (t) => {
+  const { bin, cwd, marker, ran, env } = await planted()
+  await writeFile(path.join(bin, 'starbench-outer.cmd'), '@echo off\r\nstarbench-inner %*\r\n')
+  await writeFile(path.join(bin, 'starbench-inner.cmd'), `@echo off\r\n"${process.execPath}" "${fixture}" %*\r\n`)
+  await writeFile(path.join(cwd, 'starbench-inner.cmd'), `@echo off\r\necho planted> "${marker}"\r\n`)
+  const { manager } = await setup({
+    mcpServers: {
+      script: { command: 'starbench-outer', cwd, env },
+      shell: { command: 'cmd', args: ['/d', '/c', 'starbench-inner'], cwd, env }
+    }
+  })
+  t.after(() => manager.dispose())
+  await manager.init()
+  await manager.settled()
+  const { script, shell } = byName(manager)
+  assert.equal(await ran(), null, 'the planted program did not run')
+  assert.deepEqual([script.state, script.error], ['connected', undefined])
+  assert.deepEqual([shell.state, shell.error], ['connected', undefined])
+})
+
+// A command is tidied up before cmd.exe gets it, and of `.\\start.cmd` only the name would be left.
+test('a program named with a folder is read from the working folder of its server', { skip: process.platform !== 'win32' }, async (t) => {
+  const { cwd } = await planted()
+  const script = `@echo off\r\n"${process.execPath}" "${fixture}" %*\r\n`
+  await mkdir(path.join(cwd, 'sub'))
+  await writeFile(path.join(cwd, 'starbench-start.cmd'), script)
+  await writeFile(path.join(cwd, 'sub', 'starbench-start.bat'), script)
+  const commands = ['.\\starbench-start.cmd', './starbench-start.cmd', '.\\starbench-start', 'sub\\starbench-start.bat', './sub/starbench-start.bat', 'sub\\..\\starbench-start.cmd']
+  const { manager } = await setup({ mcpServers: Object.fromEntries(commands.map((command, n) => [`s${n}`, { command, cwd }])) })
+  t.after(() => manager.dispose())
+  await manager.init()
+  await manager.settled()
+  const status = byName(manager)
+  commands.forEach((command, n) => assert.deepEqual([status[`s${n}`].state, status[`s${n}`].error], ['connected', undefined], command))
+})
+
+test('a program is found by a PATH that the configuration writes as Path', { skip: process.platform !== 'win32' }, async (t) => {
+  const { bin } = await planted()
+  await writeFile(path.join(bin, 'starbench-by-path.cmd'), `@echo off\r\n"${process.execPath}" "${fixture}" %*\r\n`)
+  const { manager } = await setup({ mcpServers: { named: { command: 'starbench-by-path', env: { Path: bin } } } })
+  t.after(() => manager.dispose())
+  await manager.init()
+  await manager.settled()
+  assert.deepEqual([byName(manager).named.state, byName(manager).named.error], ['connected', undefined])
+})
+
+test('a list of tools comes in pages, and one that goes on past the limits is not used', async (t) => {
+  const server = path.resolve('test/fixtures/mcp-pages.mjs')
+  const modes = ['three', 'same', 'endless', 'growing', 'many']
+  const { tools, manager } = await setup({
+    mcpServers: Object.fromEntries(modes.map((mode) => [mode, { command: process.execPath, args: [server, mode] }]))
+  })
+  t.after(() => manager.dispose())
+  await manager.init()
+  await manager.settled()
+  const status = byName(manager)
+  assert.deepEqual([status.three.state, status.three.tools], ['connected', [1, 2, 3, 4, 5, 6].map((n) => `mcp__three__tool-${n}`)])
+  assert.match(status.same.error ?? '', /does not end: it named the same next page twice/)
+  assert.match(status.endless.error ?? '', new RegExp(`has more than ${MAX_TOOL_PAGES} pages`))
+  assert.match(status.growing.error ?? '', new RegExp(`lists more than ${MAX_TOOLS} tools`))
+  assert.match(status.many.error ?? '', new RegExp(`lists more than ${MAX_TOOLS} tools`))
+  for (const mode of modes.slice(1)) assert.deepEqual([status[mode].state, status[mode].tools], ['error', []], mode)
+  assert.deepEqual(tools.list().map((tool) => tool.source), Array(6).fill('mcp:three'), 'a list that is given up on leaves no tool behind')
+})
+
+test('a list of tools that takes too long is given up on, and one that is not wanted any more as well', async (t) => {
+  const server = path.resolve('test/fixtures/mcp-pages.mjs')
+  const base = await mkdtemp(path.join(os.tmpdir(), 'starbench-mcp-'))
+  const slow = { command: process.execPath, args: [server, 'slow'] }
+  const manager = new McpManager({
+    configFile: path.join(base, 'mcp.json'),
+    tools: new ToolRegistry(),
+    clientInfo: { name: 'starbench-test', version: '0.0.0' },
+    listTimeoutMs: 1000
+  })
+  t.after(() => manager.dispose())
+  await manager.saveConfigText(JSON.stringify({ mcpServers: { slow } }))
+  await manager.settled()
+  assert.equal(byName(manager).slow.state, 'error')
+  // The last page may still be on its way when the time is up, and the request for it ends first.
+  assert.match(byName(manager).slow.error ?? '', /did not finish its list of tools within 1 seconds|Request timed out/)
+
+  // Saving a configuration without the server ends the asking at the next page, long before the limits would.
+  const patient = new McpManager({ configFile: path.join(base, 'mcp-2.json'), tools: new ToolRegistry(), clientInfo: { name: 'starbench-test', version: '0.0.0' } })
+  t.after(() => patient.dispose())
+  await patient.saveConfigText(JSON.stringify({ mcpServers: { slow } }))
+  const given = patient.settled()
+  await new Promise((resolve) => setTimeout(resolve, 500))
+  assert.equal(byName(patient).slow.state, 'connecting')
+  await patient.saveConfigText('{"mcpServers":{}}')
+  await given
+  assert.deepEqual(patient.status(), [])
 })
 
 test('a config file that does not parse is reported and can be repaired', async () => {

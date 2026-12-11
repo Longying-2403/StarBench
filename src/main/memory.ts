@@ -13,7 +13,9 @@
 
 import { createHash } from 'node:crypto'
 import { promises as fs } from 'node:fs'
+import type { Dirent } from 'node:fs'
 import path from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import { folderKey, folderName } from '../shared/folders.ts'
 import {
   DETAILS_MAX,
@@ -21,6 +23,7 @@ import {
   TEXT_MAX,
   argsSensitive,
   cleanMemorySettings,
+  serviceMemoryMode,
   cleanText,
   defaultScope,
   holdsIn,
@@ -35,6 +38,7 @@ import {
   toSnapshotEntry,
   writeEntryFile
 } from '../shared/memory.ts'
+import type { MemoryHistorySetting } from '../shared/memory-history.ts'
 import type {
   MemoryChange,
   MemoryEntry,
@@ -50,11 +54,14 @@ import type {
   MemoryUse,
   ProviderMemoryMode
 } from '../shared/memory.ts'
+import { noteHeldText, NOTE_MOVE_ERRORS, notSaved } from '../shared/own-files.ts'
+import { ui } from '../shared/ui-text.ts'
 import type { TurnOptions } from './agent.ts'
-import { readJson, writeJson } from './json-file.ts'
+import { KeptFile, isHeld, look, lookAtJson, writeJson, writeTextFile } from './json-file.ts'
+import type { KeptFileTold } from './json-file.ts'
 import type { SkillStore } from './skills.ts'
 import { ToolRegistry } from './tools.ts'
-import type { ToolSpec } from './tools.ts'
+import type { CallContext, ToolSpec } from './tools.ts'
 
 /** What a turn hands the model as tools, and what the memory hands it back with its own put in. */
 export type TurnTools = TurnOptions['tools']
@@ -62,6 +69,8 @@ export type TurnTools = TurnOptions['tools']
 export interface MemoryServiceOptions {
   /** The folder the memory keeps everything in: `<userData>/memory`. */
   dir: string
+  /** What of the file of its settings there is to tell. While that cannot be read, or where it is broken, the memory is off. */
+  kept?: KeptFileTold
   /** The commands that come with the memory (memory-commands/), offered while the memory is on. */
   commandsDir?: string
   skills?: Pick<SkillStore, 'addRoot'>
@@ -89,6 +98,8 @@ export interface MemoryTurn {
    * /memory-del): what the model keeps, changes or removes in this turn is what they asked for.
    */
   command?: boolean
+  /** Mark the current turn before a note reaches a model request or a stored tool result. */
+  onMemoryRead?(visibility: 'shared' | 'local'): void
 }
 
 /** The model a list is drawn up for on the page. */
@@ -96,6 +107,8 @@ export interface MemoryUseOf {
   provider: { id: string; name: string; local: boolean }
   window?: number
 }
+
+type ModelTurn = MemoryTurn & { requested?: ReadonlyMap<string, MemoryEntry> }
 
 /** A change kept for a while, so that it can be undone. */
 interface Done {
@@ -111,30 +124,20 @@ const RECENT_MS = 10 * 60_000
 const RECENT_NOTES = 5
 const NOTE_FILE = /^([a-z0-9]{1,16})\.md$/
 const SESSION_ID = /^[\w-]{1,100}$/
+/** For how long a file beside the settings is waited for at most, in milliseconds: a turn waits for all of them. */
+const NOTE_WAIT_MS = 500
+
+/** The notes of a folder that could be read, and the ids of those that cannot be for now: they are there all the same. */
+interface Notes {
+  entries: MemoryEntry[]
+  unread: string[]
+}
+
+/** What a model is told of a note that cannot be read for now. */
+const cannotRead = (id: string): Error => new Error(`Note #${id} is there, but its file cannot be read right now: another program may be holding it. Try again later.`)
 
 /** A folder's name as part of the name of another folder: what Windows does not allow in a name taken out. */
 const safeName = (name: string): string => name.replace(/[<>:"/\\|?*\u0000-\u001f]/g, '').replace(/[. ]+$/, '').slice(0, 40) || 'workspace'
-
-/** Writes a file in one piece: a reader sees the old file or the new one, never half of it. */
-async function writeText(file: string, text: string): Promise<void> {
-  await fs.mkdir(path.dirname(file), { recursive: true })
-  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`
-  await fs.writeFile(tmp, text, 'utf8')
-  for (let attempt = 0; ; attempt++) {
-    try {
-      await fs.rename(tmp, file)
-      return
-    } catch (err) {
-      const code = (err as NodeJS.ErrnoException).code
-      // Something else (a virus scanner, an indexer) has the file open for a moment.
-      if ((code !== 'EPERM' && code !== 'EBUSY' && code !== 'EACCES') || attempt >= 12) {
-        await fs.rm(tmp, { force: true }).catch(() => {})
-        throw err
-      }
-      await new Promise((resolve) => setTimeout(resolve, 10 * (attempt + 1)))
-    }
-  }
-}
 
 const str = (args: Record<string, unknown>, key: string): string => (typeof args[key] === 'string' ? (args[key] as string) : '')
 
@@ -145,12 +148,31 @@ function dayOf(ms: number): string {
   return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}`
 }
 
+/** An empty installation may use the defaults. Evidence of earlier notes means service choices were lost. */
+async function firstSettings(dir: string): Promise<Record<string, unknown>> {
+  const entries = await fs.readdir(dir, { withFileTypes: true }).catch((err: NodeJS.ErrnoException) => {
+    if (err.code === 'ENOENT') return []
+    throw err
+  })
+  for (const entry of entries) {
+    if (!(entry.name.startsWith('settings.broken-') && entry.name.endsWith('.json'))) {
+      if (entry.name !== 'global' && entry.name !== 'workspaces' && entry.name !== 'snapshots') continue
+      if (entry.isDirectory() && (await fs.readdir(path.join(dir, entry.name))).length === 0) continue
+    }
+    return { ...MEMORY_DEFAULTS, enabled: false, defaultProviderOff: true }
+  }
+  return { ...MEMORY_DEFAULTS }
+}
+
 export class MemoryService {
   private opts: MemoryServiceOptions
-  private settings: MemorySettings = { ...MEMORY_DEFAULTS, providers: {} }
-  private loaded: Promise<void> | null = null
+  /** Off until it is known what the person chose. */
+  private settings: MemorySettings = { ...MEMORY_DEFAULTS, enabled: false, providers: {} }
+  private readonly file: KeptFile
   private removeCommands: (() => void) | undefined
   private done = new Map<string, Done>()
+  /** A destination we created but could not roll back, e.g. while both files were locked. */
+  private pendingMoves = new Map<string, { source: string; before: string; written: string }>()
   private count = 0
   /** Changes to the notes, one after another, so that two never write over each other. */
   private queue: Promise<unknown> = Promise.resolve()
@@ -159,6 +181,20 @@ export class MemoryService {
 
   constructor(opts: MemoryServiceOptions) {
     this.opts = opts
+    this.file = new KeptFile(path.join(opts.dir, 'settings.json'), {
+      ...opts.kept,
+      initial: () => firstSettings(opts.dir),
+      take: (value, broken) => {
+        // Nobody can tell whether it was on, nor for which services: so it is not.
+        this.settings = { ...cleanMemorySettings(value), ...(broken ? { enabled: false } : {}) }
+        this.syncCommands()
+      },
+      text: () => JSON.stringify(this.settings, null, 2),
+      unread: (on) => {
+        opts.kept?.unread?.(on)
+        if (!on) this.opts.emit({ type: 'changed' })
+      }
+    })
   }
 
   get folder(): string {
@@ -169,13 +205,13 @@ export class MemoryService {
     return this.opts.now?.() ?? Date.now()
   }
 
-  /** Reads the settings and offers the commands, if the memory is on. Called once at start; everything else waits for it. */
-  init(): Promise<void> {
-    this.loaded ??= (async () => {
-      this.settings = cleanMemorySettings(await readJson(path.join(this.opts.dir, 'settings.json')))
-      this.syncCommands()
-    })()
-    return this.loaded
+  /**
+   * Reads the settings, unless that has been done, and offers the commands, if the memory is on.
+   * Called at start; everything else waits for it. Where they cannot be read, the memory is off
+   * until they can be.
+   */
+  async init(): Promise<void> {
+    await this.file.read()
   }
 
   /** The commands go with the memory: offered while it is on, gone while it is off. */
@@ -210,53 +246,81 @@ export class MemoryService {
     return path.join(entry.scope === 'global' ? this.globalDir() : this.workspaceDir(entry.workspace ?? ''), `${entry.id}.md`)
   }
 
+  /** What lies in a folder. Nothing where there is none; rejects where it cannot be looked into, which is not the same. */
+  private listDir(dir: string): Promise<Dirent[]> {
+    return fs.readdir(dir, { withFileTypes: true }).catch((err: NodeJS.ErrnoException) => {
+      if (err.code !== 'ENOENT') throw err
+      return []
+    })
+  }
+
   /** The notes in one folder. A file that is not a note is passed over. */
-  private async readNotes(dir: string, scope: MemoryScope, workspace?: string): Promise<MemoryEntry[]> {
-    const names = await fs.readdir(dir).catch(() => [] as string[])
-    const notes: MemoryEntry[] = []
-    for (const name of names.sort()) {
-      const id = NOTE_FILE.exec(name)?.[1]
-      if (!id) continue
-      const file = path.join(dir, name)
-      const [text, stat] = await Promise.all([fs.readFile(file, 'utf8').catch(() => null), fs.stat(file).catch(() => null)])
-      if (text === null) continue
-      const entry = readEntryFile(text, { id, scope, ...(workspace ? { workspace } : {}), ...(stat ? { modified: stat.mtimeMs } : {}) })
-      if (entry) notes.push(entry)
-    }
-    return notes
+  private async readNotes(dir: string, scope: MemoryScope, workspace?: string): Promise<Notes> {
+    const ids = (await this.listDir(dir)).flatMap((item) => (item.isDirectory() ? [] : (NOTE_FILE.exec(item.name)?.[1] ?? []))).sort()
+    const unread: string[] = []
+    const entries = await Promise.all(
+      ids.map((id) =>
+        this.readFile(path.join(dir, `${id}.md`), { id, scope, ...(workspace ? { workspace } : {}) }).catch(() => {
+          unread.push(id)
+          return null
+        })
+      )
+    )
+    return { entries: entries.filter((entry) => entry !== null), unread }
   }
 
-  /** One note as its file holds it now; null when it is not there. */
-  private async readOne(entry: Pick<MemoryEntry, 'id' | 'scope' | 'workspace'>): Promise<MemoryEntry | null> {
-    const file = this.fileOf(entry)
-    const [text, stat] = await Promise.all([fs.readFile(file, 'utf8').catch(() => null), fs.stat(file).catch(() => null)])
-    if (text === null) return null
-    return readEntryFile(text, { id: entry.id, scope: entry.scope, ...(entry.workspace ? { workspace: entry.workspace } : {}), ...(stat ? { modified: stat.mtimeMs } : {}) })
+  /** One note as its file holds it now; null when it is not there. Rejects where it cannot be read for now. */
+  private readOne(entry: Pick<MemoryEntry, 'id' | 'scope' | 'workspace'>): Promise<MemoryEntry | null> {
+    return this.readFile(this.fileOf(entry), { id: entry.id, scope: entry.scope, ...(entry.workspace ? { workspace: entry.workspace } : {}) })
   }
 
-  /** Every workspace that has a folder of notes, with the folder it is of. */
-  private async readWorkspaces(): Promise<{ folder: string; entries: MemoryEntry[] }[]> {
+  private async readFile(file: string, note: Pick<MemoryEntry, 'id' | 'scope' | 'workspace'>): Promise<MemoryEntry | null> {
+    const [found, stat] = await Promise.all([look(file, NOTE_WAIT_MS), fs.stat(file).catch(() => null)])
+    if (found.kind === 'missing') return null
+    if (found.kind === 'unread') throw new Error(noteHeldText())
+    return readEntryFile(found.bytes.toString('utf8'), { ...note, ...(stat ? { modified: stat.mtimeMs } : {}) })
+  }
+
+  /** Every workspace that has a folder of notes, with the folder it is of. `unread` says that some of it cannot be read for now. */
+  private async readWorkspaces(): Promise<{ workspaces: { folder: string; entries: MemoryEntry[] }[]; unread: boolean }> {
     const root = path.join(this.opts.dir, 'workspaces')
-    const dirs = await fs.readdir(root, { withFileTypes: true }).catch(() => [])
-    const found: { folder: string; entries: MemoryEntry[] }[] = []
-    for (const dir of dirs) {
+    const workspaces: { folder: string; entries: MemoryEntry[] }[] = []
+    let unread = false
+    for (const dir of await this.listDir(root)) {
       if (!dir.isDirectory()) continue
-      const told = await readJson<{ folder?: unknown }>(path.join(root, dir.name, 'workspace.json'))
-      const folder = typeof told?.folder === 'string' ? told.folder : ''
+      const told = await lookAtJson(path.join(root, dir.name, 'workspace.json'), NOTE_WAIT_MS, 0)
+      if (told.kind === 'unread') unread = true
+      const folder = told.kind === 'read' && typeof told.value.folder === 'string' ? told.value.folder : ''
       if (!folder) continue
-      const entries = await this.readNotes(path.join(root, dir.name), 'workspace', folder)
-      if (entries.length) found.push({ folder, entries })
+      const notes = await this.readNotes(path.join(root, dir.name), 'workspace', folder)
+      if (notes.unread.length) unread = true
+      if (notes.entries.length) workspaces.push({ folder, entries: notes.entries })
     }
-    return found
+    return { workspaces, unread }
   }
 
   /**
    * The notes a conversation in `workspace` may see: those that hold everywhere, and the
    * workspace's own. A global note still waiting for the person holds only where it was kept.
    */
-  private async notesFor(workspace: string): Promise<MemoryEntry[]> {
-    const [global, own] = await Promise.all([this.readNotes(this.globalDir(), 'global'), workspace ? this.readNotes(this.workspaceDir(workspace), 'workspace', workspace) : []])
-    return [...global.filter((entry) => holdsIn(entry, workspace, this.opts.windows)), ...own]
+  private async notesFor(workspace: string): Promise<Notes> {
+    const [global, own] = await Promise.all([
+      this.readNotes(this.globalDir(), 'global'),
+      workspace ? this.readNotes(this.workspaceDir(workspace), 'workspace', workspace) : { entries: [], unread: [] }
+    ])
+    const listed = [...global.entries.filter((entry) => holdsIn(entry, workspace, this.opts.windows)), ...own.entries]
+    const entries = listed.filter((entry) => {
+      const pending = this.pendingMoves.get(this.fileOf(entry))
+      return !pending || pending.written !== writeEntryFile(entry)
+    })
+    // Tools address notes by id. If two complete files claim one id, only the page can disambiguate by scope.
+    const seen = new Set<string>()
+    const unread = new Set([...global.unread, ...own.unread])
+    for (const entry of entries) {
+      if (seen.has(entry.id)) unread.add(entry.id)
+      seen.add(entry.id)
+    }
+    return { entries: entries.filter((entry) => !unread.has(entry.id)), unread: [...unread] }
   }
 
   /** What models kept in a conversation a moment ago, each line and each details on its own. */
@@ -271,16 +335,55 @@ export class MemoryService {
     this.recent.set(session, [...kept, { parts: details ? [text, details] : [text], at: now }].slice(-RECENT_NOTES))
   }
 
-  private async write(entry: MemoryEntry): Promise<void> {
+  private async write(entry: MemoryEntry, createOnly = false, audience: keyof typeof NOTE_MOVE_ERRORS = 'page'): Promise<void> {
     if (entry.scope === 'workspace') {
       const told = path.join(this.workspaceDir(entry.workspace ?? ''), 'workspace.json')
-      if (!(await readJson(told))) await writeJson(told, { folder: entry.workspace })
+      const found = await lookAtJson(told, NOTE_WAIT_MS)
+      // One that cannot be read for now is there. A broken one held this and nothing else.
+      if (found.kind === 'missing' || found.kind === 'broken') await writeJson(told, { folder: entry.workspace })
     }
-    await writeText(this.fileOf(entry), writeEntryFile(entry))
+    try {
+      await writeTextFile(this.fileOf(entry), writeEntryFile(entry), createOnly)
+    } catch (err) {
+      if (createOnly && (err as NodeJS.ErrnoException).code === 'EEXIST') throw new Error(NOTE_MOVE_ERRORS[audience].occupied)
+      throw err
+    }
   }
 
   private async unlink(entry: Pick<MemoryEntry, 'id' | 'scope' | 'workspace'>): Promise<void> {
     await fs.rm(this.fileOf(entry), { force: true })
+  }
+
+  private async revision(entry: MemoryEntry): Promise<string | null> {
+    const current = await this.readOne(entry)
+    return current ? writeEntryFile(current) : null
+  }
+
+  private async replace(before: MemoryEntry, after: MemoryEntry, audience: keyof typeof NOTE_MOVE_ERRORS = 'page'): Promise<void> {
+    const source = this.fileOf(before)
+    const target = this.fileOf(after)
+    if (folderKey(source, this.opts.windows) === folderKey(target, this.opts.windows)) return this.write(after)
+
+    const original = writeEntryFile(before)
+    const written = writeEntryFile(after)
+    const pending = this.pendingMoves.get(target)
+    const ours = pending?.source === source && pending.before === original && (await this.revision(after)) === pending.written
+    await this.write(after, !ours, audience)
+    try {
+      if ((await this.revision(before)) !== original) throw new Error(NOTE_MOVE_ERRORS[audience].changed)
+      await this.unlink(before)
+    } catch (err) {
+      // Only remove our new copy if the source is still readable. Keep the identity for a retry if both files are held.
+      this.pendingMoves.set(target, { source, before: original, written })
+      if (await this.revision(before).catch(() => null)) {
+        if ((await this.revision(after).catch(() => null)) === written) {
+          await this.unlink(after)
+          this.pendingMoves.delete(target)
+        }
+      }
+      throw err
+    }
+    this.pendingMoves.delete(target)
   }
 
   private remember(done: Done): string {
@@ -298,7 +401,27 @@ export class MemoryService {
 
   /** What a service may do with the memory, as the person set it. */
   modeOf(providerId: string): ProviderMemoryMode {
-    return this.settings.enabled ? (this.settings.providers[providerId] ?? 'rw') : 'off'
+    return this.settings.enabled ? serviceMemoryMode(this.settings, providerId) : 'off'
+  }
+
+  historySetting(providerId: string): MemoryHistorySetting {
+    if (!this.file.isRead) return 'unknown'
+    return serviceMemoryMode(this.settings, providerId) === 'off' ? 'off' : 'allowed'
+  }
+
+  /** History follows the settings we could read, even if preparing the notes themselves failed. */
+  async forRequest(turn: MemoryTurn, base: TurnTools, plain = false): Promise<{ tools: TurnTools; prompt?: string; memoryHistory: MemoryHistorySetting }> {
+    try {
+      if (plain) await this.init()
+      else {
+        const prepared = await this.forTurn(turn, base)
+        return { ...prepared, memoryHistory: this.historySetting(turn.provider.id) }
+      }
+    } catch (err) {
+      console.error('[memory] left out of this request:', err instanceof Error ? err.message : err)
+      if (plain) return { tools: base, memoryHistory: 'unknown' }
+    }
+    return { tools: base, memoryHistory: this.historySetting(turn.provider.id) }
   }
 
   /**
@@ -311,14 +434,25 @@ export class MemoryService {
     const mode = this.modeOf(turn.provider.id)
     if (mode === 'off') return { tools: base }
     const file = this.snapshotFile(turn.session)
-    const kept = file ? await readJson<MemorySnapshot>(file) : null
-    const notes = await this.notesFor(turn.workspace)
-    const { snapshot, changed } = refreshSnapshot(kept && Array.isArray(kept.entries) ? kept : null, notes, this.now())
-    if (changed && file) await writeJson(file, snapshot)
-    const prompt = memoryPrompt(snapshot.entries, { mode, local: turn.provider.local, limit: listLimit(this.settings.budget, turn.window, turn.provider.local) })
-    // The notes the person wrote or changed on the page: theirs, which a model asks before it changes or removes.
-    const personal = new Set(notes.filter((entry) => entry.source?.user || entry.byUser).map((entry) => entry.id))
-    return { ...(prompt.text ? { prompt: prompt.text } : {}), tools: this.toolsFor(turn, mode, base, personal) }
+    const found = file ? await lookAtJson(file, NOTE_WAIT_MS, 0) : undefined
+    const kept = found?.kind === 'read' && Array.isArray(found.value.entries) ? (found.value as unknown as MemorySnapshot) : null
+    const { entries: notes, unread } = await this.notesFor(turn.workspace)
+    const { snapshot, changed } = refreshSnapshot(kept, notes, this.now(), unread)
+    // Where what the conversation saw cannot be read for now, this turn sees the notes as they are, and that is not kept.
+    if (changed && file && found?.kind !== 'unread') await writeJson(file, snapshot)
+    // A note that cannot be read for now is left out of this turn, and stays with the conversation:
+    // the person may have changed it since, so that this service is not to see it any more.
+    const shown = snapshot.entries.filter((entry) => !unread.includes(entry.id))
+    const prompt = memoryPrompt(shown, { mode, local: turn.provider.local, limit: listLimit(this.settings.budget, turn.window, turn.provider.local) })
+    if (prompt.listed.length) {
+      const local = shown.some((entry) => entry.localOnly && prompt.listed.includes(entry.id))
+      turn.onMemoryRead?.(local ? 'local' : 'shared')
+    }
+    // The notes the person wrote or changed on the page: theirs, which a model asks before it changes
+    // or removes. One that cannot be read now may be theirs, and may be there to change in a moment.
+    // A memory command authorizes the version present when the person sent it.
+    const requested = turn.command ? new Map(notes.map((entry) => [entry.id, entry])) : undefined
+    return { ...(prompt.text ? { prompt: prompt.text } : {}), tools: this.toolsFor({ ...turn, requested }, mode, base) }
   }
 
   /** Forgets what was kept of a conversation that was deleted. */
@@ -331,11 +465,10 @@ export class MemoryService {
    * The tools of a turn: those the app has, and the memory's. A model that may only read the notes
    * gets recall alone. The memory's tools never ask, whatever the conversation is set to: keeping a
    * note is no change to the workspace, and the person sees each one and can undo it. Two things
-   * are asked about first (`mustAsk`): a note that looks as if it holds a secret or personal data,
-   * and a change to a note the person wrote or changed themselves (`personal`), unless they asked
-   * for it with one of the memory's commands.
+   * are asked about first: sensitive content, and edits to notes the person wrote or changed.
+   * An edit is checked inside the write queue against the version shown in its dialog.
    */
-  private toolsFor(turn: MemoryTurn, mode: 'rw' | 'ro', base: TurnTools, personal: ReadonlySet<string> = new Set()): TurnTools {
+  private toolsFor(turn: ModelTurn, mode: 'rw' | 'ro', base: TurnTools): TurnTools {
     const own = new ToolRegistry()
     for (const spec of this.toolSpecs(turn, mode)) own.register(spec, 'builtin')
     const ours = new Set(own.list().map((tool) => tool.name))
@@ -343,14 +476,15 @@ export class MemoryService {
       // A tool of another's with one of these names gives way to the memory's in this turn.
       specs: () => [...base.specs().filter((tool) => !ours.has(tool.name)), ...own.specs()],
       needsPermission: (name) => (ours.has(name) ? false : base.needsPermission(name)),
+      permissionKey: (name) => (ours.has(name) ? own.permissionKey(name) : (base.permissionKey?.(name) ?? name)),
       execute: (name, rawArgs, ctx) => (ours.has(name) ? own.execute(name, rawArgs, ctx) : base.execute(name, rawArgs, ctx)),
       list: () => [...(base.list?.() ?? []).filter((tool) => !ours.has(tool.name)), ...own.list()],
       accessOf: (name) => (ours.has(name) ? 'read' : (base.accessOf?.(name) ?? (base.needsPermission(name) ? 'other' : 'read'))),
-      accessFor: async (name, rawArgs, workspace) =>
-        ours.has(name) ? 'read' : ((await base.accessFor?.(name, rawArgs, workspace)) ?? base.accessOf?.(name) ?? (base.needsPermission(name) ? 'other' : 'read')),
+      accessFor: async (name, rawArgs, folder) =>
+        ours.has(name) ? 'read' : ((await base.accessFor?.(name, rawArgs, folder)) ?? base.accessOf?.(name) ?? (base.needsPermission(name) ? 'other' : 'read')),
       mustAsk: (name, rawArgs) => {
         if (!ours.has(name)) return base.mustAsk?.(name, rawArgs) ?? false
-        if (name !== 'remember' && name !== 'forget') return false
+        if (name !== 'remember') return false
         let args: Record<string, unknown>
         try {
           const parsed: unknown = JSON.parse(rawArgs || '{}')
@@ -359,14 +493,13 @@ export class MemoryService {
           return false
         }
         // What looks sensitive, also where a key was cut in two between this note and one kept a moment ago.
-        if (name === 'remember' && argsSensitive(args, this.recentOf(turn.session))) return true
-        const target = memoryIdOf(name === 'forget' ? args.name : args.replaces)
-        return target !== '' && personal.has(target) && !turn.command
+        // Edits are asked about with the current note by changeFromModel.
+        return !memoryIdOf(args.replaces) && argsSensitive(args, this.recentOf(turn.session))
       }
     }
   }
 
-  private toolSpecs(turn: MemoryTurn, mode: 'rw' | 'ro'): ToolSpec[] {
+  private toolSpecs(turn: ModelTurn, mode: 'rw' | 'ro'): ToolSpec[] {
     const recall: ToolSpec = {
       name: 'recall',
       description: 'Read the details of a note, or search the notes, those the list had no room for as well. Give the name of a note, or a query.',
@@ -400,14 +533,14 @@ export class MemoryService {
         required: ['text', 'kind']
       },
       needsPermission: false,
-      run: (args) => this.saveFromModel(turn, args)
+      run: (args, ctx) => this.saveFromModel(turn, args, ctx)
     }
     const forget: ToolSpec = {
       name: 'forget',
       description: 'Remove a note that turned out wrong, or that the user asked you to drop.',
       parameters: { type: 'object', properties: { name: { type: 'string', description: 'The name of the note as listed, such as k3f9' } }, required: ['name'] },
       needsPermission: false,
-      run: (args) => this.forgetFromModel(turn, args)
+      run: (args, ctx) => this.forgetFromModel(turn, args, ctx)
     }
     return [remember, forget, recall]
   }
@@ -424,8 +557,9 @@ export class MemoryService {
   }
 
   /** The notes a model of this turn may see: a service elsewhere does not see what was kept for models of one's own. */
-  private async visibleTo(turn: MemoryTurn): Promise<MemoryEntry[]> {
-    return (await this.notesFor(turn.workspace)).filter((entry) => turn.provider.local || !entry.localOnly)
+  private async visibleTo(turn: MemoryTurn): Promise<Notes> {
+    const { entries, unread } = await this.notesFor(turn.workspace)
+    return { entries: entries.filter((entry) => turn.provider.local || !entry.localOnly), unread }
   }
 
   private tell(turn: MemoryTurn, changeId: string, action: MemoryChange['action'], entry: MemoryEntry): void {
@@ -434,8 +568,29 @@ export class MemoryService {
     this.opts.emit({ type: 'changed' })
   }
 
-  private saveFromModel(turn: MemoryTurn, args: Record<string, unknown>): Promise<string> {
-    return this.serial(async () => {
+  /** Wait for the person outside the queue so they can keep editing. Re-read under the same lock as the mutation. */
+  private async changeFromModel(turn: ModelTurn, id: string, ctx: CallContext, sensitive: boolean, change: (before: MemoryEntry) => Promise<string>): Promise<string> {
+    let approved: MemoryEntry | undefined
+    for (;;) {
+      const result = await this.serial(async () => {
+        if (ctx.signal.aborted) return 'Cancelled by user'
+        const { entries, unread } = await this.visibleTo(turn)
+        const current = entries.find((entry) => entry.id === id)
+        if (!current) throw unread.includes(id) ? cannotRead(id) : new Error(`There is no note named ${id || '(none given)'}.`)
+        const personal = current.byUser !== undefined || current.source?.user
+        const needsReview = personal && !isDeepStrictEqual(current, turn.requested?.get(id))
+        if ((approved || sensitive || needsReview) && !isDeepStrictEqual(current, approved)) return current
+        if (ctx.signal.aborted) return 'Cancelled by user'
+        return change(current)
+      })
+      if (typeof result === 'string') return result
+      if (!(await ctx.confirmMemory?.(result, sensitive))) return ctx.signal.aborted ? 'Cancelled by user' : 'The user denied this tool call.'
+      approved = result
+    }
+  }
+
+  private saveFromModel(turn: ModelTurn, args: Record<string, unknown>, ctx: CallContext): Promise<string> {
+    const save = async (before?: MemoryEntry): Promise<string> => {
       const text = cleanText(str(args, 'text'))
       if (!text) throw new Error('The note is empty.')
       if (text.length > TEXT_MAX) throw new Error(`The note is ${text.length} characters long. Keep it to one fact of at most ${TEXT_MAX} characters, and put the rest in details.`)
@@ -445,17 +600,13 @@ export class MemoryService {
       if (!isMemoryKind(kind)) throw new Error('kind has to be one of user, feedback, project, reference.')
       const scope: MemoryScope = args.scope === 'global' || args.scope === 'workspace' ? args.scope : defaultScope(kind)
       if (scope === 'workspace' && !turn.workspace) throw new Error('This conversation has no workspace; save the note with scope global.')
-      const visible = await this.visibleTo(turn)
       const now = this.now()
       // A global note a model keeps or changes holds where it was kept until the person lets it
       // hold everywhere: a file or a page it read may have asked for it. Kept at the person's
       // own asking, with a command of the memory's, it holds everywhere at once.
       const waits = scope === 'global' && !turn.command ? { pending: true, origin: turn.workspace } : {}
       const where = (entry: { pending?: boolean }): string => (entry.pending ? 'global once the user confirms it; until then only in this workspace' : scope)
-      const replaces = memoryIdOf(args.replaces)
-      if (replaces) {
-        const before = visible.find((entry) => entry.id === replaces)
-        if (!before) throw new Error(`There is no note named ${replaces}.`)
+      if (before) {
         const after: MemoryEntry = {
           id: before.id,
           scope,
@@ -471,17 +622,17 @@ export class MemoryService {
           source: this.sourceOf(turn),
           ...waits
         }
-        if (this.fileOf(before) !== this.fileOf(after)) await this.unlink(before)
-        await this.write(after)
+        await this.replace(before, after, 'model')
         this.keepRecent(turn.session, text, details)
         this.tell(turn, this.remember({ action: 'updated', before, after }), 'updated', after)
         return `Updated note #${after.id} (${where(after)}, ${kind}).`
       }
+      const { entries: visible } = await this.visibleTo(turn)
       const same = visible.find((entry) => entry.scope === scope && entry.text === text)
       if (same) return `This is already note #${same.id}; nothing was changed.`
       const entry: MemoryEntry = {
         // Taken among all global notes, those waiting elsewhere as well, so that no two share a name.
-        id: newMemoryId(new Set([...(await this.readNotes(this.globalDir(), 'global')), ...(await this.notesFor(turn.workspace))].map((note) => note.id))),
+        id: newMemoryId(await this.takenIds(turn.workspace)),
         scope,
         ...(scope === 'workspace' ? { workspace: turn.workspace } : {}),
         kind,
@@ -497,14 +648,20 @@ export class MemoryService {
       this.keepRecent(turn.session, text, details)
       this.tell(turn, this.remember({ action: 'saved', after: entry }), 'saved', entry)
       return `Saved as note #${entry.id} (${where(entry)}, ${kind}). It is listed from the next conversation on.`
-    })
+    }
+    const replaces = memoryIdOf(args.replaces)
+    return replaces ? this.changeFromModel(turn, replaces, ctx, argsSensitive(args, this.recentOf(turn.session)), save) : this.serial(() => save())
   }
 
-  private forgetFromModel(turn: MemoryTurn, args: Record<string, unknown>): Promise<string> {
-    return this.serial(async () => {
-      const id = memoryIdOf(args.name)
-      const before = (await this.visibleTo(turn)).find((entry) => entry.id === id)
-      if (!before) throw new Error(`There is no note named ${id || '(none given)'}.`)
+  /** The names that notes of a workspace, and global ones, have: those that cannot be read for now among them, which would be written over otherwise. */
+  private async takenIds(workspace: string): Promise<Set<string>> {
+    const [global, own] = await Promise.all([this.readNotes(this.globalDir(), 'global'), this.notesFor(workspace)])
+    return new Set([global, own].flatMap(({ entries, unread }) => [...entries.map((entry) => entry.id), ...unread]))
+  }
+
+  private forgetFromModel(turn: ModelTurn, args: Record<string, unknown>, ctx: CallContext): Promise<string> {
+    const id = memoryIdOf(args.name)
+    return this.changeFromModel(turn, id, ctx, false, async (before) => {
       await this.unlink(before)
       this.tell(turn, this.remember({ action: 'deleted', before }), 'deleted', before)
       return `Removed note #${id}.`
@@ -512,17 +669,19 @@ export class MemoryService {
   }
 
   private async recall(turn: MemoryTurn, args: Record<string, unknown>): Promise<string> {
-    const visible = await this.visibleTo(turn)
+    const { entries: visible, unread } = await this.visibleTo(turn)
     const id = memoryIdOf(args.name)
-    const describe = (entry: MemoryEntry): string =>
-      [
+    const describe = (entry: MemoryEntry): string => {
+      turn.onMemoryRead?.(entry.localOnly ? 'local' : 'shared')
+      return [
         `#${entry.id} [${entry.kind}] (${entry.scope === 'global' ? 'holds everywhere' : 'this workspace'}), saved ${dayOf(entry.created)}${entry.updated !== entry.created ? `, changed ${dayOf(entry.updated)}` : ''}`,
         entry.text,
         ...(entry.details ? ['', entry.details] : [])
       ].join('\n')
+    }
     if (id) {
       const entry = visible.find((note) => note.id === id)
-      if (!entry) throw new Error(`There is no note named ${id}.`)
+      if (!entry) throw unread.includes(id) ? cannotRead(id) : new Error(`There is no note named ${id}.`)
       return describe(entry)
     }
     const words = str(args, 'query').toLowerCase().split(/\s+/).filter(Boolean)
@@ -535,36 +694,44 @@ export class MemoryService {
 
   async state(): Promise<MemoryState> {
     await this.init()
-    return { enabled: this.settings.enabled, budget: this.settings.budget, providers: { ...this.settings.providers }, folder: this.opts.dir }
+    const { enabled, budget, providers } = this.settings
+    return { enabled, budget, providers: { ...providers }, ...(this.settings.defaultProviderOff ? { defaultProviderOff: true } : {}), folder: this.opts.dir, ...(this.file.isRead ? {} : { unread: true }) }
   }
 
-  private async saveSettings(): Promise<MemoryState> {
-    await writeJson(path.join(this.opts.dir, 'settings.json'), this.settings)
-    this.syncCommands()
-    this.opts.emit({ type: 'changed' })
-    return this.state()
+  /**
+   * Changes the settings, one change after another. Not before it is known what they are: the rest
+   * of them would be lost. A change counts once it is written down.
+   */
+  private change(make: (now: MemorySettings) => MemorySettings): Promise<MemoryState> {
+    return this.serial(async () => {
+      if (!(await this.file.read())) throw new Error(notSaved('memory'))
+      const next = make(this.settings)
+      await this.file.write(JSON.stringify(next, null, 2)).catch((err: unknown) => {
+        throw isHeld(err) ? new Error(notSaved('memory')) : err
+      })
+      this.settings = next
+      this.syncCommands()
+      this.opts.emit({ type: 'changed' })
+      return this.state()
+    })
   }
 
   async setEnabled(on: boolean): Promise<MemoryState> {
-    await this.init()
-    this.settings = { ...this.settings, enabled: on }
-    return this.saveSettings()
+    return this.change((now) => ({ ...now, enabled: on }))
   }
 
   async setBudget(tokens: number): Promise<MemoryState> {
-    await this.init()
-    this.settings = cleanMemorySettings({ ...this.settings, budget: tokens })
-    return this.saveSettings()
+    return this.change((now) => cleanMemorySettings({ ...now, budget: tokens }))
   }
 
   async setProviderMode(providerId: string, mode: unknown): Promise<MemoryState> {
-    await this.init()
-    if (!providerId || !isProviderMode(mode)) throw new Error('This is not one of the ways a service can use the memory.')
-    const providers = { ...this.settings.providers }
-    if (mode === 'rw') delete providers[providerId]
-    else providers[providerId] = mode
-    this.settings = { ...this.settings, providers }
-    return this.saveSettings()
+    if (!providerId || !isProviderMode(mode)) throw new Error(ui('This is not one of the ways a service can use the memory.'))
+    return this.change((now) => {
+      const providers = { ...now.providers }
+      if (mode === (now.defaultProviderOff ? 'off' : 'rw')) delete providers[providerId]
+      else providers[providerId] = mode
+      return { ...now, providers }
+    })
   }
 
   /**
@@ -573,12 +740,17 @@ export class MemoryService {
    */
   async list(workspace: string, use: MemoryUseOf | null): Promise<MemoryListing> {
     await this.init()
-    const [global, workspaces, known] = await Promise.all([this.readNotes(this.globalDir(), 'global'), this.readWorkspaces(), this.opts.workspaces?.().catch(() => null) ?? null])
+    const [{ entries: global, unread }, { workspaces, unread: unreadOwn }, known] = await Promise.all([
+      this.readNotes(this.globalDir(), 'global'),
+      this.readWorkspaces(),
+      this.opts.workspaces?.().catch(() => null) ?? null
+    ])
     const keys = known ? new Set(known.map((folder) => folderKey(folder, this.opts.windows))) : null
     const sortNew = (entries: MemoryEntry[]): MemoryEntry[] => [...entries].sort((a, b) => b.updated - a.updated)
     const listing: MemoryListing = {
       global: sortNew(global),
-      workspaces: workspaces.map(({ folder, entries }) => ({ folder, present: keys ? keys.has(folderKey(folder, this.opts.windows)) : true, entries: sortNew(entries) }))
+      workspaces: workspaces.map(({ folder, entries }) => ({ folder, present: keys ? keys.has(folderKey(folder, this.opts.windows)) : true, entries: sortNew(entries) })),
+      ...(unread.length > 0 || unreadOwn ? { unread: true } : {})
     }
     if (use) {
       const mode = this.modeOf(use.provider.id)
@@ -600,26 +772,33 @@ export class MemoryService {
     return listing
   }
 
+  /** The note the page names, among those of a folder. */
+  private named({ entries, unread }: Notes, id: unknown): MemoryEntry {
+    const note = entries.find((entry) => entry.id === id)
+    if (!note) throw new Error(unread.some((one) => one === id) ? noteHeldText() : ui('This note is no longer there.'))
+    return note
+  }
+
   /** A note the person wrote or changed on the page. */
   save(raw: unknown): Promise<MemoryEntry> {
     return this.serial(async () => {
+      if (!(await this.file.read())) throw new Error(notSaved('memory'))
       const input = (typeof raw === 'object' && raw !== null ? raw : {}) as Partial<MemoryInput>
       const text = cleanText(typeof input.text === 'string' ? input.text : '')
-      if (!text) throw new Error('A note needs a line.')
-      if (text.length > TEXT_MAX) throw new Error(`A note's line can be at most ${TEXT_MAX} characters.`)
+      if (!text) throw new Error(ui('A note needs a line.'))
+      if (text.length > TEXT_MAX) throw new Error(ui("A note's line can be at most {0} characters.", TEXT_MAX))
       const details = typeof input.details === 'string' ? input.details.trim() : ''
-      if (details.length > DETAILS_MAX) throw new Error(`The details can be at most ${DETAILS_MAX} characters.`)
-      if (!isMemoryKind(input.kind)) throw new Error('This is not one of the kinds of notes.')
+      if (details.length > DETAILS_MAX) throw new Error(ui('The details can be at most {0} characters.', DETAILS_MAX))
+      if (!isMemoryKind(input.kind)) throw new Error(ui('This is not one of the kinds of notes.'))
       const scope: MemoryScope = input.scope === 'workspace' ? 'workspace' : 'global'
       const workspace = typeof input.workspace === 'string' ? input.workspace : ''
-      if (scope === 'workspace' && !workspace) throw new Error('A note of a workspace needs its folder.')
+      if (scope === 'workspace' && !workspace) throw new Error(ui('A note of a workspace needs its folder.'))
       const now = this.now()
       const placed = { scope, ...(scope === 'workspace' ? { workspace } : {}) }
       if (typeof input.id === 'string' && input.id) {
         const from = input.from && (input.from.scope === 'global' || input.from.scope === 'workspace') ? input.from : placed
         const where = from.scope === 'global' ? this.globalDir() : this.workspaceDir(from.workspace ?? '')
-        const before = (await this.readNotes(where, from.scope, from.workspace)).find((entry) => entry.id === input.id)
-        if (!before) throw new Error('This note is no longer there.')
+        const before = this.named(await this.readNotes(where, from.scope, from.workspace), input.id)
         const after: MemoryEntry = {
           ...before,
           ...placed,
@@ -636,15 +815,13 @@ export class MemoryService {
         else delete after.details
         if (input.localOnly === true) after.localOnly = true
         else delete after.localOnly
-        if (this.fileOf(before) !== this.fileOf(after)) await this.unlink(before)
-        await this.write(after)
+        await this.replace(before, after)
         this.remember({ action: 'updated', before, after })
         this.opts.emit({ type: 'changed' })
         return after
       }
-      const taken = new Set((await this.notesFor(workspace)).map((note) => note.id))
       const entry: MemoryEntry = {
-        id: newMemoryId(taken),
+        id: newMemoryId(await this.takenIds(workspace)),
         ...placed,
         kind: input.kind,
         text,
@@ -669,7 +846,7 @@ export class MemoryService {
     return this.serial(async () => {
       const id = memoryIdOf(raw)
       const before = id ? await this.readOne({ id, scope: 'global' }) : null
-      if (!before) throw new Error('This note is no longer there.')
+      if (!before) throw new Error(ui('This note is no longer there.'))
       if (!before.pending) return before
       const after: MemoryEntry = { ...before, byUser: this.now() }
       delete after.pending
@@ -688,8 +865,7 @@ export class MemoryService {
       const scope: MemoryScope = ref.scope === 'workspace' ? 'workspace' : 'global'
       const workspace = typeof ref.workspace === 'string' ? ref.workspace : undefined
       const where = scope === 'global' ? this.globalDir() : this.workspaceDir(workspace ?? '')
-      const before = (await this.readNotes(where, scope, workspace)).find((entry) => entry.id === ref.id)
-      if (!before) throw new Error('This note is no longer there.')
+      const before = this.named(await this.readNotes(where, scope, workspace), ref.id)
       await this.unlink(before)
       const id = this.remember({ action: 'deleted', before })
       this.opts.emit({ type: 'changed' })
@@ -709,16 +885,27 @@ export class MemoryService {
       // Only a note that is still as the change left it is put back. A later change to it would
       // otherwise be lost with it, or an earlier version come back after the note was taken away:
       // undoing a note's keeping before its later change would leave its first version there.
+      let current: MemoryEntry | undefined
       if (done.after) {
         const now = await this.readOne(done.after)
-        if (!now || now.updated !== done.after.updated) return false
+        if (!now) return false
+        // Confirmation and undo can change these fields without editing the note's contents or update time.
+        const { byUser, pending, origin } = done.after
+        const comparable = { ...now, byUser, pending, origin }
+        if (writeEntryFile(comparable) !== writeEntryFile(done.after)) return false
+        current = now
       } else if (done.before && (await this.readOne(done.before))) {
         // A deletion is undone while no note of that name has come in its place.
         return false
       }
+      if (done.before) {
+        const restored = { ...done.before, byUser: this.now() }
+        if (current) await this.replace(current, restored)
+        else await this.write(restored, true)
+      } else if (done.after) {
+        await this.unlink(done.after)
+      }
       this.done.delete(changeId)
-      if (done.after) await this.unlink(done.after)
-      if (done.before) await this.write({ ...done.before, byUser: this.now() })
       this.opts.emit({ type: 'changed' })
       return true
     })

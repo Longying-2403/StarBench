@@ -102,7 +102,7 @@ test('nothing in the menu leaves the page: the editing commands, the suggestions
 function pageWith(box: { disabled?: boolean; readOnly?: boolean; hidden?: boolean; covered?: boolean } | null) {
   const document: { activeElement: unknown; querySelector(selector: string): unknown; elementFromPoint(x: number, y: number): unknown } = {
     activeElement: null,
-    querySelector: (selector) => (selector === '.composer textarea[aria-label="消息"]' ? element : null),
+    querySelector: (selector) => (selector === '.composer textarea[data-message-box]' ? element : null),
     // The box lies at 300,400, 800 wide and 36 high; what lies over it is somewhere else's.
     elementFromPoint: (x, y) => (element && !box?.covered && x > 300 && x < 1100 && y > 400 && y < 436 ? element : { tagName: 'DIV' })
   }
@@ -140,10 +140,12 @@ test('for the paste, the keyboard is put in the message box, and nowhere when th
 })
 
 test('the message box is found as Composer.tsx draws it', () => {
-  // The scripts find it by its container's class and its label: renaming either leaves 粘贴到输入框 grey for good.
+  // The scripts find it by its container's class and the message box marker: renaming either leaves 粘贴到输入框 grey for good.
   const composer = readFileSync(new URL('../src/renderer/src/Composer.tsx', import.meta.url), 'utf8')
   assert.match(composer, /className="composer"/)
   const start = composer.indexOf('<textarea')
   assert.ok(start >= 0, 'Composer.tsx draws a textarea')
-  assert.match(composer.slice(start, composer.indexOf('/>', start)), /aria-label="消息"/)
+  const box = composer.slice(start, composer.indexOf('/>', start))
+  assert.match(box, /data-message-box/)
+  assert.match(box, /aria-label=\{ui\((['"])消息\1\)\}/)
 })

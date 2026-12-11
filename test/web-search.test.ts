@@ -138,6 +138,17 @@ test('Gemini can be added from a preset, on its own API, with the thinking level
   assert.equal(isGemini('https://generativelanguage.googleapis.com.example.com/v1'), false)
 })
 
+test('xAI is added from a preset in the Responses format, the one its search is in', () => {
+  const xai = PROVIDER_PRESETS.find((p) => p.id === 'xai')
+  assert.ok(xai && xai.kind === 'openai-responses' && xai.baseURL === 'https://api.x.ai/v1')
+  assert.equal(webSearchService({ ...xai, model: 'grok-4.7' }), 'xai')
+  // Offered before the service has said what the model takes: its scale ends at xHigh, in either format.
+  assert.deepEqual(usualEfforts(xai.baseURL, xai.kind), ['low', 'medium', 'high', 'xhigh'])
+  // A provider set up for chat completions keeps its format when the settings are read.
+  const kept = model.readSettings({ providers: [{ id: 'x', name: 'xAI', kind: 'openai-chat', baseURL: 'https://api.x.ai/v1', model: 'grok-4.7' }], activeProviderId: 'x' })
+  assert.equal(kept.providers[0].kind, 'openai-chat')
+})
+
 test("DeepSeek's account of its searches is read as it came: searches and opened pages, all done", () => {
   const raw = [
     {

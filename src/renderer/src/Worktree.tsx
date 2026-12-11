@@ -5,20 +5,22 @@
 // that was not merged.
 
 import { useEffect, useRef, useState } from 'react'
+import { ui } from '../../shared/ui-text.ts'
 import { whenExact, whenText } from '../../shared/when.ts'
-import { GIT_MISSING, hasUnmerged, isWorktreeName, leftFiles, tidyWorktreeName } from '../../shared/worktree.ts'
+import { GIT_MISSING, LINKED_FOLDER, MODULES_HELD, REFS_UNCOUNTED, REFS_UNCOUNTED_TOO, hasUnmerged, isWorktreeName, leftFiles, missedText, tidyWorktreeName, uncheckedWords, unseenText } from '../../shared/worktree.ts'
 import type { ChangedFile, GoneFolder, Kept, MergeOutcome, MergeRecord, RepoInfo, UndoOutcome, WorktreeInfo, WorktreeState } from '../../shared/worktree.ts'
 import { BranchIcon, FolderIcon, MergeIcon, PencilIcon, ResetIcon, WarningIcon } from './icons.tsx'
 import { Notice } from './Notice.tsx'
 import type { ToastInput } from '../../shared/toasts.ts'
+import { uiNodes } from './ui-nodes.tsx'
 import { errorText } from './util.ts'
 
 /** As many names of files as a notice holds; the rest is counted. */
 const NAMES_SHOWN = 4
 
-function named(files: readonly string[]): string {
-  const shown = files.slice(0, NAMES_SHOWN).join('、')
-  return files.length > NAMES_SHOWN ? `${shown} 等 ${files.length} 个文件` : shown
+function named(files: readonly string[], of = ui('个文件')): string {
+  const shown = files.slice(0, NAMES_SHOWN).join(ui('、'))
+  return files.length > NAMES_SHOWN ? ui('{0} 等 {1} {2}', shown, files.length, of) : shown
 }
 
 /**
@@ -26,10 +28,10 @@ function named(files: readonly string[]): string {
  * length, by which of the two it is: its folder is not there, or is still there, files and all,
  * and git takes it for no worktree. In the second nothing written in it was lost.
  */
-const GONE_LABEL: Record<GoneFolder, string> = { missing: 'worktree 文件夹不在了', left: 'worktree 文件夹还在，但已经失效' }
+const GONE_LABEL: Record<GoneFolder, string> = { get missing() { return ui('worktree 文件夹不在了') }, get left() { return ui('worktree 文件夹还在，但已经失效') } }
 const GONE_WORDS: Record<GoneFolder, string> = {
-  missing: '这个会话的 worktree 文件夹已经不在了（被删掉或移走了），里面还没提交的改动也跟着一起不在了。已经提交的内容还在它的 git 分支上。',
-  left: '这个会话的 worktree 文件夹还在，里面的文件也都在，但 git 写在里面的 .git 文件不见了（或者指向的不是这个仓库），git 不再把它当作 worktree，所以不能再提交或合并。'
+  get missing() { return ui('这个会话的 worktree 文件夹已经不在了（被删掉或移走了），里面还没提交的改动也跟着一起不在了。已经提交的内容还在它的 git 分支上。') },
+  get left() { return ui('这个会话的 worktree 文件夹还在，里面的文件也都在，但 git 写在里面的 .git 文件不见了（或者指向的不是这个仓库），git 不再把它当作 worktree，所以不能再提交或合并。') }
 }
 
 /** What the person is told of a merge that did not go through. Nothing for one that did: the conversation shows that one itself. */
@@ -38,46 +40,72 @@ export function mergeNotice(outcome: MergeOutcome): ToastInput | null {
     case 'merged':
       return null
     case 'nothing':
-      return { title: '没有可以合并的改动', text: '主文件夹已经有这个 worktree 提交过的全部内容。' }
+      return { title: ui('没有可以合并的改动'), text: ui('主文件夹已经有这个 worktree 提交过的全部内容。') }
     case 'conflict':
       return {
         kind: 'warning',
         sticky: true,
-        title: '有冲突，没有合并',
-        text: `主文件夹之后有了新的提交，和这里的改动在这些文件上冲突：${named(outcome.files)}。两边都没有动。可以让模型处理：对它说“把主文件夹的提交并进来，解决冲突”，之后再合并。`
+        title: ui('有冲突，没有合并'),
+        text: ui('主文件夹之后有了新的提交，和这里的改动在这些文件上冲突：{0}。两边都没有动。可以让模型处理：对它说“把主文件夹的提交并进来，解决冲突”，之后再合并。', named(outcome.files))
       }
     case 'blocked':
       return {
         kind: 'warning',
         sticky: true,
-        title: '主文件夹里有文件会被覆盖，没有合并',
-        text: `这些文件在主文件夹里改过还没提交，或者挡在要新增的文件的位置上（被 git 忽略的文件也算），合并会覆盖它们：${named(outcome.files)}。先把它们提交或移开，再合并。`
+        title: ui('主文件夹里有内容会被覆盖或删掉，没有合并'),
+        text: ui('这些内容在主文件夹里改过还没提交，或者挡在合并要用到的位置上（被 git 忽略的也算，末尾带 / 的是整个文件夹），合并会覆盖或删掉它们：{0}。先把它们提交或移开，再合并。', named(outcome.files, ui('个')))
       }
-    case 'unfinished': {
-      const marked = outcome.files.length > 0 ? `这些文件里还留着冲突标记：${named(outcome.files)}。` : ''
-      // No marks to edit away: a binary file, or one that a side deleted. Nobody has said which side it keeps.
-      const undecided = outcome.undecided.length > 0 ? `这些文件有冲突，但没有标记可改（二进制文件，或者有一边把它删了），还没有选定保留哪一边：${named(outcome.undecided)}。` : ''
+    case 'linked':
       return {
         kind: 'warning',
         sticky: true,
-        title: 'worktree 里有一次合并还没完成',
-        text: `${marked}${undecided}让模型解决并提交之后再合并。`
+        title: ui('主文件夹里有文件夹其实是链接，没有合并'),
+        text: ui('合并要在主文件夹的这些文件夹里删除文件，但它们其实是链接：{0}。{1}再合并。', named(outcome.folders, ui('个')), ui(LINKED_FOLDER))
+      }
+    case 'unfinished': {
+      const marked = outcome.files.length > 0 ? ui('这些文件里还留着冲突标记：{0}。', named(outcome.files)) : ''
+      // No marks to edit away: a binary file, or one that a side deleted. Nobody has said which side it keeps.
+      const undecided = outcome.undecided.length > 0 ? ui('这些文件有冲突，但没有标记可改（二进制文件，或者有一边把它删了），还没有选定保留哪一边：{0}。', named(outcome.undecided)) : ''
+      return {
+        kind: 'warning',
+        sticky: true,
+        title: ui('worktree 里有一次合并还没完成'),
+        text: ui('{0}{1}让模型解决并提交之后再合并。', marked, undecided)
       }
     }
     case 'detached':
-      return { kind: 'warning', sticky: true, title: '主文件夹不在任何 git 分支上，没有合并', text: '主文件夹现在是“游离的 HEAD”。先在主文件夹里切回一个分支。' }
+      return { kind: 'warning', sticky: true, title: ui('主文件夹不在任何 git 分支上，没有合并'), text: ui('主文件夹现在是“游离的 HEAD”。先在主文件夹里切回一个分支。') }
     case 'busy':
-      return { kind: 'warning', sticky: true, title: '主文件夹自己正合并到一半，没有合并', text: '主文件夹里有一次合并、变基或类似的操作还没完成。先把它做完或放弃。' }
+      return { kind: 'warning', sticky: true, title: ui('主文件夹自己正合并到一半，没有合并'), text: ui('主文件夹里有一次合并、变基或类似的操作还没完成。先把它做完或放弃。') }
     case 'gone':
-      return { kind: 'warning', sticky: true, title: `${GONE_LABEL[outcome.folder]}，没有合并`, text: GONE_WORDS[outcome.folder] }
+      return { kind: 'warning', sticky: true, title: ui('{0}，没有合并', GONE_LABEL[outcome.folder]), text: GONE_WORDS[outcome.folder] }
   }
 }
 
 /** What the person is told of a merge that could not be taken back. Nothing for one that was. */
 export function undoNotice(outcome: UndoOutcome): ToastInput | null {
-  if (outcome.kind === 'undone') return null
-  if (outcome.kind === 'moved') return { kind: 'warning', sticky: true, title: '这次合并不能撤回了', text: '主文件夹已经不在这次合并停下的地方：之后有了新的提交，或者换到了别的 git 分支。' }
-  return { kind: 'warning', sticky: true, title: '没有撤回', text: `主文件夹里有未提交的改动挡着。git 的说明：${outcome.detail || '（没有说明）'}` }
+  switch (outcome.kind) {
+    case 'undone':
+      return null
+    case 'moved':
+      return { kind: 'warning', sticky: true, title: ui('这次合并不能撤回了'), text: ui('主文件夹已经不在这次合并停下的地方：之后有了新的提交，或者换到了别的 git 分支。') }
+    case 'blocked':
+      return { kind: 'warning', sticky: true, title: ui('没有撤回'), text: ui('主文件夹里有未提交的改动挡着。git 的说明：{0}', outcome.detail || ui('（没有说明）')) }
+    case 'inTheWay':
+      return {
+        kind: 'warning',
+        sticky: true,
+        title: ui('没有撤回'),
+        text: ui('撤回要用到主文件夹里的这些位置，但那里已经有没提交到这个仓库的内容，或者看不出是什么：{0}。末尾带 / 的是整个文件夹。撤回的话，git 可能会直接覆盖或删掉它们；如果挡着的是链接，还可能清空它指向的文件夹。先把它们移走或改名，再撤回。', named(outcome.files, ui('个')))
+      }
+    case 'linked':
+      return {
+        kind: 'warning',
+        sticky: true,
+        title: ui('没有撤回'),
+        text: ui('撤回要在主文件夹的这些文件夹里恢复或删除文件，但它们其实是链接：{0}。{1}再撤回。', named(outcome.folders, ui('个')), ui(LINKED_FOLDER))
+      }
+  }
 }
 
 /**
@@ -118,13 +146,13 @@ export function WorktreeSwitch({
   }
 
   const tip = !repo.git
-    ? `${GIT_MISSING}之后就可以使用 worktree。`
+    ? ui('{0}之后就可以使用 worktree。', ui(GIT_MISSING))
     : on
-      ? '这个会话会在仓库的一个 worktree 里进行：模型改的是仓库的一份副本，做完再合并回来。再点一次关闭。'
-      : '让这个会话在仓库的一个 worktree 里进行：模型改的是仓库的一份副本，做完再合并回来。'
+      ? ui('这个会话会在仓库的一个 worktree 里进行：模型改的是仓库的一份副本，做完再合并回来。再点一次关闭。')
+      : ui('让这个会话在仓库的一个 worktree 里进行：模型改的是仓库的一份副本，做完再合并回来。')
   return (
     <>
-      <button type="button" className="wt-switch" role="switch" aria-checked={on} aria-label="在 worktree 里进行" data-tip={tip} disabled={!repo.git} onClick={() => onToggle(!on)}>
+      <button type="button" className="wt-switch" role="switch" aria-checked={on} aria-label={ui('在 worktree 里进行')} data-tip={tip} disabled={!repo.git} onClick={() => onToggle(!on)}>
         <BranchIcon />
         <span>Worktree</span>
         <span className="wt-track" aria-hidden="true" />
@@ -135,7 +163,7 @@ export function WorktreeSwitch({
             ref={inputRef}
             className="wt-name-input"
             value={draft}
-            aria-label="worktree 的名字"
+            aria-label={ui('worktree 的名字')}
             maxLength={60}
             spellCheck={false}
             onChange={(e) => setDraft(e.target.value)}
@@ -152,8 +180,8 @@ export function WorktreeSwitch({
             type="button"
             className="wt-name"
             data-taken={taken ? '' : undefined}
-            aria-label={`worktree 的名字：${name}，点击修改`}
-            data-tip={taken ? `已经有一个叫 ${name} 的 worktree 或 git 分支了，换一个名字。` : '这个 worktree 的名字，也是它的 git 分支 starbench/… 的名字。点击修改：小写字母、数字和连字符。'}
+            aria-label={ui('worktree 的名字：{0}，点击修改', name)}
+            data-tip={taken ? ui('已经有一个叫 {0} 的 worktree 或 git 分支了，换一个名字。', name) : ui('这个 worktree 的名字，也是它的 git 分支 starbench/… 的名字。点击修改：小写字母、数字和连字符。')}
             onClick={() => setDraft(name)}
           >
             <span>{name}</span>
@@ -196,22 +224,22 @@ export function GitDialog({ folder, onAllow, onCancel }: { folder: string; onAll
   return (
     <div className="overlay">
       <div className="dialog dialog-small" role="alertdialog" aria-modal="true" aria-labelledby="git-title" aria-describedby="git-text">
-        <h2 id="git-title">允许在这个仓库里运行 git 吗？</h2>
+        <h2 id="git-title">{ui('允许在这个仓库里运行 git 吗？')}</h2>
         <div className="trust-path" data-tip={folder}>
           <FolderIcon />
           <span>{folder}</span>
         </div>
         <p id="git-text" className="plan-text">
-          建立和合并 worktree 要运行 git。git 会按这个仓库自己的配置运行程序，例如钩子和过滤器。StarBench 运行 git 时会关掉钩子，不运行仓库配置里指定的程序，只做本地操作，不推送也不拉取。
+          {ui('建立和合并 worktree 要运行 git。git 会照仓库的 .git 文件夹做事：那里可以指定要运行的程序（例如钩子和过滤器），也可以让 git 去用别处的文件。StarBench 每次运行 git 之前都会检查这个文件夹，发现不认识或不安全的内容就不运行，并告诉你是哪一项。这是多一层防护，不能保证挡住所有做法。')}
         </p>
-        <p className="hint">只对你了解来历的仓库这样做。之后可以在 设置 → 通用 里收回。</p>
+        <p className="hint">{ui('只对你了解来历、而且别人改不了的仓库这样做。之后可以在 设置 → 通用 里收回。')}</p>
         {error && <Notice role="alert">{error}</Notice>}
         <div className="dialog-actions">
           <button type="button" className="btn" autoFocus disabled={busy} onClick={onCancel}>
-            取消
+            {ui('取消')}
           </button>
           <button type="button" className="btn btn-primary" disabled={busy} onClick={allow}>
-            允许运行 git
+            {ui('允许运行 git')}
           </button>
         </div>
       </div>
@@ -222,13 +250,13 @@ export function GitDialog({ folder, onAllow, onCancel }: { folder: string; onAll
 /** How a worktree stands, in a few words for the bar, and at length for whoever asks. */
 function stateWords(state: WorktreeState | null): { label: string; tip: string; warn?: true } {
   if (!state) return { label: '', tip: '' }
-  if (state.gone) return { label: GONE_LABEL[state.gone], tip: `${GONE_WORDS[state.gone]}删除这个会话时，如果还留着文件或没合并的提交，会先问你。`, warn: true }
-  const parts = [`未提交：${state.uncommitted} 个文件`, `还没合并的提交：${state.ahead} 个`, `主文件夹有而这里没有的提交：${state.behind} 个`]
-  if (state.conflicts.length > 0) return { label: `有一次合并还没完成（${state.conflicts.length} 个文件冲突）`, tip: parts.join('\n'), warn: true }
+  if (state.gone) return { label: GONE_LABEL[state.gone], tip: ui('{0}删除这个会话时，如果还留着文件或没合并的提交，会先问你。', GONE_WORDS[state.gone]), warn: true }
+  const parts = [ui('未提交：{0} 个文件', state.uncommitted), ui('还没合并的提交：{0} 个', state.ahead), ui('主文件夹有而这里没有的提交：{0} 个', state.behind)]
+  if (state.conflicts.length > 0) return { label: ui('有一次合并还没完成（{0} 个文件冲突）', state.conflicts.length), tip: parts.join('\n'), warn: true }
   // Said the same of a worktree nothing was done in yet and of one whose work was all merged: neither has anything to merge.
-  if (!hasUnmerged(state)) return { label: '没有未合并的改动', tip: parts.join('\n') }
+  if (!hasUnmerged(state)) return { label: ui('没有未合并的改动'), tip: parts.join('\n') }
   // Commits that leave every file as the main folder has it (a clash settled its way) are still commits to merge.
-  return { label: state.files.length > 0 ? `${state.files.length} 个文件有改动` : `${state.ahead} 个提交还没合并`, tip: parts.join('\n') }
+  return { label: state.files.length > 0 ? ui('{0} 个文件有改动', state.files.length) : ui('{0} 个提交还没合并', state.ahead), tip: parts.join('\n') }
 }
 
 /**
@@ -269,26 +297,26 @@ export function WorktreePlace({
   onAllow?: () => void
 }) {
   const words: ReturnType<typeof stateWords> = onAllow
-    ? { label: '这个仓库里现在不能运行 git', tip: '你在设置里收回了允许。worktree 还在，重新允许之后才能查看状态、合并或删除。', warn: true }
+    ? { label: ui('这个仓库里现在不能运行 git'), tip: ui('你在设置里收回了允许。worktree 还在，重新允许之后才能查看状态、合并或删除。'), warn: true }
     : problem
-      ? { label: '看不了 worktree 的状态', tip: problem, warn: true }
+      ? { label: ui('看不了 worktree 的状态'), tip: problem, warn: true }
       : stateWords(state)
   const nothing = state !== null && !state.gone && !hasUnmerged(state)
   /** What the button does, or why it cannot be pressed just now. */
   const why = ((): string => {
-    if (problem) return `看不了 worktree 的状态：${problem}`
-    if (!state) return '正在查看 worktree 的状态…'
-    if (state.gone) return `${GONE_LABEL[state.gone]}，不能合并。`
-    if (!state.target) return '主文件夹不在任何 git 分支上，不能合并。'
-    if (running) return '这一轮结束后才能合并。'
-    if (merging) return '正在合并…'
-    if (nothing) return '这个 worktree 里没有主文件夹还没有的改动。'
-    return `把这个 worktree 的改动合并进主文件夹的 ${state.target} 分支。没提交的改动会先提交；主文件夹里没提交的改动不会被覆盖。`
+    if (problem) return ui('看不了 worktree 的状态：{0}', problem)
+    if (!state) return ui('正在查看 worktree 的状态…')
+    if (state.gone) return ui('{0}，不能合并。', GONE_LABEL[state.gone])
+    if (!state.target) return ui('主文件夹不在任何 git 分支上，不能合并。')
+    if (running) return ui('这一轮结束后才能合并。')
+    if (merging) return ui('正在合并…')
+    if (nothing) return ui('这个 worktree 里没有主文件夹还没有的改动。')
+    return ui('把这个 worktree 的改动合并进主文件夹的 {0} 分支。没提交的改动会先提交；主文件夹里没提交的改动不会被覆盖。', state.target)
   })()
   const disabled = !state || state.gone !== false || !state.target || running || merging || nothing
   return (
     <>
-      <span className="composer-place" data-tip={`工作文件夹：${folder}\ngit 分支：starbench/${info.name}`}>
+      <span className="composer-place" data-tip={ui('工作文件夹：{0}\ngit 分支：starbench/{1}', folder, info.name)}>
         <FolderIcon />
         <span>{repoName}</span>
         <span className="wt-sep" aria-hidden="true">
@@ -303,20 +331,20 @@ export function WorktreePlace({
         </span>
       )}
       {onAllow ? (
-        <button type="button" className="wt-merge" data-tip="重新允许 StarBench 在这个仓库里运行 git。" onClick={onAllow}>
-          允许运行 git…
+        <button type="button" className="wt-merge" data-tip={ui('重新允许 StarBench 在这个仓库里运行 git。')} onClick={onAllow}>
+          {ui('允许运行 git…')}
         </button>
       ) : (
         <button type="button" className="wt-merge" disabled={disabled} data-tip={why} onClick={onMerge}>
           <MergeIcon />
-          {merging ? '正在合并…' : `合并到 ${state?.target ?? '主文件夹'}`}
+          {merging ? ui('正在合并…') : ui('合并到 {0}', state?.target ?? ui('主文件夹'))}
         </button>
       )}
     </>
   )
 }
 
-const CHANGE_WORDS: Record<ChangedFile['change'], string> = { added: '新', modified: '改', deleted: '删' }
+const CHANGE_WORDS: Record<ChangedFile['change'], string> = { get added() { return ui('新') }, get modified() { return ui('改') }, get deleted() { return ui('删') } }
 
 /**
  * The record a merge leaves in the conversation, at the end of the turn it was made in: what was
@@ -355,9 +383,9 @@ export function MergeLine({
         <div className="wt-record-line">
           <ResetIcon />
           <span className="wt-record-words">
-            已撤回这次合并
-            <span className="hint" data-tip={`撤回于 ${whenExact(record.undone)}`}>
-              {record.target} 回到合并之前 · {whenText(record.undone, now)}
+            {ui('已撤回这次合并')}
+            <span className="hint" data-tip={ui('撤回于 {0}', whenExact(record.undone))}>
+              {uiNodes('{0} 回到合并之前 · {1}', record.target, whenText(record.undone, now))}
             </span>
           </span>
         </div>
@@ -370,25 +398,25 @@ export function MergeLine({
       <div className="wt-record-line">
         <MergeIcon />
         <span className="wt-record-words">
-          已合并到 {record.target}
-          <span className="hint" data-tip={`合并于 ${whenExact(record.at)}`}>
-            {record.fileCount} 个文件，{record.commits} 个提交 · {whenText(record.at, now)}
+          {uiNodes('已合并到 {0}', record.target)}
+          <span className="hint" data-tip={ui('合并于 {0}', whenExact(record.at))}>
+            {uiNodes('{0} 个文件，{1} 个提交 · {2}', record.fileCount, record.commits, whenText(record.at, now))}
           </span>
         </span>
         <button type="button" className="btn btn-small" aria-expanded={open} onClick={() => setOpen((shown) => !shown)}>
-          {open ? '收起' : '查看'}
+          {open ? ui('收起') : ui('查看')}
         </button>
         <button
           type="button"
           className="btn btn-small"
           disabled={busy}
-          data-tip="把主文件夹退回这次合并之前。worktree 里的提交不动，之后还可以再合并。"
+          data-tip={ui('把主文件夹退回这次合并之前。worktree 里的提交不动，之后还可以再合并。')}
           onClick={() => {
             setBusy(true)
             void onUndo(record).finally(() => setBusy(false))
           }}
         >
-          撤回
+          {ui('撤回')}
         </button>
       </div>
       {open && (
@@ -399,54 +427,67 @@ export function MergeLine({
               <span className="wt-file-path">{file.path}</span>
             </div>
           ))}
-          {more > 0 && <div className="wt-file wt-file-more">… 还有 {more} 个文件</div>}
+          {more > 0 && <div className="wt-file wt-file-more">{uiNodes('… 还有 {0} 个文件', more)}</div>}
         </div>
       )}
     </div>
   )
 }
 
-/** What the question before a deletion says, by what it is asked for: its title, its text, and the yes. */
-function discardWords(name: string, kept: Kept): { title: string; text: string; yes: string } {
+/** What the question before a deletion says: its title, its text, what else there is to know and to do, and the yes. */
+export interface DiscardWords {
+  title: string
+  text: string
+  note?: string
+  hint?: string
+  yes: string
+}
+
+/** Those words for a conversation, by what keeps its worktree from going unasked. */
+export function discardWords(name: string, kept: Kept): DiscardWords {
+  if (kept.kind === 'unchecked') return uncheckedWords(kept, [name])
   if (kept.kind === 'locked') {
     return {
-      title: '解锁并删除这个 worktree 吗？',
-      text: `worktree「${name}」被你用 git worktree lock 锁住了${kept.reason ? `（当时写的原因：${kept.reason}）` : ''}。里面没有还没合并的改动。删除会话会把它解锁，再连同它的 git 分支一起删掉。`,
-      yes: '解锁并删除'
+      title: ui('解锁并删除这个 worktree 吗？'),
+      text: ui('worktree「{0}」被你用 git worktree lock 锁住了{1}。里面没有还没合并的改动。删除会话会把它解锁，再连同它的 git 分支一起删掉。', name, kept.reason ? ui('（当时写的原因：{0}）', kept.reason) : ''),
+      yes: ui('解锁并删除')
     }
   }
   if (kept.kind === 'left') {
     // Files that git cannot tell from changes any more: said for what they are, and not counted as changes.
-    const commits = kept.commits > 0 ? `；它的 git 分支上还有 ${kept.commits} 个还没合并的提交` : ''
+    const commits = kept.commits > 0 ? ui('；它的 git 分支上还有 {0} 个还没合并的提交', kept.commits) : ''
     return {
-      title: '连同 worktree 一起删除吗？',
-      text: `worktree「${name}」已经失效，但它的文件夹里还留着 ${leftFiles(kept.files)}，git 已经分不出其中哪些是还没提交的改动${commits}。删除会话会把${kept.commits > 0 ? '文件夹和这个分支' : '这个文件夹连同里面的文件'}一并删掉，不能恢复。`,
-      yes: kept.commits > 0 ? '删除并丢弃文件和提交' : '删除并丢弃这些文件'
+      title: ui('连同 worktree 一起删除吗？'),
+      text: ui('worktree「{0}」已经失效，但它的文件夹里还留着 {1}，git 已经分不出其中哪些是还没提交的改动{2}。删除会话会把{3}一并删掉，不能恢复。', name, leftFiles(kept.files), commits, kept.commits > 0 ? ui('文件夹和这个分支') : ui('这个文件夹连同里面的文件')),
+      yes: kept.commits > 0 ? ui('删除并丢弃文件和提交') : ui('删除并丢弃这些文件')
     }
   }
+  const changed = kept.files + kept.commits > 0
+  const work = changed ? ui('里有还没合并的改动：{0} 个文件，{1} 个提交。{2}{3}', kept.files, kept.commits, unseenText(kept.unseen), missedText(kept.missed)) : ''
+  const modules = kept.modules ? `${changed ? ui('里面还有') : ui('里有')}${ui(MODULES_HELD)}` : ''
+  // Commits that refs of the worktree alone may name, which are not counted where git keeps refs in a table: right after its name, or after what else is said.
+  const uncounted = kept.uncounted ? ui(changed || modules ? REFS_UNCOUNTED_TOO : REFS_UNCOUNTED) : ''
   return {
-    title: '连同 worktree 一起删除吗？',
-    text: `worktree「${name}」里有还没合并的改动：${kept.files} 个文件，${kept.commits} 个提交。删除会话会把它们一并丢弃，不能恢复。`,
-    yes: '删除并丢弃改动'
+    title: ui('连同 worktree 一起删除吗？'),
+    text: ui('worktree「{0}」{1}{2}删除会话会把它们一并丢弃，{3}不能恢复。', name, work, `${modules}${uncounted}`, modules && ui('包括子模块自己的改动和提交，')),
+    yes: changed ? ui('删除并丢弃改动') : ui('删除并丢弃这些内容')
   }
 }
 
 /**
  * The question before a conversation is deleted whose worktree holds what deleting would throw
  * away: work the main folder does not have, or files left in what was a worktree, which git
- * cannot tell from changes any more. Asked only then, and of a worktree the person locked
- * themselves (`git worktree lock`), which is their word that it stays; a worktree with nothing
- * of its own goes with its conversation unasked. The no has the keyboard.
+ * cannot tell from changes any more. Asked only then, of a worktree the person locked themselves
+ * (`git worktree lock`), which is their word that it stays, and where nobody can tell what it
+ * holds (`Unchecked`), once for all the conversations of a workspace; a worktree with nothing of
+ * its own goes with its conversation unasked. The no has the keyboard.
  */
 export function DiscardDialog({
-  name,
-  kept,
+  words,
   onDiscard,
   onCancel
 }: {
-  name: string
-  /** What it is asked about for. */
-  kept: Kept
+  words: DiscardWords
   onDiscard: () => Promise<void>
   onCancel: () => void
 }) {
@@ -472,18 +513,27 @@ export function DiscardDialog({
     })
   }
 
-  const words = discardWords(name, kept)
   return (
     <div className="overlay">
-      <div className="dialog dialog-small" role="alertdialog" aria-modal="true" aria-labelledby="discard-title" aria-describedby="discard-text">
+      <div className="dialog dialog-small" role="alertdialog" aria-modal="true" aria-labelledby="discard-title" aria-describedby="discard-text discard-note discard-hint">
         <h2 id="discard-title">{words.title}</h2>
         <p id="discard-text" className="plan-text">
           {words.text}
         </p>
+        {words.note && (
+          <p id="discard-note" className="plan-text">
+            {words.note}
+          </p>
+        )}
+        {words.hint && (
+          <p id="discard-hint" className="hint">
+            {words.hint}
+          </p>
+        )}
         {error && <Notice role="alert">{error}</Notice>}
         <div className="dialog-actions">
           <button type="button" className="btn" autoFocus disabled={busy} onClick={onCancel}>
-            取消
+            {ui('取消')}
           </button>
           <button type="button" className="btn wt-danger" disabled={busy} onClick={discard}>
             {words.yes}

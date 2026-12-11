@@ -1,16 +1,23 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import type { KeyboardEvent, MouseEvent, PointerEvent, ReactNode, RefObject } from 'react'
-import { WORKSPACE_NAME_LIMIT, cleanWorkspaceName, folderName, groupByWorkspace, workspaceName } from '../../shared/folders.ts'
+import type { DragEvent, KeyboardEvent, MouseEvent, PointerEvent, ReactNode, RefObject } from 'react'
+import { ABOUT } from '../../shared/about.ts'
+import { CATEGORY_NAME_LIMIT, categoriesOf, categoryOf, cleanCategoryName, groupByCategory } from '../../shared/archive-categories.ts'
+import { WORKSPACE_NAME_LIMIT, cleanWorkspaceName, folderKey, folderName, groupByWorkspace, workspaceName } from '../../shared/folders.ts'
 import type { WorkspaceGroup } from '../../shared/folders.ts'
+import { NOT_LISTED } from '../../shared/own-files.ts'
 import { SHORTCUTS, keysLabel } from '../../shared/shortcuts.ts'
 import { SESSION_ICONS } from '../../shared/types.ts'
-import type { SessionHit, SessionIcon, SessionSummary } from '../../shared/types.ts'
+import type { ListedWorkspace, SessionHit, SessionIcon, SessionSummary } from '../../shared/types.ts'
+import { DEFAULT_UI_LANGUAGE } from '../../shared/ui-language.ts'
+import type { UiLanguage } from '../../shared/ui-language.ts'
+import { ui } from '../../shared/ui-text.ts'
 import { whenExact, whenText } from '../../shared/when.ts'
 import { projectFolder } from '../../shared/worktree.ts'
 import {
   AppIcon,
   ArchiveIcon,
   BranchIcon,
+  CheckIcon,
   ChevronDownIcon,
   CloudDownloadIcon,
   ComposeIcon,
@@ -24,11 +31,14 @@ import {
   ResetIcon,
   SearchIcon,
   SettingsIcon,
+  TagIcon,
   TrashIcon,
   UnfoldIcon
 } from './icons.tsx'
 import { MemoryNavButton } from './MemoryPage.tsx'
+import { useOwnFiles } from './OwnFiles.tsx'
 import { NoMarkIcon, SessionMark, markLabel } from './SessionIcons.tsx'
+import { SETTINGS_TEXT } from './settings-text.ts'
 import { errorText, isMac, isWindows, useNow, useOutsidePress, useShortcut } from './util.ts'
 
 const COLLAPSED_KEY = 'collapsedWorkspaces'
@@ -39,6 +49,24 @@ function readCollapsed(): string[] {
     return Array.isArray(stored) ? stored.filter((k): k is string => typeof k === 'string') : []
   } catch {
     return []
+  }
+}
+
+const ARCHIVE_FOLDED_KEY = 'foldedArchiveCategories'
+
+/** Which parts of the archived conversations were left folded: the categories by their names, and those that stand in none. */
+interface ArchiveFolded {
+  names: string[]
+  rest: boolean
+}
+
+function readArchiveFolded(): ArchiveFolded {
+  try {
+    const stored: unknown = JSON.parse(localStorage.getItem(ARCHIVE_FOLDED_KEY) ?? '{}')
+    const kept = typeof stored === 'object' && stored !== null ? (stored as { names?: unknown; rest?: unknown }) : {}
+    return { names: Array.isArray(kept.names) ? kept.names.filter((n): n is string => typeof n === 'string') : [], rest: kept.rest === true }
+  } catch {
+    return { names: [], rest: false }
   }
 }
 
@@ -148,11 +176,11 @@ function Resizer() {
       role="separator"
       tabIndex={0}
       aria-orientation="vertical"
-      aria-label="侧边栏宽度"
+      aria-label={ui('侧边栏宽度')}
       aria-valuemin={WIDTH.min}
       aria-valuemax={WIDTH.max}
       aria-valuenow={width}
-      data-tip="拖动调整侧边栏宽度，双击恢复默认"
+      data-tip={ui('拖动调整侧边栏宽度，双击恢复默认')}
       data-dragging={dragging ? '' : undefined}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
@@ -167,11 +195,17 @@ function Resizer() {
 interface Actions {
   onOpen: (id: string) => void
   onRename: (id: string, title: string) => Promise<void>
-  onArchive: (id: string, archived: boolean) => Promise<void>
+  /** Archived with a `category`, it stands in that one among the archived (shared/archive-categories.ts); with none, in no category. */
+  onArchive: (id: string, archived: boolean, category?: string | null) => Promise<void>
   /** Null takes the mark away. */
   onIcon: (id: string, icon: SessionIcon | null) => Promise<void>
   onDelete: (id: string) => Promise<void>
+  /** Moves a session into the workspace of `folder`: it goes on there, in that folder. */
+  onMove: (id: string, folder: string) => Promise<void>
 }
+
+/** What a session's row carries while it is dragged to another workspace: its id, under a type of the app's own, which nothing else takes. */
+const SESSION_DRAG = 'application/x-starbench-session'
 
 /** What can be done to a workspace as a whole. The folder itself is never touched. */
 interface WorkspaceActions {
@@ -183,10 +217,16 @@ interface WorkspaceActions {
   onRemoveWorkspace: (folder: string, sessions: string[]) => Promise<void>
 }
 
-/** The size the session menu takes on screen, for keeping it inside the window. `.menu.session-menu` has the width. */
-const MENU = { width: 188, height: 208 }
+/**
+ * The size the session menu takes on screen, for keeping it inside the window. `.menu.session-menu`
+ * has the width. Its list of workspaces for 移到… is held to as much (`.move-list`), and so is its
+ * list of categories with the entry for a new one under it (`.file-list`).
+ */
+const MENU = { width: 188, height: 272 }
 /** The menu of a workspace is as wide, and has its three entries without the marks above them. */
 const GROUP_MENU = { width: MENU.width, height: 108 }
+/** That of a category of the archived conversations has two. */
+const CATEGORY_MENU = { width: MENU.width, height: 76 }
 /** How many marks the menu shows in a row; `.icon-grid` has as many columns. */
 const MARK_COLUMNS = 6
 
@@ -208,10 +248,14 @@ function useRowMenu(rowRef: RefObject<HTMLElement | null>, moreRef: RefObject<HT
   }
   useOutsidePress(place !== null, rowRef, () => close(false))
 
-  // The menu is placed in window coordinates, so it would stay behind if the list scrolled.
+  // The menu is placed in window coordinates, so it would stay behind if the list scrolled. A list
+  // inside the menu itself (the workspaces of 移到…, the categories of 归档到…) scrolls without that.
   useEffect(() => {
     if (!place) return
-    const onScroll = (): void => close(false)
+    const onScroll = (e: Event): void => {
+      if (e.target instanceof Element && e.target.closest('.menu') && rowRef.current?.contains(e.target)) return
+      close(false)
+    }
     window.addEventListener('scroll', onScroll, true)
     return () => window.removeEventListener('scroll', onScroll, true)
   })
@@ -299,12 +343,18 @@ function SessionRow({
   snippet,
   place,
   now,
+  targets,
+  categories,
+  movable,
+  dragging,
+  onDragFrom,
   onError,
   onOpen,
   onRename,
   onArchive,
   onIcon,
-  onDelete
+  onDelete,
+  onMove
 }: Actions & {
   session: SessionSummary
   active: boolean
@@ -322,16 +372,83 @@ function SessionRow({
   place?: string
   /** The time as the list has it, from which the row says how long ago the session was gone on with. Absent, the row does not say it (设置 → 外观). */
   now?: number
+  /** The other workspaces of the list, which 移到… in its menu offers. */
+  targets: readonly WorkspaceGroup[]
+  /** The categories of the archived conversations, by name, which 归档到… and 移到分类… in its menu offer. */
+  categories: readonly string[]
+  /** It may be dragged to another workspace: a row under its workspace, not among the archived ones. */
+  movable: boolean
+  /** It is the row being dragged. */
+  dragging: boolean
+  /** Says that the row began to be dragged, or, with null, that the drag is over. */
+  onDragFrom: (session: SessionSummary | null) => void
   onError: (message: string) => void
 }) {
   /** The new name being typed; null while the row is not being renamed. */
   const [draft, setDraft] = useState<string | null>(null)
+  /** The menu shows the workspaces to move the session to (移到…) in the place of its entries. */
+  const [moving, setMoving] = useState(false)
+  /** The menu shows the categories of the archived conversations (归档到…, 移到分类…) in the place of its entries. */
+  const [filing, setFiling] = useState(false)
+  /** The name of a new category being typed there; null while none is. */
+  const [naming, setNaming] = useState<string | null>(null)
+  /** The box for that name was on show a moment ago: left, the keyboard goes back to the entry that opened it. */
+  const named = useRef(false)
   const rowRef = useRef<HTMLDivElement>(null)
   const moreRef = useRef<HTMLButtonElement>(null)
   const menu = useRowMenu(rowRef, moreRef, MENU)
   // A session at work can be opened like any other, and several can be at work at once. What
-  // changes it (its name, its mark, archiving, deleting) waits until its turn is over.
+  // changes it (its name, its mark, archiving, deleting, its workspace) waits until its turn is over.
   const busy = working || waiting
+  // A session in a worktree stays with its repository: the worktree's files are the repository's.
+  const unmovable = session.worktree
+    ? ui('在 worktree 里进行的对话不能移到别的工作区：它的文件属于所在的仓库')
+    : targets.length === 0
+      ? ui('没有别的工作区。先点“工作区”旁边的 + 添加一个')
+      : ''
+  const draggable = movable && !busy && !session.worktree && draft === null && menu.place === null
+
+  // The menu opens on its entries each time; the list of workspaces takes the keyboard when it is asked for.
+  useEffect(() => {
+    if (menu.place) return
+    setMoving(false)
+    setFiling(false)
+    setNaming(null)
+    named.current = false
+  }, [menu.place])
+  useEffect(() => {
+    if (moving) rowRef.current?.querySelector<HTMLElement>('.move-list .menu-item')?.focus({ preventScroll: true })
+  }, [moving])
+  // So does the list of categories; the box for a new name when that is asked for; and, the box left, the entry that opened it.
+  const typing = naming !== null
+  useEffect(() => {
+    if (!filing) return
+    const within = (selector: string): HTMLElement | null | undefined => rowRef.current?.querySelector<HTMLElement>(selector)
+    const next = typing ? within('.menu-name') : ((named.current ? null : within('.file-list .menu-item')) ?? within('.menu-new'))
+    named.current = typing
+    next?.focus({ preventScroll: true })
+  }, [filing, typing])
+
+  /** The category it stands in among the archived ones, if any. */
+  const category = categoryOf(session)
+  /** What stands over the categories in the menu, and names that list: where the session goes, or where it is moved among the archived. */
+  const filingLabel = session.archived ? ui('移到分类') : ui('归档到分类')
+  const startFiling = (): void => {
+    setFiling(true)
+    // With no category to choose from yet, the first one is named at once.
+    setNaming(categories.length === 0 ? '' : null)
+  }
+  /** Puts the session away into a category, or, with null, among the archived that stand in none. */
+  const file = (to: string | null): void => {
+    menu.close(false)
+    // Where it stands already, nothing is asked for.
+    if (session.archived && (to ?? undefined) === category) return
+    run(onArchive(session.id, true, to))
+  }
+  const commitNaming = (): void => {
+    const name = cleanCategoryName(naming ?? '')
+    if (name) file(name)
+  }
 
   // Renaming starts with the whole name selected, so typing replaces it.
   const renaming = draft !== null
@@ -371,20 +488,28 @@ function SessionRow({
   return (
     <div
       ref={rowRef}
-      className={`session ${active ? 'session-active' : ''} ${menu.place ? 'session-menu-open' : ''}`}
+      className={`session ${active ? 'session-active' : ''} ${menu.place ? 'session-menu-open' : ''}${dragging ? ' session-dragging' : ''}`}
       onContextMenu={onContextMenu}
+      // Dragged onto another workspace of the list, it goes on there (`Sidebar`, `onMove`).
+      draggable={draggable}
+      onDragStart={(e) => {
+        e.dataTransfer.setData(SESSION_DRAG, session.id)
+        e.dataTransfer.effectAllowed = 'move'
+        onDragFrom(session)
+      }}
+      onDragEnd={() => onDragFrom(null)}
     >
       {/* In the margin left of the mark, so that no name moves when it comes and goes. A turn that
           stands still until the person has answered says that, and not that it is at work. */}
       {waiting ? (
-        <span className="session-waiting" role="img" aria-label="等你确认" data-tip="等你确认：模型要调用一个需要你允许的工具">
+        <span className="session-waiting" role="img" aria-label={ui('等你确认')} data-tip={ui('等你确认：模型要调用一个需要你允许的工具')}>
           <HandIcon />
         </span>
       ) : (
         (working ? (
-          <span className="session-working" role="img" aria-label="正在工作" data-tip="正在工作" />
+          <span className="session-working" role="img" aria-label={ui('正在工作')} data-tip={ui('正在工作')} />
         ) : (
-          unseen && <span className="session-unseen" role="img" aria-label="已结束，还没看过" data-tip="这一轮在你看别的对话时结束了，打开看看结果" />
+          unseen && <span className="session-unseen" role="img" aria-label={ui('有新内容，还没看过')} data-tip={ui('你在看别的对话时，这里有了新内容（一轮结束了，或者插件写了消息），打开看看')} />
         ))
       )}
       {draft === null ? (
@@ -396,21 +521,21 @@ function SessionRow({
               {session.title}
             </span>
             {place && (
-              <span className="session-place" data-tip={`工作区：${projectFolder(session)}`}>
+              <span className="session-place" data-tip={ui('工作区：{0}', projectFolder(session))}>
                 {place}
               </span>
             )}
             {snippet && <Snippet {...snippet} />}
             {/* When the conversation was last gone on with, said from now; the exact moment for whoever asks. */}
             {now !== undefined && (
-              <span className="session-time" data-tip={`最后更新：${whenExact(session.updatedAt)}`}>
+              <span className="session-time" data-tip={ui('最后更新：{0}', whenExact(session.updatedAt))}>
                 {whenText(session.updatedAt, now)}
               </span>
             )}
           </span>
           {/* It works in a worktree of the repository it is listed under, and not in the folder itself. */}
           {session.worktree && (
-            <span className="session-tree" role="img" aria-label={`在 worktree ${session.worktree.name} 里进行`} data-tip={`在 worktree 里进行：${session.worktree.name}`}>
+            <span className="session-tree" role="img" aria-label={ui('在 worktree {0} 里进行', session.worktree.name)} data-tip={ui('在 worktree 里进行：{0}', session.worktree.name)}>
               <BranchIcon />
             </span>
           )}
@@ -419,7 +544,7 @@ function SessionRow({
         <input
           className="session-rename"
           value={draft}
-          aria-label="会话名称"
+          aria-label={ui('会话名称')}
           maxLength={120}
           onChange={(e) => setDraft(e.target.value)}
           onBlur={commitRename}
@@ -436,26 +561,107 @@ function SessionRow({
           ref={moreRef}
           className="session-more"
           disabled={busy}
-          {...(busy ? { 'data-tip': '这个对话正在工作，结束后才能改名、归档或删除' } : { 'data-tip': '更多操作' })}
+          {...(busy ? { 'data-tip': ui('这个对话正在工作，结束后才能改名、归档或删除') } : { 'data-tip': ui('更多操作') })}
           aria-haspopup="menu"
           aria-expanded={menu.place !== null}
-          aria-label={`会话"${session.title}"的更多操作`}
+          aria-label={ui('会话"{0}"的更多操作', session.title)}
           onClick={menu.toggle}
         >
           <MoreIcon />
         </button>
       )}
-      {menu.place && (
+      {/* 移到…: the other workspaces of the list, in its place. The menu closes on a choice, as on Escape. */}
+      {menu.place && moving && (
+        <div className="menu session-menu" role="menu" aria-label={ui('移到工作区')} style={menu.place} onKeyDown={menu.onKeyDown}>
+          <div className="menu-label">{ui('移到工作区')}</div>
+          <div className="menu-list move-list">
+            {targets.map((target) => (
+              <button
+                key={target.key}
+                type="button"
+                role="menuitem"
+                className="menu-item"
+                data-tip={target.workspace}
+                onClick={() => {
+                  menu.close(false)
+                  run(onMove(session.id, target.workspace))
+                }}
+              >
+                <FolderIcon />
+                <span className="menu-item-name">{target.name}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+      {/* 归档到…, 移到分类…: the categories of the archived conversations in the place of the entries, and under them a new one to name (GitHub issue #6). */}
+      {menu.place && filing && (
+        <div className="menu session-menu" role="menu" aria-label={filingLabel} style={menu.place} onKeyDown={menu.onKeyDown}>
+          <div className="menu-label">{filingLabel}</div>
+          {categories.length > 0 && (
+            <div className="menu-list move-list file-list">
+              {/* Only for one that stands in a category: the others are in none already. */}
+              {category && (
+                <button type="button" role="menuitem" className="menu-item" onClick={() => file(null)}>
+                  <NoMarkIcon />
+                  <span className="menu-item-name">{ui('不分类')}</span>
+                </button>
+              )}
+              {categories.map((name) => (
+                <button key={name} type="button" role="menuitemradio" aria-checked={name === category} className="menu-item" data-tip={name} onClick={() => file(name)}>
+                  <TagIcon />
+                  <span className="menu-item-name">{name}</span>
+                  {name === category && (
+                    <span className="menu-item-check">
+                      <CheckIcon />
+                    </span>
+                  )}
+                </button>
+              ))}
+            </div>
+          )}
+          {categories.length > 0 && <div className="menu-divider" />}
+          {naming === null ? (
+            <button type="button" role="menuitem" className="menu-item menu-new" onClick={() => setNaming('')}>
+              <PlusIcon />
+              {ui('新分类…')}
+            </button>
+          ) : (
+            <input
+              className="menu-name"
+              value={naming}
+              aria-label={ui('分类名称')}
+              placeholder={ui('分类名称')}
+              maxLength={CATEGORY_NAME_LIMIT}
+              spellCheck={false}
+              onChange={(e) => setNaming(e.target.value)}
+              onKeyDown={(e) => {
+                // While the name is typed the keys are the box's own: the arrows of the menu would take them, and an IME needs them all.
+                e.stopPropagation()
+                if (e.nativeEvent.isComposing) return
+                if (e.key === 'Enter') commitNaming()
+                else if (e.key === 'Escape') {
+                  e.preventDefault()
+                  // Back to the categories; where there are none to go back to, the menu closes.
+                  if (categories.length > 0) setNaming(null)
+                  else menu.close(true)
+                }
+              }}
+            />
+          )}
+        </div>
+      )}
+      {menu.place && !moving && !filing && (
         <div className="menu session-menu" role="menu" style={menu.place} onKeyDown={menu.onKeyDown}>
           {/* The marks, one press away: the first takes the mark off again. */}
-          <div className="icon-grid" role="group" aria-label="图标">
+          <div className="icon-grid" role="group" aria-label={ui('图标')}>
             <button
               type="button"
               role="menuitemradio"
               aria-checked={!session.icon}
               className="icon-choice"
-              aria-label="不用图标"
-              data-tip="不用图标"
+              aria-label={ui('不用图标')}
+              data-tip={ui('不用图标')}
               onClick={() => chooseIcon(null)}
             >
               <NoMarkIcon />
@@ -486,7 +692,22 @@ function SessionRow({
             }}
           >
             <ComposeIcon />
-            重命名
+            {ui('重命名')}
+          </button>
+          {/* Where it cannot be moved it says why, and stays in the keyboard's way through the menu. */}
+          <button
+            type="button"
+            role="menuitem"
+            className="menu-item"
+            aria-haspopup="menu"
+            aria-disabled={unmovable ? true : undefined}
+            data-tip={unmovable || ui('移到另一个工作区：之后在那个文件夹里进行')}
+            onClick={() => {
+              if (!unmovable) setMoving(true)
+            }}
+          >
+            <FolderIcon />
+            {ui('移到…')}
           </button>
           <button
             type="button"
@@ -498,7 +719,12 @@ function SessionRow({
             }}
           >
             {session.archived ? <ResetIcon /> : <ArchiveIcon />}
-            {session.archived ? '取消归档' : '归档'}
+            {session.archived ? ui('取消归档') : ui('归档')}
+          </button>
+          {/* Into a category of the person's naming among the archived ones: its names take the place of the entries, as the workspaces do for 移到…. */}
+          <button type="button" role="menuitem" className="menu-item" aria-haspopup="menu" onClick={startFiling}>
+            {session.archived ? <TagIcon /> : <ArchiveIcon />}
+            {session.archived ? ui('移到分类…') : ui('归档到…')}
           </button>
           <button
             type="button"
@@ -512,7 +738,7 @@ function SessionRow({
             }}
           >
             <TrashIcon />
-            {menu.confirming ? '确认删除？' : '删除'}
+            {menu.confirming ? ui('确认删除？') : ui('删除')}
           </button>
         </div>
       )}
@@ -599,7 +825,7 @@ function GroupHead({
           <input
             className="group-rename"
             value={draft}
-            aria-label="工作区名称"
+            aria-label={ui('工作区名称')}
             // What the workspace is called with the box left empty.
             placeholder={folderName(group.workspace)}
             maxLength={WORKSPACE_NAME_LIMIT}
@@ -622,8 +848,8 @@ function GroupHead({
           disabled={busy}
           aria-haspopup="menu"
           aria-expanded={menu.place !== null}
-          aria-label={`工作区"${group.name}"的更多操作`}
-          data-tip="更多操作"
+          aria-label={ui('工作区"{0}"的更多操作', group.name)}
+          data-tip={ui('更多操作')}
           onClick={menu.toggle}
         >
           <MoreIcon />
@@ -633,8 +859,8 @@ function GroupHead({
         <button
           className="group-add"
           onClick={() => onNewChat(group.workspace)}
-          aria-label={`在 ${group.name} 里开始新对话`}
-          data-tip="在这个文件夹里开始新对话"
+          aria-label={ui('在 {0} 里开始新对话', group.name)}
+          data-tip={ui('在这个文件夹里开始新对话')}
         >
           <PlusIcon />
         </button>
@@ -645,34 +871,37 @@ function GroupHead({
             type="button"
             role="menuitem"
             className="menu-item"
-            data-tip="只改这里显示的名字，磁盘上的文件夹不改名"
+            data-tip={ui('只改这里显示的名字，磁盘上的文件夹不改名')}
             onClick={() => {
               menu.close(false)
               setDraft(group.name)
             }}
           >
             <ComposeIcon />
-            重命名
+            {ui('重命名')}
           </button>
-          <button
-            type="button"
-            role="menuitem"
-            className="menu-item"
-            data-tip="把这个工作区列出的对话都收进“已归档”"
-            onClick={() => {
-              menu.close(false)
-              run(onArchiveWorkspace(group.workspace))
-            }}
-          >
-            <ArchiveIcon />
-            全部归档
-          </button>
+          {/* An empty workspace has nothing to put away. */}
+          {group.sessions.length > 0 && (
+            <button
+              type="button"
+              role="menuitem"
+              className="menu-item"
+              data-tip={ui('把这个工作区列出的对话都收进“已归档”')}
+              onClick={() => {
+                menu.close(false)
+                run(onArchiveWorkspace(group.workspace))
+              }}
+            >
+              <ArchiveIcon />
+              {ui('全部归档')}
+            </button>
+          )}
           <button
             type="button"
             role="menuitem"
             // The second press is the one that deletes, and says how much goes.
             className={`menu-item menu-item-danger${menu.confirming ? ' menu-item-confirm' : ''}`}
-            data-tip="删除这个工作区列出的对话，并把它从列表里拿掉。文件夹和里面的文件不动，已归档的对话保留。"
+            data-tip={ui('删除这个工作区列出的对话，并把它从列表里拿掉。有 worktree 的对话，worktree 和它的 git 分支也一起删掉；文件夹里的其他文件不动，已归档的对话保留。')}
             onClick={() => {
               if (!menu.confirming) return menu.setConfirming(true)
               menu.close(false)
@@ -685,7 +914,149 @@ function GroupHead({
             }}
           >
             <TrashIcon />
-            {menu.confirming ? `确认删除 ${group.sessions.length} 个对话？` : '删除工作区'}
+            {menu.confirming ? (group.sessions.length > 0 ? ui('确认删除 {0} 个对话？', group.sessions.length) : ui('确认删除这个工作区？')) : ui('删除工作区')}
+          </button>
+        </div>
+      )}
+    </div>
+  )
+}
+
+/**
+ * The head of a category of the archived conversations (GitHub issue #6): its name and how many
+ * stand in it, which folds them away and back, and a menu to give the category another name or to
+ * take it away. Taken away, its conversations stay archived, in no category.
+ */
+function CategoryHead({
+  name,
+  count,
+  open,
+  partial,
+  onToggle,
+  onError,
+  onRenameCategory
+}: {
+  name: string
+  /** How many conversations of it the list shows. */
+  count: number
+  open: boolean
+  /** The category holds what a search found, not all of it: nothing is then done to it as a whole. */
+  partial: boolean
+  onToggle: () => void
+  onError: (message: string) => void
+  /** Null takes the category away. */
+  onRenameCategory: (from: string, to: string | null) => Promise<void>
+}) {
+  /** The new name being typed; null while the category is not being renamed. */
+  const [draft, setDraft] = useState<string | null>(null)
+  const headRef = useRef<HTMLDivElement>(null)
+  const moreRef = useRef<HTMLButtonElement>(null)
+  const menu = useRowMenu(headRef, moreRef, CATEGORY_MENU)
+
+  // Renaming starts with the whole name selected, so typing replaces it.
+  const renaming = draft !== null
+  useEffect(() => {
+    if (!renaming) return
+    const input = headRef.current?.querySelector<HTMLInputElement>('.group-rename')
+    input?.focus({ preventScroll: true })
+    input?.select()
+  }, [renaming])
+
+  const onContextMenu = (e: MouseEvent): void => {
+    if (partial || renaming) return
+    menu.openAtPointer(e)
+  }
+
+  const run = (action: Promise<void>): void => {
+    action.catch((err) => onError(errorText(err)))
+  }
+
+  const commitRename = (): void => {
+    const next = cleanCategoryName(draft ?? '')
+    setDraft(null)
+    // An emptied box leaves the name as it was: a category is taken away by the entry of its menu that says so.
+    if (next && next !== name) run(onRenameCategory(name, next))
+  }
+
+  return (
+    <div ref={headRef} className={`group-head category-head ${menu.place ? 'group-menu-open' : ''}`} onContextMenu={onContextMenu}>
+      {draft === null ? (
+        <button className="group-toggle" aria-expanded={open} onClick={onToggle}>
+          <span className="group-chevron">
+            <ChevronDownIcon />
+          </span>
+          <TagIcon />
+          {/* The whole name, for one that is cut short: asked of the name itself, since the head holds the number too. */}
+          <span className="group-name" data-tip={name}>
+            {name}
+          </span>
+          <span className="group-count">{count}</span>
+        </button>
+      ) : (
+        // The arrow and the tag stay where they are, so that the name is typed where it stands.
+        <div className="group-toggle group-renaming" data-folded={open ? undefined : ''}>
+          <span className="group-chevron">
+            <ChevronDownIcon />
+          </span>
+          <TagIcon />
+          <input
+            className="group-rename"
+            value={draft}
+            aria-label={ui('分类名称')}
+            maxLength={CATEGORY_NAME_LIMIT}
+            spellCheck={false}
+            onChange={(e) => setDraft(e.target.value)}
+            onBlur={commitRename}
+            onKeyDown={(e) => {
+              // While an IME is composing, Enter confirms its candidate, not the name.
+              if (e.nativeEvent.isComposing) return
+              if (e.key === 'Enter') commitRename()
+              if (e.key === 'Escape') setDraft(null)
+            }}
+          />
+        </div>
+      )}
+      {draft === null && !partial && (
+        <button
+          ref={moreRef}
+          className="group-more"
+          aria-haspopup="menu"
+          aria-expanded={menu.place !== null}
+          aria-label={ui('分类"{0}"的更多操作', name)}
+          data-tip={ui('更多操作')}
+          onClick={menu.toggle}
+        >
+          <MoreIcon />
+        </button>
+      )}
+      {menu.place && (
+        <div className="menu session-menu" role="menu" style={menu.place} onKeyDown={menu.onKeyDown}>
+          <button
+            type="button"
+            role="menuitem"
+            className="menu-item"
+            onClick={() => {
+              menu.close(false)
+              setDraft(name)
+            }}
+          >
+            <ComposeIcon />
+            {ui('重命名')}
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            // The second press is the one that takes the category away. No conversation goes with it.
+            className={`menu-item menu-item-danger${menu.confirming ? ' menu-item-confirm' : ''}`}
+            data-tip={ui('只拿掉这个分类，里面的对话留在“已归档”，不会删除对话')}
+            onClick={() => {
+              if (!menu.confirming) return menu.setConfirming(true)
+              menu.close(false)
+              run(onRenameCategory(name, null))
+            }}
+          >
+            <TrashIcon />
+            {menu.confirming ? ui('确认删除分类？') : ui('删除分类')}
           </button>
         </div>
       )}
@@ -706,12 +1077,14 @@ const SEARCH_DELAY_MS = 150
 export function Sidebar({
   sessions,
   names,
+  listed,
   activeId,
   workingIds,
   waitingIds,
   unseenIds,
   page,
   showTimes,
+  uiLanguage = DEFAULT_UI_LANGUAGE,
   update,
   onNewChat,
   onSearch,
@@ -719,16 +1092,24 @@ export function Sidebar({
   onMemory,
   onSettings,
   onUpgrade,
+  onAddWorkspace,
   onRenameWorkspace,
   onArchiveWorkspace,
   onRemoveWorkspace,
+  onRenameCategory,
   ...actions
 }: Actions &
   WorkspaceActions & {
   /** Most recent first. */
   sessions: SessionSummary[]
+  /** Gives a category of the archived conversations another name, or, with null, takes it away: its conversations stay archived. */
+  onRenameCategory: (from: string, to: string | null) => Promise<void>
   /** The names the person gave workspaces, by the key of the folder. A workspace not in here goes by the name of its folder. */
   names?: Readonly<Record<string, string>>
+  /** The workspaces the list keeps while no conversation stands in them (`Settings.listedWorkspaces`). */
+  listed?: readonly ListedWorkspace[]
+  /** The + beside 工作区: a folder picked and, where it is new to the app, asked about, goes into the list. */
+  onAddWorkspace: () => Promise<void>
   activeId: string | null
   /** The sessions the page knows to be at work; several can be at once. Of those it has not heard of, the list says so (`running`). */
   workingIds: readonly string[]
@@ -740,6 +1121,7 @@ export function Sidebar({
   page: 'chat' | 'plugins' | 'settings' | 'memory'
   /** Whether each session says, under its name, when it was last gone on with (设置 → 外观). */
   showTimes: boolean
+  uiLanguage?: UiLanguage
   /** The newer build that is known to be out, if there is one: the way to it stands beside the settings. */
   update?: { name: string } | null
   /** With a folder, the new chat starts in that workspace. */
@@ -754,14 +1136,21 @@ export function Sidebar({
   /** Shows the About page of the settings, where the newer build and the way to its files are. */
   onUpgrade: () => void
 }) {
+  const settingsTitle = SETTINGS_TEXT[uiLanguage].title
   const [collapsed, setCollapsed] = useState(readCollapsed)
   const [archivedOpen, setArchivedOpen] = useState(false)
+  /** Which categories of the archived conversations are folded away; they are open until the person folds them. */
+  const [archiveFolded, setArchiveFolded] = useState(readArchiveFolded)
   const [error, setError] = useState('')
   const [query, setQuery] = useState('')
   /** What the search found, by session. Null while nothing is searched for, and until the first answer. */
   const [hits, setHits] = useState<ReadonlyMap<string, SessionHit> | null>(null)
   const searchRef = useRef<HTMLInputElement>(null)
   const listRef = useRef<HTMLElement>(null)
+  /** The session being dragged to another workspace, and the key of the one it is in; null while none is. */
+  const [dragged, setDragged] = useState<{ id: string; from: string } | null>(null)
+  /** The workspace it would go into, were it let go now. */
+  const [dropKey, setDropKey] = useState<string | null>(null)
   const searching = query.trim() !== ''
   // For the "3 分钟前" under each session: told anew twice a minute, so that it does not stand still.
   const now = useNow(30_000)
@@ -828,12 +1217,23 @@ export function Sidebar({
   /** The list holds what the search found, and no longer everything. */
   const filtered = searching && hits !== null
   const shown = filtered ? sessions.filter((s) => hits.has(s.id)) : sessions
+  // An empty workspace is not something a search finds.
+  /** It is not known which there are, so none of that says that there are none. */
+  const unread = useOwnFiles().sessions === 'all'
   const groups = groupByWorkspace(
     shown.filter((s) => !s.archived),
     isWindows,
-    names
+    names,
+    filtered ? [] : listed
   )
   const archived = shown.filter((s) => s.archived)
+  /** The archived ones under the categories the person sorted them into (GitHub issue #6), and those that stand in none. */
+  const sorted = groupByCategory(archived, uiLanguage)
+  /** Every category, whatever a search shows: where a session can be put away to (归档到…, 移到分类…). */
+  const categories = filtered ? categoriesOf(sessions, uiLanguage) : sorted.groups.map((group) => group.name)
+  /** Every workspace of the list, whatever a search shows: where a session can be moved to (移到…). */
+  const everywhere = filtered ? groupByWorkspace(sessions.filter((s) => !s.archived), isWindows, names, listed) : groups
+  const groupOf = (session: SessionSummary): string => folderKey(projectFolder(session), isWindows)
 
   const onSearchKey = (e: KeyboardEvent<HTMLInputElement>): void => {
     // While an IME is composing, these keys are its own.
@@ -859,6 +1259,38 @@ export function Sidebar({
     } catch {
       // Remembering what is folded is a convenience; the list works without it.
     }
+  }
+
+  const storeArchiveFolded = (next: ArchiveFolded): void => {
+    setArchiveFolded(next)
+    try {
+      localStorage.setItem(ARCHIVE_FOLDED_KEY, JSON.stringify(next))
+    } catch {
+      // As above: a convenience.
+    }
+  }
+  /** Keeps which parts of the archived conversations are folded; the names of categories that are gone are dropped. */
+  const keepArchiveFolded = (next: ArchiveFolded): void => storeArchiveFolded({ names: next.names.filter((name) => categories.includes(name)), rest: next.rest })
+  const toggleCategory = (name: string): void => {
+    const names = archiveFolded.names
+    keepArchiveFolded({ ...archiveFolded, names: names.includes(name) ? names.filter((n) => n !== name) : [...names, name] })
+  }
+  /**
+   * A category that was folded stays folded under its new name; put together with another one, it
+   * is as that one was. Its old name is no category any more, and is not kept as a folded one: a
+   * category made under that name later would come up folded, with what was put into it out of sight.
+   */
+  const renameCategory = async (from: string, to: string | null): Promise<void> => {
+    await onRenameCategory(from, to)
+    const others = archiveFolded.names.filter((n) => n !== from)
+    const made = to !== null && !categories.includes(to)
+    const names = made ? [...others.filter((n) => n !== to), ...(archiveFolded.names.includes(from) ? [to] : [])] : others
+    if (names.length !== archiveFolded.names.length || names.some((n, i) => n !== archiveFolded.names[i])) storeArchiveFolded({ ...archiveFolded, names })
+  }
+  /** A category that is made by putting a conversation into it is open, whatever was once folded away under its name. */
+  const archive: Actions['onArchive'] = (id, archived, category) => {
+    if (archived && category && !categories.includes(category) && archiveFolded.names.includes(category)) keepArchiveFolded(archiveFolded)
+    return actions.onArchive(id, archived, category)
   }
 
   // A message about a failed action goes away by itself.
@@ -887,48 +1319,88 @@ export function Sidebar({
         snippet={filtered ? hits.get(session.id)?.snippet : undefined}
         place={placed ? workspaceName(session.workspace, names, isWindows) : undefined}
         now={showTimes ? now : undefined}
+        targets={everywhere.filter((group) => group.key !== groupOf(session))}
+        categories={categories}
+        movable={!placed}
+        dragging={dragged?.id === session.id}
+        onDragFrom={(from) => {
+          setDragged(from ? { id: from.id, from: groupOf(from) } : null)
+          if (!from) setDropKey(null)
+        }}
         onError={setError}
         {...actions}
+        onArchive={archive}
       />
     ))
+  }
+
+  /**
+   * What makes a workspace's part of the list a place to drop a session dragged from another one:
+   * there it goes into that workspace (`onMove`), and a workspace that was folded away opens on it.
+   */
+  const dropOn = (group: WorkspaceGroup) => {
+    const takes = (e: DragEvent): boolean => e.dataTransfer.types.includes(SESSION_DRAG) && dragged?.from !== group.key
+    return {
+      onDragOver: (e: DragEvent<HTMLElement>): void => {
+        if (!takes(e)) return
+        e.preventDefault()
+        e.dataTransfer.dropEffect = 'move'
+        if (dropKey !== group.key) setDropKey(group.key)
+      },
+      onDragLeave: (e: DragEvent<HTMLElement>): void => {
+        // Only where the pointer left the workspace's part, not one of the rows inside it.
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDropKey((key) => (key === group.key ? null : key))
+      },
+      onDrop: (e: DragEvent<HTMLElement>): void => {
+        const id = e.dataTransfer.getData(SESSION_DRAG)
+        const taken = takes(e)
+        setDropKey(null)
+        setDragged(null)
+        if (!id || !taken) return
+        e.preventDefault()
+        if (collapsed.includes(group.key)) toggle(group.key)
+        actions.onMove(id, group.workspace).catch((err) => setError(errorText(err)))
+      }
+    }
   }
 
   const foldKeys = keysLabel(SHORTCUTS.sidebar.keys, isMac)
   return (
     <aside className={`sidebar${folded ? ' sidebar-folded' : ''}`}>
-      {/* The app's icon and name, and the button that folds the sidebar away. Where the window has
-          no title bar of its own (Windows), this row is what says which app this is. */}
+      {/* The app's icon, its name with the mark of its stage, and the button that folds the sidebar
+          away. Where the window has no title bar of its own (Windows), this row is what says which app this is. */}
       <div className="sidebar-head">
         <span className="sidebar-mark">
           <AppIcon />
         </span>
         {!folded && <span className="sidebar-name">StarBench</span>}
+        {!folded && <span className="badge sidebar-stage">{ABOUT.stage}</span>}
         {!folded && (
-          <button ref={foldRef} type="button" className="sidebar-fold" aria-label="收起侧边栏" data-tip={`收起侧边栏（${foldKeys}）`} onClick={() => fold(true, 'toggle')}>
+          <button ref={foldRef} type="button" className="sidebar-fold" aria-label={ui('收起侧边栏')} data-tip={ui('收起侧边栏（{0}）', foldKeys)} onClick={() => fold(true, 'toggle')}>
             <FoldIcon />
           </button>
         )}
       </div>
       {/* On the strip a button of its own opens the sidebar again: the icon above it is a picture, and is not pressed. */}
       {folded && (
-        <button ref={unfoldRef} type="button" className="sidebar-fold" aria-label="展开侧边栏" data-tip={`展开侧边栏（${foldKeys}）`} onClick={() => fold(false, 'toggle')}>
+        <button ref={unfoldRef} type="button" className="sidebar-fold" aria-label={ui('展开侧边栏')} data-tip={ui('展开侧边栏（{0}）', foldKeys)} onClick={() => fold(false, 'toggle')}>
           <UnfoldIcon />
         </button>
       )}
       {/* Without their words on the strip, this button and the one for the settings say what they are when asked. */}
-      <button className="btn btn-primary sidebar-new" onClick={() => onNewChat()} {...(folded ? { 'aria-label': '新对话', 'data-tip': '新对话' } : {})}>
+      <button className="btn btn-primary sidebar-new" onClick={() => onNewChat()} {...(folded ? { 'aria-label': ui('新对话'), 'data-tip': ui('新对话') } : {})}>
         <QuillIcon />
-        {!folded && '新对话'}
+        {!folded && ui('新对话')}
       </button>
       <div className="sidebar-nav">
         {/* A press anywhere on the row puts the cursor into the box. */}
-        <label className="sidebar-search" data-tip="搜索对话的标题和内容">
+        <label className="sidebar-search" data-tip={ui('搜索对话的标题和内容')}>
           <SearchIcon />
           <input
             ref={searchRef}
             className="sidebar-search-input"
             value={query}
-            placeholder="搜索"
+            placeholder={ui('搜索')}
             aria-label={SHORTCUTS.search.label}
             spellCheck={false}
             onChange={(e) => setQuery(e.target.value)}
@@ -938,7 +1410,7 @@ export function Sidebar({
             <button
               type="button"
               className="sidebar-search-clear"
-              aria-label="清除搜索"
+              aria-label={ui('清除搜索')}
               onClick={() => {
                 setQuery('')
                 searchRef.current?.focus()
@@ -954,24 +1426,36 @@ export function Sidebar({
         </label>
         <button type="button" className="sidebar-item" aria-pressed={page === 'plugins'} onClick={onPlugins}>
           <PluginIcon />
-          插件
+          {ui('插件')}
         </button>
         {/* Only while the memory is on; folded away with the rest of this block. */}
         <MemoryNavButton pressed={page === 'memory'} onOpen={onMemory} />
       </div>
-      <nav className="sessions" aria-label="会话" ref={listRef}>
+      <nav className="sessions" aria-label={ui('会话')} ref={listRef}>
         {filtered ? (
           <div className="sidebar-label" role="status">
-            {shown.length > 0 ? `找到 ${shown.length} 个对话` : `没有找到包含“${query.trim()}”的对话`}
+            {shown.length > 0 ? ui('找到 {0} 个对话', shown.length) : ui('没有找到包含“{0}”的对话', query.trim())}
           </div>
         ) : (
-          groups.length > 0 && <div className="sidebar-label">工作区</div>
+          // With the + that puts a folder in the list as a workspace before any conversation is in it.
+          <div className="sidebar-label sidebar-label-row">
+            <span>{ui('工作区')}</span>
+            <button
+              type="button"
+              className="sidebar-label-add"
+              aria-label={ui('新增工作区')}
+              data-tip={ui('新增工作区：选一个文件夹')}
+              onClick={() => onAddWorkspace().catch((err) => setError(errorText(err)))}
+            >
+              <PlusIcon />
+            </button>
+          </div>
         )}
         {groups.map((group) => {
           // What a search found is shown, also in a folder that was folded away.
           const open = filtered || !collapsed.includes(group.key)
           return (
-            <section key={group.key} className="group">
+            <section key={group.key} className="group" data-drop={dropKey === group.key ? '' : undefined} {...dropOn(group)}>
               <GroupHead
                 group={group}
                 open={open}
@@ -984,11 +1468,17 @@ export function Sidebar({
                 onArchiveWorkspace={onArchiveWorkspace}
                 onRemoveWorkspace={onRemoveWorkspace}
               />
-              {open && <div className="group-body">{rows(group.sessions)}</div>}
+              {open && (
+                <div className="group-body">
+                  {group.sessions.length > 0 ? rows(group.sessions) : <p className="group-empty">{unread ? ui(NOT_LISTED) : ui('还没有对话。点 + 开始新对话，或者把别的对话拖到这里。')}</p>}
+                </div>
+              )}
             </section>
           )
         })}
-        {sessions.length === 0 && !filtered && <p className="sidebar-empty">还没有对话。选一个工作文件夹，发出第一条消息后会出现在这里。</p>}
+        {sessions.length === 0 && groups.length === 0 && !filtered && (
+          <p className="sidebar-empty">{unread ? ui(NOT_LISTED) : ui('还没有对话。点上面的 + 添加一个工作区，或者选一个工作文件夹，发出第一条消息后会出现在这里。')}</p>
+        )}
         {archived.length > 0 && (
           <section className="group group-archived">
             <div className="group-head">
@@ -997,11 +1487,54 @@ export function Sidebar({
                   <ChevronDownIcon />
                 </span>
                 <ArchiveIcon />
-                <span className="group-name">已归档</span>
+                <span className="group-name">{ui('已归档')}</span>
                 <span className="group-count">{archived.length}</span>
               </button>
             </div>
-            {(archivedOpen || filtered) && <div className="group-body">{rows(archived, true)}</div>}
+            {(archivedOpen || filtered) &&
+              (sorted.groups.length === 0 ? (
+                <div className="group-body">{rows(archived, true)}</div>
+              ) : (
+                // Sorted into the categories the person named, each under a head of its own, and last those that stand in none.
+                <div className="group-body category-list">
+                  {sorted.groups.map((group) => {
+                    // What a search found is shown, also in a category that was folded away.
+                    const open = filtered || !archiveFolded.names.includes(group.name)
+                    return (
+                      <section key={group.name} className="group">
+                        <CategoryHead
+                          name={group.name}
+                          count={group.sessions.length}
+                          open={open}
+                          partial={filtered}
+                          onToggle={() => !filtered && toggleCategory(group.name)}
+                          onError={setError}
+                          onRenameCategory={renameCategory}
+                        />
+                        {open && <div className="group-body">{rows(group.sessions, true)}</div>}
+                      </section>
+                    )
+                  })}
+                  {sorted.rest.length > 0 && (
+                    <section className="group">
+                      <div className="group-head category-head">
+                        <button
+                          className="group-toggle category-rest"
+                          aria-expanded={filtered || !archiveFolded.rest}
+                          onClick={() => !filtered && keepArchiveFolded({ ...archiveFolded, rest: !archiveFolded.rest })}
+                        >
+                          <span className="group-chevron">
+                            <ChevronDownIcon />
+                          </span>
+                          <span className="group-name">{ui('未分类')}</span>
+                          <span className="group-count">{sorted.rest.length}</span>
+                        </button>
+                      </div>
+                      {(filtered || !archiveFolded.rest) && <div className="group-body">{rows(sorted.rest, true)}</div>}
+                    </section>
+                  )}
+                </div>
+              ))}
           </section>
         )}
       </nav>
@@ -1015,16 +1548,17 @@ export function Sidebar({
         <button
           type="button"
           className="btn sidebar-settings"
+          lang={uiLanguage}
           aria-pressed={page === 'settings'}
           onClick={onSettings}
-          {...(folded ? { 'aria-label': '设置', 'data-tip': '设置' } : {})}
+          {...(folded ? { 'aria-label': settingsTitle, 'data-tip': settingsTitle } : {})}
         >
           <SettingsIcon />
-          {!folded && '设置'}
+          {!folded && settingsTitle}
         </button>
         {/* Only while a newer build is known to be out: the way to the About page, where it is named and its files are linked. */}
         {update && (
-          <button type="button" className="btn sidebar-upgrade" aria-label={`有新版本 ${update.name}，查看`} data-tip={`有新版本 ${update.name}`} onClick={onUpgrade}>
+          <button type="button" className="btn sidebar-upgrade" aria-label={ui('有新版本 {0}，查看', update.name)} data-tip={ui('有新版本 {0}', update.name)} onClick={onUpgrade}>
             <CloudDownloadIcon />
           </button>
         )}

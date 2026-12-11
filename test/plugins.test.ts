@@ -1,15 +1,18 @@
 import assert from 'node:assert/strict'
-import { cp, mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
+import { forInterface, installInterfaceLanguage, setInterfaceLanguage } from '../src/main/interface-language.ts'
 import { createKernel } from '../src/main/kernel.ts'
+import { ChatRegistry } from '../src/main/plugin-chat.ts'
 import { PluginManager } from '../src/main/plugins.ts'
 import { ToolRegistry, registerBuiltinTools } from '../src/main/tools.ts'
+import { noteHeldText } from '../src/shared/own-files.ts'
 
 const signal = new AbortController().signal
 
-async function setup(plugins: Record<string, Record<string, string>> = {}) {
+async function setup(plugins: Record<string, Record<string, string>> = {}, chat?: ChatRegistry) {
   const base = await mkdtemp(path.join(os.tmpdir(), 'starbench-plugins-'))
   const dir = path.join(base, 'plugins')
   for (const [id, files] of Object.entries(plugins)) {
@@ -18,7 +21,7 @@ async function setup(plugins: Record<string, Record<string, string>> = {}) {
   }
   const tools = new ToolRegistry()
   registerBuiltinTools(tools)
-  const kernel = await createKernel({ tools })
+  const kernel = await createKernel({ tools, chat })
   const stateFile = path.join(base, 'plugins.json')
   const manager = new PluginManager({ root: kernel.root, tools, dir, stateFile })
   await manager.init()
@@ -86,6 +89,24 @@ test('the example plugin can be enabled, used, disabled and re-enabled', async (
   assert.equal(tools.list().some((t) => t.name === 'current_time'), false, 'tool removed on shutdown')
 })
 
+test('the host folder identifies a tool even when two plugins use the same manifest and tool name', async (t) => {
+  const files = {
+    'package.json': manifest({ name: 'shared-name' }),
+    'index.js': "export const inject = ['tools']; export function apply(ctx) { ctx.tools.register({ name: 'note', description: 'note', run: () => 'ok' }) }"
+  }
+  const { base, tools, manager, kernel } = await setup({ first: files, second: files })
+  t.after(async () => { await kernel.dispose(); await rm(base, { recursive: true, force: true }) })
+  const keys: string[] = []
+  for (const id of ['first', 'second', 'first']) {
+    await manager.setEnabled(id, true)
+    assert.equal((await only(manager, id)).status, 'active')
+    keys.push(tools.permissionKey('note'))
+    await manager.setEnabled(id, false)
+  }
+  assert.notEqual(keys[0], keys[1])
+  assert.equal(keys[0], keys[2])
+})
+
 test('enabled plugins start again on the next launch and receive their config', async () => {
   const first = await setup({
     conf: {
@@ -103,6 +124,56 @@ test('enabled plugins start again on the next launch and receive their config', 
   await manager.init()
   assert.equal((await only(manager, 'conf')).status, 'active')
   assert.equal(await tools.execute('echo_config', '{}', { workspace: '.', signal }), 'hi')
+})
+
+test('a plugin gets the same original app text at startup and when enabled or reloaded from the English settings page', async (t) => {
+  installInterfaceLanguage()
+  setInterfaceLanguage('en')
+  t.after(() => setInterfaceLanguage('zh-CN'))
+  const original = noteHeldText()
+  assert.notEqual(forInterface(noteHeldText), original)
+  const chat = new ChatRegistry()
+  chat.connect({ current: () => 'one', write: async () => { throw new Error(noteHeldText()) } })
+  const words = new URL('../src/shared/own-files.ts', import.meta.url).href
+  const first = await setup({ reader: {
+    'package.json': manifest(),
+    'index.js': `import { noteHeldText } from ${JSON.stringify(words)}
+      const loaded = noteHeldText()
+      export const inject = ['tools', 'chat']
+      export async function apply(ctx) {
+        const seen = [loaded, noteHeldText()]
+        await Promise.resolve().then(() => seen.push(noteHeldText()))
+        await new Promise(resolve => setImmediate(() => { seen.push(noteHeldText()); resolve() }))
+        try { await ctx.chat.append({ name: 'reader', text: 'test' }) }
+        catch (error) { seen.push(error.message) }
+        ctx.chat.observe(() => seen.push(noteHeldText()))
+        ctx.tools.register({ name: 'received', description: 'Read what the plugin received', run: () => [...seen, noteHeldText()] })
+      }`
+  } }, chat)
+  const tools = new ToolRegistry()
+  const kernel = await createKernel({ tools, chat })
+  const startup = new PluginManager({ root: kernel.root, tools, dir: first.dir, stateFile: first.stateFile })
+  t.after(async () => {
+    await startup.dispose()
+    await kernel.dispose()
+    await first.manager.dispose()
+    await first.kernel.dispose()
+    await rm(first.base, { recursive: true, force: true })
+  })
+  const received = (manager: PluginManager, registry: ToolRegistry) => forInterface(async () => {
+    const info = await only(manager, 'reader')
+    assert.equal(info.status, 'active', info.error ?? 'reader is active')
+    assert.deepEqual(info.tools, ['received'])
+    chat.emit({ type: 'turn-end', conversation: 'one', reason: 'done' })
+    return JSON.parse(await registry.execute('received', '{}', { workspace: '.', signal }))
+  })
+  await forInterface(() => first.manager.setEnabled('reader', true))
+  assert.deepEqual(await received(first.manager, first.tools), Array(7).fill(original))
+  await forInterface(() => first.manager.reload('reader'))
+  assert.deepEqual(await received(first.manager, first.tools), Array(7).fill(original))
+  await first.manager.dispose()
+  await startup.init()
+  assert.deepEqual(await received(startup, tools), Array(7).fill(original))
 })
 
 test('a broken plugin reports its error without affecting others', async () => {
@@ -137,6 +208,32 @@ test('a broken plugin reports its error without affecting others', async () => {
   // The built-in tool the clashing plugin tried to replace is untouched.
   assert.equal(tools.list().find((t) => t.name === 'read_file')?.source, 'builtin')
   await assert.rejects(manager.setEnabled('ghost', true), /Unknown plugin/)
+})
+
+test('something is said of a plugin that fails without words, or with what cannot be read', async () => {
+  const throws: Record<string, [thrown: string, said: RegExp]> = {
+    // As Node reports a host of which no address could be reached.
+    several: [`new AggregateError([new Error('::1 refused'), new Error('127.0.0.1 refused')])`, /^::1 refused; 127\.0\.0\.1 refused$/],
+    empty: [`new TypeError('')`, /^TypeError$/],
+    blank: [`new Error(' \\n')`, /^Error$/],
+    odd: [`Object.assign(new Error('x'), { message: { not: 'a text' } })`, /^Error/],
+    unreadable: [`Object.defineProperty(new Error('x'), 'message', { get() { throw new Error('not this') } })`, /./],
+    // Its stack is written out already, so that it gets here as it is.
+    'unreadable-too': [`((err) => err.stack && Object.defineProperty(err, 'message', { get() { throw new Error('not this') } }))(new Error('x'))`, /^Error$/],
+    // Cordis fails at this one.
+    circular: [`((err) => Object.assign(err, { cause: err }))(new Error('x'))`, /./],
+    // What has words keeps them as they are.
+    lines: [`new Error('one\\n  two')`, /^one\n {2}two$/]
+  }
+  const plugins: Record<string, Record<string, string>> = {}
+  for (const [id, [thrown]] of Object.entries(throws)) plugins[id] = { 'package.json': manifest(), 'index.js': `export function apply() { throw ${thrown} }` }
+  const { manager } = await setup({ ...plugins, loaded: { 'package.json': manifest(), 'index.js': 'throw Object.create(null)' } })
+  for (const id of [...Object.keys(throws), 'loaded']) await manager.setEnabled(id, true)
+  for (const [id, said] of [...Object.entries(throws).map(([id, [, said]]) => [id, said] as const), ['loaded', /./] as const]) {
+    const { status, error } = await only(manager, id)
+    assert.equal(status, 'error', id)
+    assert.match(error ?? '', said, id)
+  }
 })
 
 test('a plugin waiting for a missing service is reported as waiting', async () => {

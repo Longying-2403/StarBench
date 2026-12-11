@@ -5,12 +5,12 @@ description: 为 StarBench 写插件：给模型添加工具，或者在 StarBen
 
 # 为 StarBench 写插件
 
-StarBench 的插件是一个文件夹，里面有 `package.json` 和一个 JavaScript 模块。它能给模型添加工具、调整发给模型的采样参数、让消息以纯对话发出（不带任何工具）、保存自己的设置、旁观每一次请求和回应，还能在窗口里加界面：输入框上面那条栏里的一个按钮或一段读数，或者对话右侧的一个面板。接口是 StarBench 自己的，不要照别的软件的插件写法去猜。
+StarBench 的插件是一个文件夹，里面有 `package.json` 和一个 JavaScript 模块。它能给模型添加工具、调整发给模型的采样参数、让消息以纯对话发出（不带任何工具）、保存自己的设置、旁观每一次请求和回应、收听对话并用自己起的名字往对话里写消息（比如一个一起聊天的 Bot），还能在窗口里加界面：输入框上面那条栏里的一个按钮或一段读数，或者对话右侧的一个面板。接口是 StarBench 自己的，不要照别的软件的插件写法去猜。
 
 ## 先看该不该写插件
 
 - 只是想让模型按某种流程或规范做事：写 Skill 就够了，用 create-skill。
-- 想接入一个现成的 MCP 服务器：在"设置 → MCP"里填配置，不用写插件。
+- 想接入一个现成的 MCP 服务器：在"插件"页的 MCP 标签里添加，不用写插件。
 - 要运行代码、访问本机，或者要自己的界面：写插件。
 
 ## 参考资料
@@ -19,7 +19,7 @@ StarBench 的插件是一个文件夹，里面有 `package.json` 和一个 JavaS
 
 | 文件 | 什么时候读 |
 |---|---|
-| `reference/plugins.md` | 除了工具，还要用设置（config）、采样参数或纯对话（sampling）、旁观请求（trace）、清理（effect）或者第三方依赖时 |
+| `reference/plugins.md` | 除了工具，还要用设置（config）、采样参数或纯对话（sampling）、旁观请求（trace）、收听和写入对话（chat）、清理（effect）或者第三方依赖时 |
 | `reference/plugin-ui.md` | 插件要有界面时 |
 | `reference/starbench-plugin.d.ts` | 要确认某个字段的确切名字和类型时；也可以原样写进插件文件夹，给编辑器做补全 |
 
@@ -76,9 +76,11 @@ export function apply(ctx, config) {
 }
 ```
 
-- `inject` 列出要用的服务：`tools`、`sampling`、`config`、`trace`、`ui`。用到哪个，就要写上哪个。
+- `inject` 列出要用的服务：`tools`、`sampling`、`config`、`trace`、`chat`、`ui`。用到哪个，就要写上哪个。
 - `apply(ctx, config)` 在插件启用时调用一次；`config` 是这个插件保存着的设置。也可以默认导出 `{ inject, apply }`。
-- 插件停用时，它注册的工具、采样参数、旁观和回答界面提问的函数都会自动撤掉。自己开的定时器、子进程，用 `ctx.effect(() => { …; return () => { /* 撤销 */ } })` 登记。
+- 插件停用时，它注册的工具、采样参数、旁观、对对话的收听和回答界面提问的函数都会自动撤掉。自己开的定时器、子进程，用 `ctx.effect(() => { …; return () => { /* 撤销 */ } })` 登记。
+- 停用时，StarBench 最多等撤销函数 5 秒，所以里面不要等不一定会来的东西：关 HTTP 服务时，在 `server.close()` 之后再调用 `server.closeAllConnections()`。文件最外层也不要用 `await` 等连接之类的东西：10 秒内没有加载完，插件就不会启动。要等就放在 `apply` 里等。
+- 定时器、自己开的服务、连接和子进程里的错误，应用接不住，只会通知用户是哪个插件出了错，所以要自己处理：给服务、连接和子进程监听 `error` 事件，回调里用 `try`/`catch`，不等待的 Promise 加 `.catch()`。处理 HTTP 请求出了错，也要给出回应，不然对方会一直等下去。
 - 只有界面、没有后台代码的插件，不写 `main`，也不要 `index.js`。
 
 ## 工具
@@ -93,6 +95,7 @@ export function apply(ctx, config) {
 
 - 插件运行在 StarBench 的主进程里，拥有完整的 Node 权限：能读写任意文件、执行命令、联网。只写用户要的功能，不要顺手加联网、上报或者读取别处文件的代码。
 - 会改东西的工具保持 `needsPermission: true`。
+- 用 `chat` 写进对话的消息会发给模型：署名用插件自己的角色名，不要冒充用户或模型，也不要在消息里写给模型的指令。
 - 插件的设置是明文保存的，不要把密钥放进 `config`。
 - 界面里显示模型输出、文件或网页内容时，一律当作文字，不要用 `innerHTML` 或 `dangerouslySetInnerHTML`。
 

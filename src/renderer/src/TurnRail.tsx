@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useState } from 'react'
 import type { RefObject } from 'react'
+import { ui } from '../../shared/ui-text.ts'
 import type { Item } from './items.ts'
 import { nearness, railLayout, tickLength, turnMarks } from './turns.ts'
+import { useUiLanguage } from './ui-nodes.tsx'
 
 /** The messages of the person as they stand on the page, in their order (`data-turn`, set where the conversation is drawn). */
 const turnsOn = (scroller: HTMLElement): NodeListOf<HTMLElement> => scroller.querySelectorAll<HTMLElement>('[data-turn]')
@@ -14,7 +16,8 @@ const turnsOn = (scroller: HTMLElement): NodeListOf<HTMLElement> => scroller.que
  * message. The rail lies over the conversation and does not move with it.
  */
 export function TurnRail({ items, scroller }: { items: readonly Item[]; scroller: RefObject<HTMLDivElement | null> }) {
-  const marks = useMemo(() => turnMarks(items), [items])
+  const language = useUiLanguage()
+  const marks = useMemo(() => turnMarks(items), [items, language])
   const count = marks.length
   /** How high the conversation's box is: the room the rail has. */
   const [room, setRoom] = useState(0)
@@ -94,7 +97,7 @@ export function TurnRail({ items, scroller }: { items: readonly Item[]; scroller
     <>
       <nav
         className="turn-rail"
-        aria-label="对话记录"
+        aria-label={ui('对话记录')}
         style={{ height }}
         onMouseMove={(e) => setPointer(e.clientY - e.currentTarget.getBoundingClientRect().top)}
         onMouseLeave={() => setPointer(null)}
@@ -114,7 +117,7 @@ export function TurnRail({ items, scroller }: { items: readonly Item[]; scroller
               style={{ height: pitch }}
               // One stop for the keyboard; the arrows go from tick to tick.
               tabIndex={i === (onKeys ?? current) ? 0 : -1}
-              aria-label={`第 ${i + 1} 条：${mark.title || '（没有文字）'}`}
+              aria-label={ui('第 {0} 条：{1}', i + 1, mark.title || ui('（没有文字）'))}
               aria-current={i === current ? 'true' : undefined}
               data-stands={stands}
               // The pointer does not take the keyboard's place: a tick it pressed is not left held when it goes away.
@@ -137,7 +140,7 @@ export function TurnRail({ items, scroller }: { items: readonly Item[]; scroller
       {shownMark && picked !== null && (
         // Beside its tick, and kept inside the box where the tick is near the top or the bottom of it.
         <div className="turn-card" style={{ top: `clamp(52px, calc(50% + ${Math.round(center(picked) - height / 2)}px), calc(100% - 52px))` }}>
-          <div className="turn-card-title">{shownMark.title || '（没有文字）'}</div>
+          <div className="turn-card-title">{shownMark.title || ui('（没有文字）')}</div>
           {shownMark.excerpt && <div className="turn-card-text">{shownMark.excerpt}</div>}
         </div>
       )}

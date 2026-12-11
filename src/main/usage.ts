@@ -2,7 +2,8 @@
 // its own in the app's data folder, and asks DeepSeek what is left on an account.
 //
 // The record holds numbers only: requests and tokens, by day, service and model. It is written
-// as soon as a request has been counted, and goes back twelve months.
+// as soon as a request has been counted, and goes back twelve months. While its file cannot be
+// read, what is counted is kept in memory, and put together with what the file holds once it can be.
 //
 // The balance is asked of DeepSeek only once the person has switched that on, on the usage page
 // (it starts off); then with the key that service is used with, and of nobody else: when the
@@ -11,6 +12,7 @@
 // answer is given again. The balances are not written down: each run of the app asks anew.
 // Nothing in this file depends on Electron.
 
+import { ui } from '../shared/ui-text.ts'
 import {
   BALANCE_AGAIN_MS,
   BALANCE_DEFAULT,
@@ -22,14 +24,18 @@ import {
   emptyLog,
   isAlertAmount,
   isUsageRange,
+  mergeLogs,
   pruneLog,
   readDeepSeekBalance,
   summarize
 } from '../shared/usage.ts'
 import type { Balance, BalanceProblem, BalanceState, UsageEvent, UsageLog, UsageRange, UsageSettings, UsageSummary } from '../shared/usage.ts'
 import type { StepUsage } from '../shared/stats.ts'
+import { notSaved } from '../shared/own-files.ts'
 import type { ProviderInfo } from '../shared/types.ts'
-import { readJson, writeJsonText } from './json-file.ts'
+import { KeptFile, isHeld } from './json-file.ts'
+import type { KeptFileTold } from './json-file.ts'
+import { fitsHeader, hiding } from './providers/secrets.ts'
 
 export type { UsageEvent }
 
@@ -82,6 +88,9 @@ export interface AskBalanceOptions {
  * sent on anywhere, a redirect ends it.
  */
 export async function askDeepSeekBalance(apiKey: string, options: AskBalanceOptions = {}): Promise<unknown> {
+  // fetch would turn it down, and may quote it.
+  if (!fitsHeader(apiKey)) throw new BalanceError('key', 'The key holds a character that cannot be sent.')
+  const hide = hiding({ apiKey })
   const timeout = AbortSignal.timeout(options.timeoutMs ?? TIMEOUT_MS)
   let response: Response
   try {
@@ -94,7 +103,7 @@ export async function askDeepSeekBalance(apiKey: string, options: AskBalanceOpti
       signal: options.signal ? AbortSignal.any([timeout, options.signal]) : timeout
     })
   } catch (err) {
-    throw new BalanceError('offline', describe(err))
+    throw new BalanceError('offline', hide(describe(err)))
   }
   try {
     if (response.status === 401 || response.status === 403) throw new BalanceError('key', `DeepSeek answered ${response.status}: it does not take the key.`)
@@ -110,7 +119,7 @@ export async function askDeepSeekBalance(apiKey: string, options: AskBalanceOpti
     await response.body?.cancel().catch(() => {})
     if (err instanceof BalanceError) throw err
     // The connection broke, or the time ran out, while the answer was being read.
-    throw new BalanceError('offline', describe(err))
+    throw new BalanceError('offline', hide(describe(err)))
   }
 }
 
@@ -120,6 +129,8 @@ export type UsageProvider = Pick<ProviderInfo, 'id' | 'name' | 'baseURL' | 'auth
 export interface UsageServiceOptions {
   /** Where the record and the person's lines are kept: a file in the app's data folder. */
   file: string
+  /** What of that file there is to tell. */
+  kept?: KeptFileTold
   /** The model services as they are set up now. */
   providers: () => Promise<readonly UsageProvider[]>
   /** The key of one of them, as the requests use it. Null when it has none. */
@@ -147,10 +158,12 @@ export class UsageService {
   private readonly alerts = new Map<string, number>()
   private readonly warned = new Set<string>()
   private balanceOn = BALANCE_DEFAULT
-  private loaded: Promise<void> | null = null
+  private readonly file: KeptFile
   /** A write is due: what was counted since the last one began. */
   private dirty = false
   private flushing: Promise<void> | null = null
+  /** Why the last write failed; null where it did not. */
+  private problem: { err: unknown } | null = null
   /** The balances as last told, by service, without the lines and without whether a look is under way. */
   private readonly states = new Map<string, BalanceState>()
   private readonly asking = new Map<string, Promise<BalanceState>>()
@@ -159,6 +172,18 @@ export class UsageService {
 
   constructor(opts: UsageServiceOptions) {
     this.opts = opts
+    this.file = new KeptFile(opts.file, {
+      ...opts.kept,
+      take: (value) => this.take(value ?? {}),
+      text: () => JSON.stringify(this.kept()),
+      unread: (on) => {
+        opts.kept?.unread?.(on)
+        if (on) return
+        if (this.dirty) void this.save()
+        this.emit({ type: 'settings', settings: { balance: this.balanceOn } })
+        this.emit({ type: 'changed' })
+      }
+    })
   }
 
   private now(): number {
@@ -173,19 +198,22 @@ export class UsageService {
     }
   }
 
-  /** Reads what was kept. Everything else waits for it; a file that is missing or broken counts as empty. */
-  init(): Promise<void> {
-    this.loaded ??= (async () => {
-      const raw = await readJson<unknown>(this.opts.file)
-      this.log = pruneLog(cleanLog(raw), this.now())
-      const from = typeof raw === 'object' && raw !== null ? (raw as Record<string, unknown>) : {}
-      if (typeof from.alerts === 'object' && from.alerts !== null) {
-        for (const [provider, amount] of Object.entries(from.alerts)) if (isAlertAmount(amount)) this.alerts.set(provider, amount)
-      }
-      if (Array.isArray(from.warned)) for (const provider of from.warned) if (typeof provider === 'string' && this.alerts.has(provider)) this.warned.add(provider)
-      if (typeof from.balance === 'boolean') this.balanceOn = from.balance
-    })()
-    return this.loaded
+  /**
+   * Reads what was kept, unless that has been done. Everything else waits for it; a file that is
+   * missing or broken counts as empty. One that cannot be read is gone on without, and tried again.
+   */
+  async init(): Promise<void> {
+    await this.file.read()
+  }
+
+  /** Takes up what the file holds. What was counted before it could be read is added to that. */
+  private take(from: Record<string, unknown>): void {
+    this.log = pruneLog(mergeLogs(cleanLog(from), this.log), this.now())
+    if (typeof from.alerts === 'object' && from.alerts !== null) {
+      for (const [provider, amount] of Object.entries(from.alerts)) if (isAlertAmount(amount)) this.alerts.set(provider, amount)
+    }
+    if (Array.isArray(from.warned)) for (const provider of from.warned) if (typeof provider === 'string' && this.alerts.has(provider)) this.warned.add(provider)
+    if (typeof from.balance === 'boolean') this.balanceOn = from.balance
   }
 
   private kept(): Kept {
@@ -202,13 +230,17 @@ export class UsageService {
    * way is not taken up, and nothing more is asked; the lines stay for when it is on again.
    */
   async setBalance(on: boolean): Promise<UsageSettings> {
-    await this.init()
-    this.balanceOn = on
-    if (!on) {
-      this.states.clear()
-      this.lastAsked.clear()
-    }
-    await this.save()
+    await this.change(() => {
+      const before = this.balanceOn
+      this.balanceOn = on
+      if (!on) {
+        this.states.clear()
+        this.lastAsked.clear()
+      }
+      return () => {
+        this.balanceOn = before
+      }
+    })
     const settings = { balance: this.balanceOn }
     this.emit({ type: 'settings', settings })
     return settings
@@ -216,23 +248,40 @@ export class UsageService {
 
   /**
    * Writes what is kept: at once, and once more after the write under way where more came in
-   * meanwhile. A write that fails is not tried again; the next count writes everything anyway.
+   * meanwhile. Nothing is written before the file has been read: that is done once it has been. A
+   * write that fails is not tried again; the next count writes everything anyway.
    */
   private save(): Promise<void> {
     this.dirty = true
     this.flushing ??= (async () => {
       try {
-        while (this.dirty) {
+        while (this.dirty && (await this.file.read())) {
           this.dirty = false
-          await writeJsonText(this.opts.file, JSON.stringify(this.kept())).catch((err: unknown) => {
-            console.error('[usage] could not keep the record:', err instanceof Error ? err.message : err)
-          })
+          this.problem = await this.file.write().then(
+            () => null,
+            (err: unknown) => ({ err })
+          )
+          if (this.problem) console.error('[usage] could not keep the record:', this.problem.err instanceof Error ? this.problem.err.message : this.problem.err)
         }
       } finally {
         this.flushing = null
       }
     })()
     return this.flushing
+  }
+
+  /**
+   * Makes a change the person asked for and writes it down. Not before it is known what they chose
+   * earlier. `make` makes it, and returns what undoes it: where it cannot be written down, it does
+   * not count, and they are told.
+   */
+  private async change(make: () => () => void): Promise<void> {
+    if (!(await this.file.read())) throw new Error(notSaved('usage'))
+    const undo = make()
+    await this.save()
+    if (!this.problem) return
+    undo()
+    throw isHeld(this.problem.err) ? new Error(notSaved('usage')) : this.problem.err
   }
 
   /** Resolves once everything counted so far is in the file, as far as it could be written. */
@@ -247,13 +296,13 @@ export class UsageService {
    */
   record(measure: { provider: string; model: string; usage?: StepUsage }, name?: string): void {
     const at = this.now()
-    void this.init()
-      .then(() => {
-        this.log = pruneLog(addToLog(this.log, { at, provider: measure.provider, model: measure.model, ...(name ? { name } : {}), ...(measure.usage ? { usage: measure.usage } : {}) }), at)
-        void this.save()
-        this.emit({ type: 'changed' })
-      })
-      .catch((err: unknown) => console.error('[usage] a request was not counted:', err instanceof Error ? err.message : err))
+    try {
+      this.log = pruneLog(addToLog(this.log, { at, provider: measure.provider, model: measure.model, ...(name ? { name } : {}), ...(measure.usage ? { usage: measure.usage } : {}) }), at)
+      void this.save()
+      this.emit({ type: 'changed' })
+    } catch (err) {
+      console.error('[usage] a request was not counted:', err instanceof Error ? err.message : err)
+    }
   }
 
   async summary(range: UsageRange): Promise<UsageSummary> {
@@ -263,9 +312,13 @@ export class UsageService {
 
   /** Empties the record. The person's lines, and what was said of them, stay. */
   async clear(): Promise<void> {
-    await this.init()
-    this.log = emptyLog()
-    await this.save()
+    await this.change(() => {
+      const before = this.log
+      this.log = emptyLog()
+      return () => {
+        this.log = mergeLogs(before, this.log)
+      }
+    })
     this.emit({ type: 'changed' })
   }
 
@@ -346,20 +399,25 @@ export class UsageService {
    * when it next falls below.
    */
   async setAlert(providerId: string, amount: unknown): Promise<BalanceState> {
-    await this.init()
-    if (!providerId || providerId.length > 300) throw new Error('No such service.')
-    if (amount === null) {
-      this.alerts.delete(providerId)
-      this.warned.delete(providerId)
-    } else if (isAlertAmount(amount)) {
-      this.alerts.set(providerId, amount)
+    if (!providerId || providerId.length > 300) throw new Error(ui('No such service.'))
+    if (amount !== null && !isAlertAmount(amount)) throw new Error(ui('A reminder line is an amount above nought.'))
+    await this.change(() => {
+      const before = this.alerts.get(providerId)
+      const warned = this.warned.has(providerId)
       const first: Balance | undefined = this.states.get(providerId)?.balances?.[0]
-      if (first && first.total < amount) this.warned.add(providerId)
-      else this.warned.delete(providerId)
-    } else {
-      throw new Error('A reminder line is an amount above nought.')
-    }
-    await this.save()
+      this.warned.delete(providerId)
+      if (amount === null) this.alerts.delete(providerId)
+      else {
+        this.alerts.set(providerId, amount)
+        if (first && first.total < amount) this.warned.add(providerId)
+      }
+      return () => {
+        if (before === undefined) this.alerts.delete(providerId)
+        else this.alerts.set(providerId, before)
+        if (warned) this.warned.add(providerId)
+        else this.warned.delete(providerId)
+      }
+    })
     const state = this.stateOf(providerId)
     this.emit({ type: 'balance', state })
     return state

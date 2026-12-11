@@ -12,10 +12,20 @@ const WARM_MS = 400
 const GAP = 6
 const MARGIN = 8
 
+/**
+ * Where the person says yes or no to something, or sees what they have let in: what is written
+ * there keeps the fonts the app comes with, whatever fonts were chosen (styles.css, the rule that
+ * names these and .tip-consent). The tip of an element there keeps them too, though it is drawn
+ * outside, over everything.
+ */
+export const CONSENT = ".permission, .dialog[role='alertdialog'], .link-row, .mcp-secrets, .site-list"
+
 interface Tip {
   text: string
   /** The element's box, in the window. */
   box: DOMRect
+  /** The element stands where the person says yes or no (`CONSENT`). */
+  consent: boolean
 }
 
 /**
@@ -50,7 +60,7 @@ export function TipLayer() {
     const show = (el: Element): void => {
       // Gone, or changed, while the pointer rested.
       const text = el.isConnected ? (el.getAttribute('data-tip') ?? '') : ''
-      if (text.trim()) setTip({ text, box: el.getBoundingClientRect() })
+      if (text.trim()) setTip({ text, box: el.getBoundingClientRect(), consent: Boolean(el.closest(CONSENT)) })
     }
     const hide = (): void => {
       clearTimeout(timer)
@@ -118,7 +128,7 @@ export function TipLayer() {
   if (!tip) return null
   return (
     // Not read out a second time: the element says the same to a screen reader by its own name.
-    <div ref={ref} className="tip" aria-hidden="true" data-placed={place ? '' : undefined} style={place ?? { left: 0, top: 0 }}>
+    <div ref={ref} className={tip.consent ? 'tip tip-consent' : 'tip'} aria-hidden="true" data-placed={place ? '' : undefined} style={place ?? { left: 0, top: 0 }}>
       {tip.text}
     </div>
   )

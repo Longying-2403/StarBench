@@ -4,6 +4,7 @@ import { presetOffers, signInOffer } from '../../shared/provider-choices.ts'
 import type { PresetOffer } from '../../shared/provider-choices.ts'
 import { LOCAL_SERVERS } from '../../shared/types.ts'
 import type { ProviderInfo } from '../../shared/types.ts'
+import { ui } from '../../shared/ui-text.ts'
 import { ChevronDownIcon, PlusIcon } from './icons.tsx'
 import { menuItems, moveInMenu } from './menu.ts'
 import { roomStyle, useOutsidePress, usePopupPlace } from './util.ts'
@@ -57,52 +58,52 @@ export function AddProviderMenu({ providers, onChoose }: { providers: readonly P
     <div className="add-root" ref={rootRef}>
       <button ref={triggerRef} type="button" className="btn add-trigger" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((now) => !now)}>
         <PlusIcon />
-        添加模型
+        {ui('添加模型')}
         <ChevronDownIcon />
       </button>
       {open && (
-        <div ref={menuRef} className="menu add-menu" role="menu" aria-label="添加模型" data-side={place.side} style={roomStyle(place)} onKeyDown={onKeyDown}>
+        <div ref={menuRef} className="menu add-menu" role="menu" aria-label={ui('添加模型')} data-side={place.side} style={roomStyle(place)} onKeyDown={onKeyDown}>
           <div role="group" aria-labelledby="add-with-key">
             <div className="menu-label" id="add-with-key">
-              用 API Key
+              {ui('用 API Key')}
             </div>
             {presetOffers(providers).map((offer) => (
               <button key={offer.preset.id} type="button" role="menuitem" className="menu-item" onClick={() => choose({ type: 'preset', offer })}>
                 <span className="menu-item-text">
                   <span className="menu-item-name">{offer.preset.name}</span>
                 </span>
-                {offer.added && <span className="menu-item-tag">已添加</span>}
+                {offer.added && <span className="menu-item-tag">{ui('已添加')}</span>}
               </button>
             ))}
           </div>
           <div className="menu-divider" />
           <div role="group" aria-labelledby="add-with-account">
             <div className="menu-label" id="add-with-account">
-              用账户登录
+              {ui('用账户登录')}
             </div>
             <button type="button" role="menuitem" className="menu-item" onClick={() => choose({ type: 'signin' })}>
               <span className="menu-item-text">
-                <span className="menu-item-name">登录 OpenAI 账户</span>
-                <span className="menu-item-path">{signIn.signedIn > 0 ? '再登录一个账号，用它的 ChatGPT 套餐额度' : '用 ChatGPT 套餐的额度，不需要 API Key'}</span>
+                <span className="menu-item-name">{ui('登录 OpenAI 账户')}</span>
+                <span className="menu-item-path">{signIn.signedIn > 0 ? ui('再登录一个账号，用它的 ChatGPT 套餐额度') : ui('用 ChatGPT 套餐的额度，不需要 API Key')}</span>
               </span>
-              {signIn.signedIn > 0 && <span className="menu-item-tag">{signIn.signedIn > 1 ? `已登录 ${signIn.signedIn} 个` : '已登录'}</span>}
+              {signIn.signedIn > 0 && <span className="menu-item-tag">{signIn.signedIn > 1 ? ui('已登录 {0} 个', signIn.signedIn) : ui('已登录')}</span>}
             </button>
           </div>
           <div className="menu-divider" />
           <div role="group" aria-labelledby="add-other">
             <div className="menu-label" id="add-other">
-              其他
+              {ui('其他')}
             </div>
             <button type="button" role="menuitem" className="menu-item" onClick={() => choose({ type: 'local' })}>
               <span className="menu-item-text">
-                <span className="menu-item-name">本地模型</span>
-                <span className="menu-item-path">{LOCAL_SERVERS.map((server) => server.name).join('、')}</span>
+                <span className="menu-item-name">{ui('本地模型')}</span>
+                <span className="menu-item-path">{LOCAL_SERVERS.map((server) => server.name).join(ui('、'))}</span>
               </span>
             </button>
             <button type="button" role="menuitem" className="menu-item" onClick={() => choose({ type: 'other' })}>
               <span className="menu-item-text">
-                <span className="menu-item-name">其他服务</span>
-                <span className="menu-item-path">自己填接口地址和 API Key</span>
+                <span className="menu-item-name">{ui('其他服务')}</span>
+                <span className="menu-item-path">{ui('自己填接口地址和 API Key')}</span>
               </span>
             </button>
           </div>
