@@ -248,6 +248,12 @@ export interface WorktreeState {
   target: string | null
   /** A merge begun in the worktree is not finished: the files both sides changed. */
   conflicts: string[]
+  /**
+   * The commit the worktree is at, as the page is told it; null where it is gone, or at none. A
+   * merge that the person asks for goes with it, and is made only while the worktree is still at
+   * it: what would come over is then what was counted here.
+   */
+  at: string | null
 }
 
 /** Whether a worktree holds work that the main folder does not have: deleting it would lose that. */
@@ -266,12 +272,40 @@ export interface Merged {
 }
 
 /**
+ * Why the files of a step in the main folder could not all be looked at afterwards, said in two
+ * ways as an error of the main process is: `said` in English, for a model that asked for the
+ * step, and `told` in the language of the app, for the person.
+ */
+export interface Unlooked {
+  said: string
+  told: string
+}
+
+/**
+ * What was seen of the files of a merge once git was asked to make it in the main folder. Git
+ * cannot delete or write a file that another program has open, and where it only could not delete
+ * one it says so in a warning, and ends as if all was done.
+ */
+export interface MergeSeen {
+  /**
+   * Files of the merge that are not as they should be by now. Where the merge was made: those
+   * that are not as its commit has them, one that it deletes and that still lies there among
+   * them. Where it was not: those that git had written, brought or deleted all the same before it
+   * ended. Nothing was done to any of them.
+   */
+  left?: string[]
+  /** Why it could not be looked at all of them. */
+  unchecked?: Unlooked
+}
+
+/**
  * How bringing a worktree's work into the main folder ended. The main folder is only ever moved
  * forward to a commit of the worktree's: where the two have both moved on, the main folder's
  * commits are merged into the worktree first, so a clash is found and solved there.
  */
 export type MergeOutcome =
-  | ({ kind: 'merged' } & Merged)
+  /** The merge is made, whatever was seen of the files of the main folder then. */
+  | ({ kind: 'merged' } & Merged & MergeSeen)
   /** The worktree has nothing the main folder lacks. */
   | { kind: 'nothing' }
   /** The main folder has moved on, and what it changed clashes with the worktree's changes in these files. Nothing was changed. */
@@ -283,6 +317,12 @@ export type MergeOutcome =
    * was changed.
    */
   | { kind: 'blocked'; files: string[] }
+  /**
+   * Git ended badly and made no merge: the main folder is still at the commit it was at, and
+   * `detail` is what git said. Mostly it could not write a file, and has written, brought and
+   * deleted others before (`left`), so that the main folder is not as its commit any more.
+   */
+  | ({ kind: 'failed'; detail: string } & MergeSeen)
   /** Files would go in folders of the main folder that are links (`LINKED_FOLDER`). Nothing was changed. */
   | { kind: 'linked'; folders: string[] }
   /**
@@ -297,6 +337,24 @@ export type MergeOutcome =
   | { kind: 'busy' }
   /** The worktree is one no more (`GoneFolder`). */
   | { kind: 'gone'; folder: GoneFolder }
+  | Elsewhere
+  /**
+   * The worktree is at another commit than the one it was shown at (`WorktreeState.at`): another
+   * program committed there, or moved it. Nothing was merged, and what is shown is to be looked at again.
+   */
+  | { kind: 'moved' }
+
+/**
+ * The worktree is not on its own git branch (`own`), which is what its state is counted by: the
+ * person moved it to another (`branch`), or to no branch at commits that are not those of its
+ * own branch with nothing but its own on top (`branch` null). What would be committed, brought
+ * in or merged is not what is shown. Nothing was changed.
+ */
+export interface Elsewhere {
+  kind: 'elsewhere'
+  branch: string | null
+  own: string
+}
 
 /** How bringing the main folder's commits into a worktree ended. */
 export type UpdateOutcome =
@@ -313,6 +371,8 @@ export type UpdateOutcome =
   | { kind: 'dirty'; files: number }
   /** The worktree is one no more (`GoneFolder`). */
   | { kind: 'gone'; folder: GoneFolder }
+  /** The worktree is on another git branch than its own: the merge would be made on that one. */
+  | Elsewhere
 
 /** At most this many files are kept with the record of a merge; `fileCount` says how many there were. */
 export const MERGE_FILES_KEPT = 200
@@ -371,16 +431,37 @@ export function readMerges(value: unknown): MergeRecord[] {
   return merges.slice(-MERGES_KEPT)
 }
 
+/**
+ * What was seen of the files of a merge once git was asked to go back to the commit before it.
+ * Git cannot delete or write a file that another program has open, and where it only could not
+ * delete one it says so in a warning, and ends as if all was done.
+ */
+export interface UndoSeen {
+  /**
+   * Files of the merge that are not as they should be by now. Where the merge was taken back:
+   * those that are not as they were before it. Where it was not: those that git had changed or
+   * deleted all the same before it stopped. Nothing was done to any of them.
+   */
+  left?: string[]
+  /** Why it could not be looked at all of them. */
+  unchecked?: Unlooked
+}
+
 /** How taking a merge back ended. */
 export type UndoOutcome =
-  | { kind: 'undone' }
+  /** The main folder is back at the commit before the merge, whatever was seen of its files then. */
+  | ({ kind: 'undone' } & UndoSeen)
   /**
    * The main folder is no longer where the merge left it: something was committed since, or it
    * is on another git branch now (or on none), and that one is not the merge's to move.
    */
   | { kind: 'moved' }
-  /** Changes of the main folder that are not committed are in the way; `detail` is what git said. */
-  | { kind: 'blocked'; detail: string }
+  /**
+   * Git did not go back, and the main folder is still at the commit of the merge; `detail` is what
+   * git said. Mostly changes of the main folder that are not committed are in the way, and git has
+   * touched nothing then. Where it could not write a file, it has changed others before (`left`).
+   */
+  | ({ kind: 'blocked'; detail: string } & UndoSeen)
   /**
    * What was never committed there, or cannot be told, lies at places that this needs: git would
    * write over it, or delete it. One that ends with `/` is a whole folder.
@@ -734,8 +815,11 @@ export interface WorktreeApi<Told = unknown> {
   forget(folder: string): Promise<Told>
   /** How the worktree of a conversation stands against the main folder. Null for a conversation that works in none. */
   state(sessionId: string): Promise<WorktreeState | null>
-  /** Brings the work of a conversation's worktree into the main folder. Not while a turn of the conversation is under way. */
-  merge(sessionId: string): Promise<MergeOutcome>
+  /**
+   * Brings the work of a conversation's worktree into the main folder. Not while a turn of the
+   * conversation is under way. `shown` is the commit the worktree was shown at (`WorktreeState.at`).
+   */
+  merge(sessionId: string, shown: string | null): Promise<MergeOutcome>
   /** Takes one merge of a conversation back. */
   undo(sessionId: string, mergeId: string): Promise<UndoOutcome>
   /**

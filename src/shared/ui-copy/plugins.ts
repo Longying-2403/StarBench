@@ -236,6 +236,33 @@ export const plugins = [
     'mcp.json 現在不是有效的設定，沒有變更。請先用「直接編輯 mcp.json」修正。',
     'mcp.json is not a valid configuration right now, so nothing was changed. Fix it first with “Edit mcp.json directly”.'
   ],
+  ['JSON 格式无效：第 {0} 行第 {1} 列附近有错。', 'JSON 格式無效：第 {0} 行第 {1} 列附近有錯。', 'Not valid JSON: something is wrong near line {0}, column {1}.'],
+  ['JSON 格式无效。', 'JSON 格式無效。', 'Not valid JSON.'],
+  [
+    '这些工具太大，没有提供给模型（说明和参数超过 {0} Token）：{1}',
+    '這些工具太大，沒有提供給模型（說明和參數超過 {0} Token）：{1}',
+    'These tools are too large and were not offered to the model (description and parameters over {0} tokens): {1}'
+  ],
+  [
+    '有 {0} 个工具没有提供给模型：这个服务器的工具加起来超过了 {1} Token。',
+    '有 {0} 個工具沒有提供給模型：這個伺服器的工具加起來超過了 {1} Token。',
+    'Tools not offered to the model: {0}. This server’s tools together would take more than {1} tokens.'
+  ],
+  [
+    '有 {0} 个工具没有提供给模型：所有 MCP 服务器的工具加起来超过了 {1} Token。',
+    '有 {0} 個工具沒有提供給模型：所有 MCP 伺服器的工具加起來超過了 {1} Token。',
+    'Tools not offered to the model: {0}. The tools of all MCP servers together would take more than {1} tokens.'
+  ],
+  [
+    'mcp.json 现在不是有效的 JSON，没有改动。请先用别的编辑器把它改好。',
+    'mcp.json 現在不是有效的 JSON，沒有變更。請先用別的編輯器把它修正。',
+    'mcp.json is not valid JSON right now, so nothing was changed. Fix it in another editor first.'
+  ],
+  [
+    'mcp.json 现在不是有效的 JSON，所以这里不显示它的内容，也不能从这里保存。请用别的编辑器把它改好；保存之后，这一页会自己读到。',
+    'mcp.json 現在不是有效的 JSON，所以這裡不顯示它的內容，也不能從這裡儲存。請用別的編輯器把它修正；儲存之後，這一頁會自己讀到。',
+    'mcp.json is not valid JSON right now, so its contents are not shown here and it cannot be saved from here. Fix it in another editor; once it is saved, this page reads it by itself.'
+  ],
   ['mcp.json 里没有叫“{0}”的服务器。', 'mcp.json 裡沒有叫「{0}」的伺服器。', 'mcp.json has no server named “{0}”.'],
   ['已经有叫“{0}”的服务器了。', '已經有叫「{0}」的伺服器了。', 'A server named “{0}” already exists.'],
   ['“{0}”还没有保存过值，请填写。', '「{0}」還沒有儲存過值，請填寫。', '“{0}” has no saved value yet. Enter one.'],

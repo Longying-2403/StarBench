@@ -1,10 +1,9 @@
 // The sampling fields plugins add to model requests: the registry, the way through the kernel,
 // and the request that goes out in the end.
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, writeFile } from 'node:fs/promises'
+import { mkdir, writeFile } from 'node:fs/promises'
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
-import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 import { runTurn } from '../src/main/agent.ts'
@@ -14,6 +13,7 @@ import { SamplingRegistry } from '../src/main/sampling.ts'
 import type { SamplingTarget } from '../src/main/sampling.ts'
 import { ToolRegistry, registerBuiltinTools } from '../src/main/tools.ts'
 import type { AgentEvent, ChatMessage } from '../src/shared/types.ts'
+import { tempFolder } from './temp-folders.ts'
 
 const target: SamplingTarget = { provider: 'local', kind: 'openai-chat', baseURL: 'http://localhost:11434/v1', local: true, model: 'qwen' }
 
@@ -46,7 +46,7 @@ async function turn(baseURL: string, sampling: SamplingRegistry | undefined, onE
   const events: AgentEvent[] = []
   await runTurn({
     connection: { provider: 'local', kind: 'openai-chat', apiKey: 'test', baseURL, model: 'fake', reasoningEffort: 'default' },
-    workspace: await mkdtemp(path.join(os.tmpdir(), 'starbench-sampling-')),
+    workspace: await tempFolder('starbench-sampling-'),
     messages,
     signal: new AbortController().signal,
     tools,
@@ -161,7 +161,7 @@ test('without sources a request has no fields beyond the usual ones', async () =
 })
 
 test('a plugin sets sampling fields for as long as it is enabled', async () => {
-  const base = await mkdtemp(path.join(os.tmpdir(), 'starbench-sampling-'))
+  const base = await tempFolder('starbench-sampling-')
   const dir = path.join(base, 'plugins')
   await mkdir(path.join(dir, 'tuner'), { recursive: true })
   await writeFile(path.join(dir, 'tuner', 'package.json'), JSON.stringify({ name: 'tuner', version: '1.0.0', type: 'module' }))

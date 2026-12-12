@@ -374,7 +374,19 @@ export function McpPanel({ onCount }: { onCount?: (count: number) => void }) {
   const [found, setFound] = useState<McpPastedServer[] | null>(null)
   const [picked, setPicked] = useState<ReadonlySet<string>>(new Set())
   const [json, setJson] = useState<string | null>(null)
+  /** mcp.json is no JSON for now: nothing of it is shown, and it is not saved from here. */
+  const [hidden, setHidden] = useState(false)
+  /** mcp.json did not load when the app last read it. */
+  const [unloaded, setUnloaded] = useState(false)
   const addRef = useRef<HTMLDivElement>(null)
+
+  /** What the app says of mcp.json and of its servers, as it has just read the file. */
+  const took = (mcp: { servers: McpServerStatus[]; error?: string }): void => {
+    setServers(mcp.servers)
+    // A hand-edited file that no longer parses would otherwise just look like "nothing changed".
+    setLoadError(mcp.error ? ui('mcp.json 无法加载，文件里的内容没有生效：{0}', mcp.error) : '')
+    setUnloaded(Boolean(mcp.error))
+  }
 
   useEffect(() => {
     let over = false
@@ -382,10 +394,7 @@ export function McpPanel({ onCount }: { onCount?: (count: number) => void }) {
     const load = (): void => {
       api.getMcp().then(
         (mcp) => {
-          if (over) return
-          setServers(mcp.servers)
-          // A hand-edited file that no longer parses would otherwise just look like "nothing changed".
-          setLoadError(mcp.error ? ui('mcp.json 无法加载，文件里的内容没有生效：{0}', mcp.error) : '')
+          if (!over) took(mcp)
         },
         (err: unknown) => {
           if (over) return
@@ -401,6 +410,40 @@ export function McpPanel({ onCount }: { onCount?: (count: number) => void }) {
       window.clearTimeout(again)
     }
   }, [])
+
+  // A file that did not load is put right in another program, and nothing says when: it is asked
+  // for again until it loads, and the app reads it anew each time.
+  useEffect(() => {
+    if (!unloaded) return
+    let over = false
+    let timer: number | undefined
+    // Asked again a while after each answer, so that asking never piles up while a file is waited for.
+    const later = (): void => {
+      timer = window.setTimeout(() => {
+        void api
+          .getMcp()
+          .then(
+            (mcp) => {
+              if (!over) took(mcp)
+            },
+            () => {}
+          )
+          .finally(() => {
+            if (!over) later()
+          })
+      }, 3000)
+    }
+    later()
+    return () => {
+      over = true
+      window.clearTimeout(timer)
+    }
+  }, [unloaded])
+
+  // Put right meanwhile, it is shown after all.
+  useEffect(() => {
+    if (hidden && !unloaded) startAdding('json')
+  }, [hidden, unloaded])
 
   useEffect(() => {
     if (servers) onCount?.(servers.length)
@@ -427,6 +470,7 @@ export function McpPanel({ onCount }: { onCount?: (count: number) => void }) {
     setDeleting(false)
     setFound(null)
     setJson(null)
+    setHidden(false)
   }
 
   /**
@@ -469,7 +513,11 @@ export function McpPanel({ onCount }: { onCount?: (count: number) => void }) {
     if (how === 'paste') setPasted('')
     if (how === 'json') {
       api.getMcp().then(
-        (mcp) => setJson(mcp.config),
+        (mcp) => {
+          took(mcp)
+          setHidden(mcp.config === null)
+          setJson(mcp.config)
+        },
         (err) => setFormError(errorText(err))
       )
     }
@@ -602,6 +650,24 @@ export function McpPanel({ onCount }: { onCount?: (count: number) => void }) {
           </>
         )}
       </div>
+    ) : adding === 'json' && hidden ? (
+      <div className="mcp-panel">
+        <h3>{ui('直接编辑 mcp.json（高级）')}</h3>
+        <p className="hint">{ui('mcp.json 现在不是有效的 JSON，所以这里不显示它的内容，也不能从这里保存。请用别的编辑器把它改好；保存之后，这一页会自己读到。')}</p>
+        {formError && (
+          <div className="msg-error" role="alert">
+            {formError}
+          </div>
+        )}
+        <div className="mcp-actions">
+          <button type="button" className="btn" onClick={closeForms}>
+            {ui('取消')}
+          </button>
+          <button type="button" className="btn btn-primary" onClick={() => void api.showMcpFile().catch((err: unknown) => setFormError(errorText(err)))}>
+            {ui('打开所在文件夹')}
+          </button>
+        </div>
+      </div>
     ) : adding === 'json' ? (
       <div className="mcp-panel">
         <h3>{ui('直接编辑 mcp.json（高级）')}</h3>
@@ -637,7 +703,7 @@ export function McpPanel({ onCount }: { onCount?: (count: number) => void }) {
   return (
     <div className="page-tab-body">
       <p className="hint">
-        {ui('MCP 服务器给模型提供现成的工具。配置使用通用的 mcpServers 格式，可以直接粘贴其他应用里的配置。每次调用 MCP 工具前都会征求你的同意。环境变量和请求头里的值会用系统凭据加密后保存在本机的 mcp.json 里，换电脑或换 Windows 账户后需要重新填写。')}
+        {ui('MCP 服务器给模型提供现成的工具。配置使用通用的 mcpServers 格式，可以直接粘贴其他应用里的配置。在“每次询问”和“工作区内修改”模式下，每次调用 MCP 工具前都会先问你；在确认框里选了“本次会话不再询问”的那个工具，在那个对话里不再问，重启应用后恢复。在“完全权限”模式下直接执行，不再询问；在“仅可查看”模式下不执行。环境变量和请求头里的值会用系统凭据加密后保存在本机的 mcp.json 里，换电脑或换 Windows 账户后需要重新填写。')}
       </p>
       <div className="page-search-bar">
         <label className="page-search">

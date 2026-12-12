@@ -1,6 +1,6 @@
 // Drives the real agent loop against a fake OpenAI-compatible streaming server.
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { readFile, readdir, writeFile } from 'node:fs/promises'
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
 import os from 'node:os'
@@ -17,6 +17,7 @@ import type { StepMeasure } from '../src/shared/stats.ts'
 import type { AgentEvent, ChatMessage, CustomPrompt, ReasoningEffort } from '../src/shared/types.ts'
 import { isWhole } from '../src/shared/well-formed.ts'
 import { keptReply } from './kept-reply.ts'
+import { tempFolder } from './temp-folders.ts'
 
 /** A chat-completions provider at the fake server. */
 const connectionTo = (baseURL: string, reasoningEffort: ReasoningEffort = 'default'): Connection => ({
@@ -98,7 +99,7 @@ test('a turn streams, runs tools with permission checks and feeds results back',
   registerBuiltinTools(tools)
   tools.register({ name: 'plugin_tool', description: 'from a plugin', run: (args) => `got ${String(args.word)}` }, 'demo')
 
-  const workspace = await mkdtemp(path.join(os.tmpdir(), 'starbench-agent-'))
+  const workspace = await tempFolder('starbench-agent-')
   const messages: ChatMessage[] = [{ role: 'user', content: 'go' }]
   const events: AgentEvent[] = []
   const asked: string[] = []
@@ -153,8 +154,7 @@ test('half a character never leaves in a request: results are cut between charac
   const first = String.fromCharCode(0xd83c)
   const emoji = first + String.fromCharCode(0xdf89)
   const mark = String.fromCharCode(0xfffd)
-  const workspace = await mkdtemp(path.join(os.tmpdir(), 'starbench-agent-'))
-  t.after(() => rm(workspace, { recursive: true, force: true }))
+  const workspace = await tempFolder('starbench-agent-', t)
   // Put the two halves of the emoji on either side of the character limit after reserving the partial-line note.
   const partialNote = (shown: number, total: number): string => `\n[Line 1 of 1 is partial: ${shown} of ${total} characters shown. Use another tool for the rest of this line.]`
   const prefix = 'x'.repeat(30_000 - '1\t'.length - partialNote(30_000, 30_000).length - 1)
@@ -260,7 +260,7 @@ test('stopping while a permission prompt is open cancels the remaining calls', a
   ])
   const tools = new ToolRegistry()
   registerBuiltinTools(tools)
-  const workspace = await mkdtemp(path.join(os.tmpdir(), 'starbench-agent-'))
+  const workspace = await tempFolder('starbench-agent-')
   const controller = new AbortController()
   const alwaysAllowed = new Set<string>()
   const messages: ChatMessage[] = [{ role: 'user', content: 'go' }]
@@ -355,7 +355,7 @@ async function plainTurn(
   const { wholeReplies, textTools, prompt, ...options } = extra
   await runTurn({
     connection: { ...connectionTo(baseURL), ...(wholeReplies ? { wholeReplies } : {}), ...(textTools ? { textTools } : {}), ...(prompt ? { prompt } : {}) },
-    workspace: await mkdtemp(path.join(os.tmpdir(), 'starbench-agent-')),
+    workspace: await tempFolder('starbench-agent-'),
     messages,
     signal: new AbortController().signal,
     tools,

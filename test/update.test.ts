@@ -3,10 +3,9 @@
 // (main/update-check.ts), and what the app keeps of a look between its runs.
 // Run with: node --test test/update.test.ts
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { readFile, readdir, writeFile } from 'node:fs/promises'
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
-import os from 'node:os'
 import path from 'node:path'
 import { after, test } from 'node:test'
 import { RELEASES_URL, UpdateCheckError, UpdateChecker, askReleases } from '../src/main/update-check.ts'
@@ -28,6 +27,7 @@ import {
   releasesIn
 } from '../src/shared/update.ts'
 import type { Release, UpdateFailure } from '../src/shared/update.ts'
+import { tempFolder } from './temp-folders.ts'
 
 test('a tag names a build only when it is written as the releases are tagged', () => {
   assert.deepEqual(buildOfTag('v0.1.0-r.11'), { major: 0, minor: 1, patch: 0, revision: 11 })
@@ -292,8 +292,7 @@ test('an answer that is no list of releases is not taken for one, and a redirect
 
 // ───────────────────────── What is kept ─────────────────────────
 
-const folder = await mkdtemp(path.join(os.tmpdir(), 'starbench-update-'))
-after(() => rm(folder, { recursive: true, force: true }))
+const folder = await tempFolder('starbench-update-')
 let files = 0
 
 /** A checker over a file of its own, a clock that is moved by hand, and a list put in GitHub's place. */

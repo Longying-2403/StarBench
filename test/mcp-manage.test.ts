@@ -5,8 +5,7 @@
 // saved header stays with the place it was for; the first load and a change take turns; no name
 // is lost on the way to the file.
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
-import os from 'node:os'
+import { readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { test } from 'node:test'
 import type { TestContext } from 'node:test'
@@ -17,6 +16,7 @@ import { keyStaysWith } from '../src/shared/key-address.ts'
 import { UI_LANGUAGES } from '../src/shared/ui-language.ts'
 import { ui, uiCopy } from '../src/shared/ui-text.ts'
 import type { UiKey } from '../src/shared/ui-text.ts'
+import { tempFolder } from './temp-folders.ts'
 
 const fixture = path.resolve('test/fixtures/mcp-server.mjs')
 
@@ -34,8 +34,7 @@ const box: SecretBox = {
 const local = (value?: string): Record<string, unknown> => ({ command: process.execPath, args: [fixture], ...(value !== undefined ? { env: { FIXTURE_VALUE: value } } : {}) })
 
 async function managerWith(t: TestContext, servers: Record<string, unknown>, sessionGrants?: ReadonlyMap<string, Set<string>>) {
-  const dir = await mkdtemp(path.join(os.tmpdir(), 'starbench mcp manage '))
-  t.after(() => rm(dir, { recursive: true, force: true }))
+  const dir = await tempFolder('starbench mcp manage ', t)
   const configFile = path.join(dir, 'mcp.json')
   await writeFile(configFile, JSON.stringify({ mcpServers: servers }))
   const tools = new ToolRegistry()
@@ -224,7 +223,12 @@ test('a configuration copied from another app is read first, then added as chose
   assert.deepEqual([disk.mcpServers.a.type, disk.mcpServers.web.type, disk.mcpServers.old.type], [undefined, undefined, 'sse'], 'only "sse" means something to mcp.json')
   assert.ok(!JSON.stringify(disk).includes('from-paste') && !JSON.stringify(disk).includes('paste-token'), 'sealed on disk')
 
-  assert.throws(() => manager.readPasted('{'), /Not valid JSON/)
+  assert.throws(() => manager.readPasted('{'), /^Error: JSON 格式无效：第 1 行第 2 列附近有错。$/)
+  // What was pasted is the page's own, and still nothing of it is said back: the place is enough.
+  assert.throws(
+    () => manager.readPasted('{"mcpServers": {"a": {"command": "node", "env": {"TOKEN": sk-live-0123456789}}}}'),
+    (err: Error) => err.message === 'JSON 格式无效：第 1 行第 59 列附近有错。'
+  )
   assert.throws(() => manager.readPasted('{"other": {}}'), /没有 mcpServers/)
   assert.throws(() => manager.readPasted('{"mcpServers": {}}'), /一个服务器也没有/)
 })
@@ -234,7 +238,7 @@ test('the text of mcp.json shows a placeholder for every value, and keeps the va
     a: local('hidden-value'),
     web: { url: 'http://127.0.0.1:9/mcp', headers: { 'X-Key': 'hidden-header' }, disabled: true }
   })
-  const shown = await manager.readConfigText()
+  const shown = (await manager.readConfigText()) ?? ''
   for (const hidden of ['hidden-value', 'hidden-header', 'starbench-sealed']) assert.ok(!shown.includes(hidden), hidden)
   const edited = JSON.parse(shown)
   assert.equal(edited.mcpServers.a.env.FIXTURE_VALUE, ui('<已加密>'))
@@ -305,7 +309,7 @@ test('a saved header goes nowhere else once the address leads elsewhere, by the 
   assert.equal(after.mcpServers.web.disabled, true)
 
   // In the text of mcp.json the placeholder keeps the value for the same place only.
-  const text = JSON.parse(await manager.readConfigText())
+  const text = JSON.parse((await manager.readConfigText()) ?? '')
   text.mcpServers.web.url = 'https://127.0.0.3:9/mcp'
   await assert.rejects(manager.saveConfigText(JSON.stringify(text)), /服务器“web”的网址换到了别的地方，请求头“Authorization”/)
   assert.deepEqual(await onDisk(), after)
@@ -315,8 +319,7 @@ test('a saved header goes nowhere else once the address leads elsewhere, by the 
 })
 
 test('a change asked for while the file is first loaded waits for the load, and is kept', async (t) => {
-  const dir = await mkdtemp(path.join(os.tmpdir(), 'starbench mcp manage '))
-  t.after(() => rm(dir, { recursive: true, force: true }))
+  const dir = await tempFolder('starbench mcp manage ', t)
   const configFile = path.join(dir, 'mcp.json')
   // A token written by hand: the load seals it, and writes the file again.
   await writeFile(configFile, JSON.stringify({ mcpServers: { web: { url: 'http://127.0.0.1:9/mcp', headers: { 'X-Key': 'by-hand' }, disabled: true } } }))
@@ -388,7 +391,7 @@ test('a variable named __proto__ is saved, kept and written back like any other 
   // Kept by the form, and by the text of mcp.json saved back as it is.
   await manager.saveServer('a', { name: 'a', command: process.execPath, args: [fixture], secrets: [{ key: '__proto__' }, { key: 'FIXTURE_VALUE' }] })
   assert.equal((await env())['__proto__'], sealed)
-  await manager.saveConfigText(await manager.readConfigText())
+  await manager.saveConfigText((await manager.readConfigText()) ?? '')
   await manager.settled()
   const after = await env()
   assert.deepEqual(Object.keys(after), ['__proto__', 'FIXTURE_VALUE'])
@@ -398,7 +401,7 @@ test('a variable named __proto__ is saved, kept and written back like any other 
 
 test("the page's text of mcp.json pasted as a configuration does not save its placeholders as values", async (t) => {
   const { manager, tools, onDisk } = await managerWith(t, { a: local('real-value') })
-  const copied = await manager.readConfigText()
+  const copied = (await manager.readConfigText()) ?? ''
   const found = manager.readPasted(copied)
   assert.match(found[0].problem ?? '', /“FIXTURE_VALUE”写着 <已加密>：这是“直接编辑 mcp.json”里代替值的占位符/)
   const before = await onDisk()

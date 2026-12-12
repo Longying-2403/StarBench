@@ -1,5 +1,8 @@
 // Interface copy in Simplified Chinese, Traditional Chinese (Taiwan), and English.
 export const chat = [
+  ['正在切换模型…', '正在切換模型…', 'Switching models…'],
+  ['这个对话原来的模型现在用不了', '這個對話原來的模型現在無法使用', 'This conversation’s model cannot be used right now'],
+  ['原来是 {0}。接下来的消息会发给 {1}。', '原來是 {0}。接下來的訊息會傳給 {1}。', 'It was {0}. Messages from here on go to {1}.'],
   ['添加模型', '新增模型', 'Add a model'],
   ['用 API Key', '用 API Key', 'Use an API key'],
   ['已添加', '已新增', 'Added'],
@@ -22,6 +25,8 @@ export const chat = [
   ['其他服务', '其他服務', 'Other service'],
   ['自己填接口地址和 API Key', '自己填API 位址和 API Key', 'Enter an endpoint URL and API key'],
   ['找不到这个文件', '找不到這個檔案', 'File not found'],
+  ['链接指向第 {0} 行', '連結指向第 {0} 行', 'The link points to line {0}'],
+  ['这个文件只有 {0} 行，没有第 {1} 行', '這個檔案只有 {0} 行，沒有第 {1} 行', 'This file has only {0} lines, so it has no line {1}'],
   ['不在工作文件夹里，无法打开', '不在工作資料夾裡，無法開啟', 'Cannot open a file outside the working folder'],
   [
     '工作文件夹现在通向别处，没有打开',
@@ -324,9 +329,16 @@ export const chat = [
   ['文件过大，', '檔案過大，', 'File too large. '],
   ['移除 {0}', '移除 {0}', 'Remove {0}'],
   ['移除', '移除', 'Remove'],
+  ['{0}（没读到）', '{0}（沒讀到）', '{0} (not read)'],
+  [
+    '这张图片没有读到：文件可能正被别的程序占用，也可能已经不在了。对话里还记着它，下次打开这个对话时会再读一次。',
+    '這張圖片沒有讀到：檔案可能正被別的程式佔用，也可能已經不在了。對話裡還記著它，下次開啟這個對話時會再讀一次。',
+    'This picture could not be read: another program may be using its file, or the file may be gone. The conversation still has it and will try again the next time it is opened.'
+  ],
   ['指令', '指令', 'Instructions'],
   ['{0} 个文件没有添加', '{0} 個檔案沒有新增', 'Files not added: {0}'],
   ['有一个文件没有添加', '有一個檔案沒有新增', 'One file was not added'],
+  ['另外还有 {0} 个文件也没有添加', '另外還有 {0} 個檔案也沒有新增', 'Other files not added: {0}'],
   ['{0} 个文件过大', '{0} 個檔案過大', 'Files over the size limit: {0}'],
   ['文件过大', '檔案過大', 'File too large'],
   ['添加文件没有成功', '新增檔案沒有成功', 'Could not add files'],
@@ -398,6 +410,33 @@ export const chat = [
     '所有操作都直接執行，不再詢問。指令的執行範圍不限於工作資料夾',
     'Run everything without asking. Commands are not limited to the working folder'
   ],
+  ['要开启“完全权限”吗？', '要開啟「完全權限」嗎？', 'Turn on Full access?'],
+  [
+    '开启后，在这个对话里，模型做下面这些事之前都不会再问你：',
+    '開啟後，在這個對話裡，模型做下面這些事之前都不會再問你：',
+    'Once it is on, the model does the following in this conversation without asking you first:'
+  ],
+  ['文件', '檔案', 'Files'],
+  ['读取、创建、修改和删除工作文件夹里的文件', '讀取、建立、修改和刪除工作資料夾中的檔案', 'Read, create, change and delete files in the working folder'],
+  ['终端命令', '終端機指令', 'Terminal commands'],
+  [
+    '运行任何命令，不限于工作文件夹：可以改动这台电脑上你有权限的文件、安装软件、上网',
+    '執行任何指令，不限於工作資料夾：可以改動這台電腦上你有權限的檔案、安裝軟體、上網',
+    'Run any command, not only in the working folder: change any file you have access to on this computer, install software, use the internet'
+  ],
+  ['MCP、连接器和插件', 'MCP、連接器和外掛程式', 'MCP, connectors and plugins'],
+  ['直接调用 MCP 服务器、连接器和插件提供的工具', '直接呼叫 MCP 伺服器、連接器和外掛程式提供的工具', 'Call the tools of MCP servers, connectors and plugins'],
+  [
+    '这可能导致文件被删、资料外泄。文件、网页和仓库里别人写的文字，也可能让模型去做你没让它做的事（提示注入）。',
+    '這可能導致檔案被刪除、資料外洩。檔案、網頁和儲存庫中別人寫的文字，也可能讓模型去做你沒要它做的事（提示注入）。',
+    'Files can be deleted and data can leak. Text that others wrote in files, web pages and repositories can also lead the model to do things you did not ask for (prompt injection).'
+  ],
+  [
+    '只对这个对话有效。随时可以在消息框左下角换回其他模式。',
+    '只對這個對話有效。隨時可以在訊息框左下角換回其他模式。',
+    'This applies to this conversation only. You can switch back to another mode at any time at the lower left of the message box.'
+  ],
+  ['开启完全权限', '開啟完全權限', 'Turn on Full access'],
   ['权限：{0}', '權限：{0}', 'Permissions: {0}'],
   ['权限：{0}。{1}', '權限：{0}。{1}', 'Permissions: {0}. {1}'],
   ['模型可以做什么', '模型可以做什麼', 'What the model can do'],
@@ -500,6 +539,13 @@ export const chat = [
   ['讨论', '討論', 'Discussion'],
   ['网络', '網路', 'Network'],
   ['看不见的字符', '看不見的字元', 'Invisible character'],
+  ['这段里有 {0} 个看不见的字符', '這段裡有 {0} 個看不見的字元', 'Invisible characters here: {0}'],
+  [
+    '复制时这些字符会原样带上，贴到别处时可能和这里看到的不一样。',
+    '複製時這些字元會原樣帶上，貼到別處時可能和這裡看到的不一樣。',
+    'They are copied as they are, so pasted elsewhere the text may not be what it looks like here.'
+  ],
+  ['已复制，其中有 {0} 个看不见的字符', '已複製，其中有 {0} 個看不見的字元', 'Copied. Invisible characters in it: {0}'],
   ['侧边栏宽度', '側邊欄寬度', 'Sidebar width'],
   [
     '拖动调整侧边栏宽度，双击恢复默认',

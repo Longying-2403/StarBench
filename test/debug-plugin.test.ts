@@ -2,8 +2,7 @@
 // The debug panel comes with the app (plugins/debug): its settings, what it shows of a request,
 // and its two halves working through the same kernel and the same interfaces as any plugin.
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile } from 'node:fs/promises'
-import os from 'node:os'
+import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { test } from 'node:test'
 import { pathToFileURL } from 'node:url'
@@ -20,7 +19,8 @@ import type { ExchangeDraft } from '../src/main/trace.ts'
 import { panelOf, pluginUiType, setupOf, slotsOf } from '../src/shared/plugin-ui.ts'
 import type { PluginPlaceProps } from '../src/shared/plugin-ui.ts'
 import type { Exchange } from '../types/starbench-plugin'
-import { until } from './waiting.ts'
+import { pause, until } from './waiting.ts'
+import { tempFolder } from './temp-folders.ts'
 
 const BUILTIN = path.resolve('plugins')
 const at = (file: string): string => pathToFileURL(path.join(BUILTIN, 'debug', file)).href
@@ -289,7 +289,7 @@ test('a record is put into words: what it cost, how fast it came, which settings
 
 /** The app's side of the plugin, wired as the app wires it, with the folder of built-in plugins being the real one. */
 async function app() {
-  const base = await mkdtemp(path.join(os.tmpdir(), 'starbench-debug-'))
+  const base = await tempFolder('starbench-debug-')
   const stateFile = path.join(base, 'plugins.json')
   const channel = new PluginChannel()
   const told: [string, string, unknown][] = []
@@ -436,7 +436,9 @@ test('the debug panel has its settings back at the next start, also those change
   t.mock.timers.tick(1)
   t.mock.timers.reset()
   assert.deepEqual(manager.configOf('debug'), chosen)
-  await until(async () => (await first.saved()).debug?.config !== undefined)
+  // Looked at now and then, not all the time: read every few milliseconds, the file is one that
+  // another program holds, and the app gives up writing it after a while, as it is meant to.
+  await until(async () => (await pause(50), (await first.saved()).debug?.config !== undefined))
   assert.deepEqual((await first.saved()).debug, { enabled: true, config: chosen })
 
   // Changed and stopped at once: kept all the same, when it is switched off…

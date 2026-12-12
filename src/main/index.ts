@@ -36,9 +36,10 @@ import type { PermissionMode } from '../shared/permissions.ts'
 import { addCompaction, addStep, addToolTime, addTurn, emptyStats } from '../shared/stats.ts'
 import type { StepMeasure } from '../shared/stats.ts'
 import { ABOUT } from '../shared/about.ts'
+import { buildOf } from '../shared/update.ts'
 import { DEFAULT_THEME } from '../shared/theme.ts'
 import { webPlace } from '../shared/links.ts'
-import { MEMORY_COMMANDS } from '../shared/memory.ts'
+import { MEMORY_COMMANDS, isMemoryCommand } from '../shared/memory.ts'
 import { isLocalAddress, isSessionIcon, notReadyText } from '../shared/types.ts'
 import { failureOf, withFailure } from '../shared/failures.ts'
 import { ui } from '../shared/ui-text.ts'
@@ -47,7 +48,7 @@ import { MODULES_HELD, REFS_UNCOUNTED, REFS_UNCOUNTED_TOO, checkedAgainText, has
 import type { LeftTree, MergeRecord, Merged, TreeUser, Unchecked, WorktreeInfo } from '../shared/worktree.ts'
 import { askAside, builtinPrompt, compactConversation, runTurn } from './agent.ts'
 import { errorForPage, forInterface, forModel, installInterfaceLanguage, setInterfaceLanguage } from './interface-language.ts'
-import { modelContext, remoteProviderIds } from './memory-history.ts'
+import { MEMORY_READ_MAX, modelContext, remoteProviderIds } from './memory-history.ts'
 import type { RoomOptions, TurnOptions } from './agent.ts'
 import { setAppMenu } from './app-menu.ts'
 import { attachData, attachFiles } from './attachments.ts'
@@ -66,17 +67,20 @@ import { githubRepoOf } from './github.ts'
 import { createKernel } from './kernel.ts'
 import type { Kernel } from './kernel.ts'
 import { languageOf } from './language.ts'
+import { LeftBehind } from './left-behind.ts'
 import { McpManager } from './mcp.ts'
+import { Connectors } from './connectors.ts'
 import { movedNote } from './moves.ts'
 import { OwnFiles, registerOwnFilesIpc } from './own-files.ts'
 import { ChatRegistry, PLUGIN_NOTE } from './plugin-chat.ts'
 import { SessionAccessError } from './session-access-error.ts'
 import { oneByOne, saver } from './session-queue.ts'
 import { MemoryService, registerMemoryIpc } from './memory.ts'
+import { NewsKeeper, registerNewsIpc, usedBefore } from './news.ts'
 import type { MemoryTurn } from './memory.ts'
 import { UpdateChecker, askReleases, registerUpdateIpc } from './update-check.ts'
 import { UsageService, registerUsageIpc } from './usage.ts'
-import { mayGrant, mayNavigate } from './page-guard.ts'
+import { guardSession, mayNavigate } from './page-guard.ts'
 import { PluginChannel } from './plugin-channel.ts'
 import { PluginManager } from './plugins.ts'
 import { SamplingRegistry, targetOf } from './sampling.ts'
@@ -88,7 +92,7 @@ import { cleanTitle, titleEffort, titlePrompt, titleRecord } from './title.ts'
 import { ToolRegistry, registerBuiltinTools } from './tools.ts'
 import { WorkspaceWrites, useWorkspaceWrites } from './workspace-write.ts'
 import { tryProvider } from './try-provider.ts'
-import { Uncaught, inFull, onUncaught, writeDown } from './uncaught.ts'
+import { Uncaught, asPlugin, inFull, onUncaught, writeDown } from './uncaught.ts'
 import { barless, windowButtons, windowGround } from './window-look.ts'
 import { TraceRegistry } from './trace.ts'
 import { attachedIn, openAttached, openNamed, readImage } from './workspace-files.ts'
@@ -151,7 +155,9 @@ const own = new OwnFiles((state) => mainWindow?.webContents.send('own:event', st
 store.tellOfFiles({
   broken: own.of('settings').broken,
   missing: (sessions) => own.missing(sessions),
-  listable: () => mainWindow?.webContents.send('sessions:changed')
+  listable: () => mainWindow?.webContents.send('sessions:changed'),
+  // The settings file was there after all: the page asks for the settings again, instead of those of a first start (D16).
+  read: () => mainWindow?.webContents.send('settings:read')
 })
 
 /** Per-session "always allow" choices; running turns hold the same sets. */
@@ -161,10 +167,21 @@ const tools = new ToolRegistry((key) => {
 })
 registerBuiltinTools(tools)
 const sampling = new SamplingRegistry()
+/**
+ * A function that a plugin handed to the app failed as the app called it: what it listens to the
+ * conversations with, or watches the exchanges with. The app catches that, so that the others are
+ * still called. It is that plugin's failure all the same, and the person is told of it like of
+ * any other of its failures (uncaught.ts).
+ */
+const failedFor = (owner: string, err: unknown): void => {
+  // As the plugin's code: what was thrown may name no file of the plugin's, or have no stack at all.
+  const plugin = asPlugin(owner, () => uncaught.record(err))
+  writeDown(`[plugins] ${plugin ?? owner} failed as the app called what it listens with:`, err)
+}
 /** Who watches what passes between the app and the models. Nobody, unless a plugin asks to. */
-const trace = new TraceRegistry()
+const trace = new TraceRegistry(failedFor)
 /** The plugins that listen to the conversations, and the way they write into them (plugin-chat.ts, GitHub issue #3). */
-const chat = new ChatRegistry()
+const chat = new ChatRegistry(failedFor)
 /** The line between each plugin's code here and its interface in the page. */
 const channel = new PluginChannel()
 channel.carryWith((plugin, event, payload) => {
@@ -213,15 +230,38 @@ const updates = new UpdateChecker({
   emit: (event) => mainWindow?.webContents.send('updates:event', event)
 })
 /**
+ * Which tabs bear a blue dot for a new feature of this build, or of one before it, that the person
+ * has not opened yet (news.ts). Whether the app was used in this data folder before is looked at
+ * here, as it starts, before anything of this start writes its settings: a first start shows none.
+ */
+const news = new NewsKeeper({
+  file: path.join(app.getPath('userData'), 'news.json'),
+  running: buildOf(app.getVersion(), ABOUT.revision),
+  usedBefore: usedBefore(app.getPath('userData'))
+})
+/**
  * What was asked of the model services, counted while the app keeps count, and the balance
  * DeepSeek tells with the key the service is used with (usage.ts): for the usage page of the
  * settings and the row under the message box.
  */
+/**
+ * What deleted conversations left behind: a file of theirs that could not be deleted as they
+ * were, written down to be tried again (left-behind.ts).
+ */
+const leftBehind = new LeftBehind({
+  file: path.join(app.getPath('userData'), 'left-behind.json'),
+  exists: (id) => store.hasSessionFile(id),
+  drop: [(id) => store.dropSessionPictures(id), (id) => memory.dropSession(id)]
+})
+
 const usage = new UsageService({
   file: path.join(app.getPath('userData'), 'usage.json'),
   kept: own.of('usage'),
   providers: async () => (await store.getSettings()).providers,
-  keyOf: async (providerId) => (await store.getConnection(providerId))?.apiKey ?? null,
+  keyOf: async (providerId) => {
+    const connection = await store.getConnection(providerId)
+    return connection ? { baseURL: connection.baseURL, apiKey: connection.apiKey, ...(connection.plan ? { auth: 'chatgpt' as const } : {}) } : null
+  },
   emit: (event) => mainWindow?.webContents.send('usage:event', event)
 })
 /**
@@ -241,14 +281,27 @@ const git = new Git({ noHooksDir: path.join(app.getPath('userData'), 'git'), all
  */
 const gitWork = new GitWork()
 const worktrees = new Worktrees({ git, whereIs: (repo) => store.whereIs(repo), usedBy, work: gitWork })
+/** Where the MCP servers are written down. */
+const MCP_FILE = path.join(app.getPath('userData'), 'mcp.json')
 const mcp = new McpManager({
-  configFile: path.join(app.getPath('userData'), 'mcp.json'),
+  configFile: MCP_FILE,
   tools,
   sessionGrants: alwaysAllowed,
   clientInfo: { name: 'starbench', version: app.getVersion() },
   // The tokens in `env` and `headers` are kept on disk the way API keys are.
   secrets: { seal: store.sealSecret, open: store.openSecret },
   unread: (on) => own.setUnread('mcp', on)
+})
+/**
+ * The connectors: the app's own entries to services, each an MCP server whose address the code
+ * gives (connectors.ts, shared/connectors.ts). No address is given here: there is none but theirs.
+ */
+const connectors = new Connectors({
+  file: path.join(app.getPath('userData'), 'connectors.json'),
+  mcp,
+  // A connector's token is kept on disk the way API keys are. Where it cannot be sealed, none is kept.
+  secrets: { seal: store.sealSecret, open: store.openSecret },
+  kept: own.of('connectors')
 })
 let kernel: Kernel | null = null
 let plugins: PluginManager | null = null
@@ -432,9 +485,10 @@ function createWindow(): void {
     // The page goes nowhere; while developing it reloads from the development server (page-guard.ts).
     if (!mayNavigate(event.url, DEV_PAGE_URL)) event.preventDefault()
   })
-  // Of what a browser asks permission for, the page gets the clipboard and nothing else; Electron
-  // would grant all of it (page-guard.ts).
-  mainWindow.webContents.session.setPermissionRequestHandler((_contents, permission, grant) => grant(mayGrant(permission)))
+  // Of what a browser asks permission for, or checks it has, the page gets the clipboard and
+  // nothing else; Electron would grant all of it (page-guard.ts). Every other session gets the
+  // same as it is made (`session-created` below).
+  guardSession(mainWindow.webContents.session)
   // A right-click gets a menu for the text where it was made; Electron shows none by itself (context-menu.ts).
   mainWindow.webContents.on('context-menu', (_event, params) => void showContextMenu(params))
 
@@ -800,7 +854,7 @@ async function nameConversation(session: Session, connection: Connection): Promi
     if (!(await store.namesConversations())) return
     // A turn that ended without an answer, stopped or failed, names nothing: the service may not be there to ask.
     await memory.init()
-    const context = modelContext(session.messages, connection.baseURL, memory.historySetting(connection.provider), await knownRemoteProviders())
+    const context = modelContext(session.messages, connection.baseURL, memory.historySetting(connection.provider), await knownRemoteProviders(), await memory.tightened())
     if (!context.some((message) => message.role === 'assistant')) return
     const record = titleRecord(context)
     if (!record) return
@@ -910,7 +964,7 @@ function registerIpc(): void {
     const { signal } = (trying = new AbortController())
     const connection = await store.trialConnection(input)
     if (!connection) return { problem: { reason: addressProblem(input.baseURL) ?? ui('还没有填写 API Key') } }
-    if (step !== 'model') return tryProvider(connection, 'list')
+    if (step !== 'model') return tryProvider(connection, 'list', { signal })
     if (!connection.model) throw new Error(ui('No model was named.'))
     const measured = (await store.countsStats()) ? (measure: StepMeasure) => usage.record(measure, connection.providerName) : undefined
     return tryProvider(connection, 'model', { signal, measured })
@@ -1040,7 +1094,7 @@ function registerIpc(): void {
     provider: { id: connection.provider, ...(connection.providerName ? { name: connection.providerName } : {}), local: isLocalAddress(connection.baseURL) },
     model: connection.model,
     ...(room.window ? { window: room.window } : {}),
-    ...(skill && (MEMORY_COMMANDS as readonly string[]).includes(skill) ? { command: true } : {})
+    ...(isMemoryCommand(skill) ? { command: skill } : {})
   })
 
   pageIpc.handle('workspace:pick', async () => {
@@ -1158,6 +1212,8 @@ function registerIpc(): void {
     }
     return manager.list()
   })
+  // The page asks as it comes up whether the Git for Windows that would be run is one too old (shared/git-version.ts), and says so.
+  pageIpc.handle('git:old', () => git.outdated())
   // The page asks for what nobody caught as it comes up, and when there is more (uncaught.ts). From then on it tells the person.
   ipcMain.handle('uncaught:take', () => {
     pageTells = true
@@ -1175,6 +1231,9 @@ function registerIpc(): void {
     servers: mcp.status(),
     ...(mcp.loadError ? { error: mcp.loadError } : {})
   }))
+  // mcp.json pointed out in its folder, for one that is to be put right in another program
+  // (`readConfigText`). The place is the app's own: the page names none.
+  pageIpc.handle('mcp:showFile', () => shell.showItemInFolder(MCP_FILE))
   pageIpc.handle('mcp:save', async (_e, config: string) => {
     await mcp.saveConfigText(config)
     return mcp.status()
@@ -1206,6 +1265,25 @@ function registerIpc(): void {
     await mcp.addPasted(text as string, names as string[])
     return mcp.status()
   })
+  // The connectors, from their tab of the plugins page. What comes from the page is checked in
+  // connectors.ts; what goes back holds no token, sealed or not.
+  pageIpc.handle('connectors:state', () => connectors.status())
+  pageIpc.handle('connectors:connect', async (_e, id: unknown, token: unknown) => {
+    await connectors.connect(id, token)
+    return connectors.status()
+  })
+  pageIpc.handle('connectors:retry', async (_e, id: unknown) => {
+    await connectors.retry(id)
+    return connectors.status()
+  })
+  pageIpc.handle('connectors:setEnabled', async (_e, id: unknown, enabled: unknown) => {
+    await connectors.setEnabled(id, enabled)
+    return connectors.status()
+  })
+  pageIpc.handle('connectors:disconnect', async (_e, id: unknown) => {
+    await connectors.disconnect(id)
+    return connectors.status()
+  })
 
   ipcMain.handle('skills:list', () => skills.list())
   pageIpc.handle('skills:openFolder', async () => {
@@ -1230,6 +1308,8 @@ function registerIpc(): void {
   })
   // The look for a newer build, for the About page of the settings.
   registerUpdateIpc(pageIpc, updates)
+  // The blue dots of what is new: which tabs bear one, and that one was opened.
+  registerNewsIpc(pageIpc, news)
   // What was asked of the services, and DeepSeek's balance: the usage page, and the row under the message box.
   registerUsageIpc(pageIpc, usage)
   // The app's own files that cannot be read for now, or were broken.
@@ -1378,10 +1458,19 @@ function registerIpc(): void {
     wholeReplies.delete(id)
     noImages.delete(id)
     noDocuments.delete(id)
-    await store.deleteSession(id)
+    const tidy = await store.deleteSession(id)
     own.clearCheckpoint(id)
     // What the memory kept of it: the notes it saw. The notes themselves stay.
-    await memory.dropSession(id).catch((err) => console.error('[memory] could not forget a deleted session:', err))
+    const forgotten = await memory.dropSession(id).then(
+      () => true,
+      (err: unknown) => {
+        console.error('[memory] could not forget a deleted session:', err)
+        return false
+      }
+    )
+    // A file of it that could not be deleted just now is written down, and what the ones before it left is tried again.
+    if (!tidy || !forgotten) await leftBehind.add(id)
+    void leftBehind.again(id)
     return left
   }
   pageIpc.handle('sessions:delete', (_e, id: string, opts: unknown) =>
@@ -1737,15 +1826,26 @@ function registerIpc(): void {
       chat.emit({ type: 'message', conversation: current.id, role: 'user', text, at: sentAt })
 
       const room = await roomFor(current, connection)
+      /** The notes of the memory that reach the model in this turn. */
+      const readNotes = new Set<string>()
       // What the memory tells the model in this conversation, and the tools it adds: nothing of it while the memory is off for this service.
       // And nothing of it in a plain chat, where the memory is not asked at all: no note is read for the turn, and none can be written in it.
       const remembered = await memory.forRequest({
         ...memoryTurnOf(current, connection, room, skillOfTurn?.name),
-        onMemoryRead: (visibility) => {
+        onMemoryRead: (visibility, ids) => {
           if (userMessage.memoryContext !== 'local') userMessage.memoryContext = visibility
+          // Which notes they were is kept with the message: one of them can be kept to this computer later on (memory-history.ts).
+          for (const id of ids) readNotes.add(id)
+          if (readNotes.size <= MEMORY_READ_MAX) userMessage.memoryRead = [...readNotes]
+          else delete userMessage.memoryRead
         }
       }, tools, plain)
-      if (!remembered.prompt) userMessage.memoryContext = 'none'
+      if (!remembered.prompt) {
+        // Nothing of the memory goes out with the message then, so no note reached the model with it.
+        userMessage.memoryContext = 'none'
+        readNotes.clear()
+        delete userMessage.memoryRead
+      }
       // In a worktree the model is told where it is, and has the worktree's tools. Not in a plain chat, which has nothing of the app's.
       const tree = plain ? { prompt: undefined, tools: remembered.tools } : worktreeParts(current, remembered.tools)
       // A conversation moved from another folder says so as well (main/moves.ts), and one that plugins
@@ -1766,6 +1866,7 @@ function registerIpc(): void {
         systemExtra,
         memory: remembered.prompt,
         memoryHistory: remembered.memoryHistory,
+        memoryTightened: remembered.memoryTightened,
         remoteProviders,
         conversation: conversationName(current.id),
         room,
@@ -1960,6 +2061,7 @@ function registerIpc(): void {
           systemExtra: [skillsPrompt(await skills.list()), tree.prompt, movedNote(session.moves), pluginNoteOf(session)].filter(Boolean).join('\n\n') || undefined,
           memory: remembered.prompt,
           memoryHistory: remembered.memoryHistory,
+          memoryTightened: remembered.memoryTightened,
           remoteProviders: await knownRemoteProviders(),
           room,
           signal: run.controller.signal,
@@ -2080,6 +2182,9 @@ if (!isPrimaryInstance) {
   console.error('StarBench is already running with this data folder; switching to that window.')
   app.quit()
 } else {
+  // Each session Electron makes answers permissions as the window's does (page-guard.ts, E10).
+  app.on('session-created', guardSession)
+
   // Starting the app again brings the running window forward instead.
   app.on('second-instance', () => {
     if (!mainWindow) return
@@ -2125,8 +2230,14 @@ if (!isPrimaryInstance) {
     pluginsReady.catch((err) => console.error('[plugins] failed to start:', err))
     // Only an unreadable mcp.json rejects here; the settings page shows the same error when it is saved.
     mcp.init().catch((err) => console.error('[mcp] could not load mcp.json:', err))
+    // The connectors that have a token and are switched on are connected, each once. Nothing of what is kept of them is logged.
+    connectors.init().catch((err) => console.error('[connectors] could not start:', err instanceof Error ? err.message : err))
     // The memory's settings, and its commands while it is on. Read again at the first turn if this fails.
     memory.init().catch((err) => console.error('[memory] could not read its settings:', err))
+    // What deleted conversations left behind, a file that another program held just then, is tried again.
+    void leftBehind.again()
+    // Which notes are kept to this computer is looked at now, and not with the first message: where nothing was written down of that yet, what was read up to this moment counts (memory-tightened.ts).
+    void memory.tightened().catch(() => {})
     // While the app stays open it looks for a newer build again once a day has gone by, where the person lets it. The first look is asked for by the page when it is up (updates:auto).
     setInterval(() => void updates.check('app'), 6 * 60 * 60 * 1000).unref()
     app.on('activate', () => {

@@ -1,0 +1,89 @@
+/* The blue dot of what is new (News.tsx), in the colour of the dot of a conversation not yet looked
+   at: on a tab with a new feature, and on the way to it in the sidebar, until that tab is opened.
+   It takes no room, so that nothing moves when it goes. */
+.news-mark {
+  position: relative;
+}
+.news-dot {
+  position: absolute;
+  top: 50%;
+  width: 7px;
+  height: 7px;
+  margin-top: -3.5px;
+  border-radius: 50%;
+  background: var(--accent);
+  pointer-events: none;
+}
+/* Before the name: at the left of a tab of the settings, in the room beside the column of tabs. */
+.settings-tab.news-mark .news-dot {
+  left: -7px;
+}
+/* At the left of the way to the plugins page, before its icon. */
+.sidebar-item.news-mark .news-dot {
+  left: -9px;
+}
+/* A tab of the plugins page has the next one close at its left: there the dot stands in its own room before the name. */
+.page-tab.news-mark .news-dot {
+  left: 1px;
+}
+/* The settings at the foot of the sidebar keep theirs at the right end, as in the picture the person chose. */
+.sidebar-settings.news-mark .news-dot {
+  right: 12px;
+  width: 8px;
+  height: 8px;
+  margin-top: -4px;
+}
+/* On the folded strip a button is only its icon: there the dot is a small badge at its upper right
+   corner, set off from the button's edge by a ring in the colour of the strip. */
+.sidebar-folded .news-mark .news-dot {
+  top: -2px;
+  right: -2px;
+  left: auto;
+  width: 7px;
+  height: 7px;
+  margin-top: 0;
+  box-shadow: 0 0 0 2px var(--panel);
+}
+/* The button that opens the sidebar again has no edge of its own: there the badge sits at the corner of its icon. */
+.sidebar-folded .sidebar-fold.news-mark .news-dot {
+  top: 7px;
+  right: 6px;
+}
+/* What the dot says, for a screen reader only, out of the layout. */
+.news-said {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* What is new in this build, on the About page: a sentence a line, each after a small dot, and the link to the full notes under them. */
+.about-list dd.about-news {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+.news-list {
+  display: grid;
+  gap: 5px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--text);
+}
+.news-list li {
+  position: relative;
+  padding-left: 13px;
+}
+.news-list li::before {
+  content: '';
+  position: absolute;
+  top: 0.62em;
+  left: 2px;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--muted);
+}

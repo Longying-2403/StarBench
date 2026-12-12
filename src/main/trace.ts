@@ -156,6 +156,16 @@ export type ExchangeObserver = (exchange: Exchange) => void
 export class TraceRegistry {
   private observers: { see: ExchangeObserver; owner: string }[] = []
   private count = 0
+  private readonly failed: ((owner: string, err: unknown) => void) | undefined
+
+  /**
+   * `failed` is told of a watcher that threw, and of the plugin it is of. Such a failure is that
+   * plugin's: it is caught here only so that the others still see the exchange. With nobody to
+   * tell, it is written to the console.
+   */
+  constructor(failed?: (owner: string, err: unknown) => void) {
+    this.failed = failed
+  }
 
   /** Whether anyone watches. While nobody does, the agent loop makes no records at all. */
   get active(): boolean {
@@ -184,7 +194,8 @@ export class TraceRegistry {
       try {
         see(structuredClone(exchange))
       } catch (err) {
-        console.error(`[trace] ${owner} failed: ${err instanceof Error ? err.message : String(err)}`)
+        if (this.failed) this.failed(owner, err)
+        else console.error(`[trace] ${owner} failed: ${err instanceof Error ? err.message : String(err)}`)
       }
     }
   }

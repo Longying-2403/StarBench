@@ -71,6 +71,11 @@ interface Told {
   missing(sessions: number | 'all'): void
   /** The list of conversations is to be asked for again: some of them can be read by now. */
   listable(): void
+  /**
+   * The settings are to be asked for again: the file was there to be read after all, where the app
+   * had gone by the settings of a first start because it was not (D16, `defaultsGiven`).
+   */
+  read?(): void
 }
 let told: Told = { broken: () => {}, missing: () => {}, listable: () => {} }
 export function tellOfFiles(to: Told): void {
@@ -91,8 +96,50 @@ async function lookAtSettings(wait: number): Promise<JsonLook> {
   const before = writes
   const found = await lookAtJson(settingsFile(), wait)
   // Also converts a settings file written by an earlier version; the next save stores the new shape.
-  if (found.kind === 'read' && writes === before) known = model.fromFile(found.value)
+  if (found.kind === 'read' && writes === before) {
+    known = model.fromFile(found.value)
+    // Whoever was given the settings of a first start in their place asks for these (D16).
+    if (defaultsGiven) {
+      stopLooking()
+      told.read?.()
+    }
+  }
   return found
+}
+
+/**
+ * Whether the settings of a first start were gone by because the file was not there as it was read
+ * (D16). As the app starts it can be gone for an instant, while another program writes it anew;
+ * the page then showed what a new installation shows. It is looked for again, soon at first and
+ * then once a minute, and once it is read whoever asked is told to ask again (`Told.read`). What was
+ * shown meanwhile is never written back: nothing is written before the file was read, or chosen anew.
+ */
+let defaultsGiven = false
+let lookAgain: ReturnType<typeof setTimeout> | undefined
+let lookWait = 0
+/** How long until the file is looked for again the first time, and the longest that is waited, in milliseconds. */
+const LOOK_FIRST_MS = 500
+const LOOK_MOST_MS = 60_000
+
+function lookForSettingsLater(): void {
+  if (lookAgain !== undefined || !defaultsGiven) return
+  lookWait = lookWait ? Math.min(lookWait * 2, LOOK_MOST_MS) : LOOK_FIRST_MS
+  lookAgain = setTimeout(() => {
+    lookAgain = undefined
+    void lookAtSettings(0)
+      .catch(() => undefined)
+      .finally(lookForSettingsLater)
+  }, lookWait)
+  // Nothing to keep the app running for.
+  lookAgain.unref?.()
+}
+
+/** The file is no longer looked for: the settings are known, read or written. */
+function stopLooking(): void {
+  defaultsGiven = false
+  lookWait = 0
+  if (lookAgain !== undefined) clearTimeout(lookAgain)
+  lookAgain = undefined
 }
 
 const withResumed = (stored: StoredSettings): StoredSettings => (resumed ? { ...stored, resumed } : stored)
@@ -112,7 +159,11 @@ async function loadStored(wait = FILE_WAITS.held, putRight = putRightInLine): Pr
     return withResumed(known)
   }
   if (found.kind === 'unread') throw new Error(notRead('settings', found.error.message))
-  if (found.kind === 'missing') return withResumed(model.fromFile(undefined))
+  if (found.kind === 'missing') {
+    defaultsGiven = true
+    lookForSettingsLater()
+    return withResumed(model.fromFile(undefined))
+  }
   await putRight()
   return loadStored(wait, putRight)
 }
@@ -150,6 +201,8 @@ async function writeStored({ resumed: over, ...kept }: StoredSettings): Promise<
   known = kept
   writes++
   resumed = over
+  // Whoever changed them has them as they were written.
+  stopLooking()
 }
 
 /**
@@ -723,6 +776,12 @@ const planToken = (providerId: string, rejected?: string): Promise<string> => in
  * needs neither.
  */
 export async function getConnection(providerId?: string): Promise<Connection | null> {
+  // The model in use can be on its way: a conversation that was just opened asks for its own
+  // (`resumeModel`), and that waits its turn behind whatever is being written down. A message sent
+  // right after is for that model, and not for the one of the conversation that was on the page
+  // before, which can be of another service. So what was asked for so far is waited for first, as
+  // `getSettings` does. Never to be asked for from inside a change (`inLine`): it would wait for itself.
+  if (!providerId) await lastChange
   const stored = await loadStored()
   const provider = providerId ? stored.providers.find((p) => p.id === providerId) : model.activeProvider(stored)
   return provider ? connectionOf(provider) : null
@@ -1229,7 +1288,14 @@ export function retitleSession(id: string, from: string, to: string): Promise<bo
   })
 }
 
-export function deleteSession(id: string): Promise<void> {
+/**
+ * Deletes a conversation. Rejects where its file cannot be deleted: it is there then as it was.
+ * Resolves once the file is gone, with whether what the conversation kept in files of its own, its
+ * pictures and PDFs, is gone as well. One of those that another program holds just then, as one
+ * that was opened from the conversation may be, cannot be deleted, and that takes nothing back:
+ * the conversation is deleted, and whoever deletes it sees to what is left (left-behind.ts).
+ */
+export function deleteSession(id: string): Promise<boolean> {
   deletedSessions.add(id)
   return oneByOne(id, async () => {
     await removeFile(sessionFile(id), SESSION_WAITS.one).catch((err: unknown) => {
@@ -1237,6 +1303,27 @@ export function deleteSession(id: string): Promise<void> {
       deletedSessions.delete(id)
       throw sessionProblem(err)
     })
-    await dropPictures(id, picturesRoot())
+    return dropSessionPictures(id).then(
+      () => true,
+      (err: unknown) => {
+        console.error('[store] files of a deleted conversation are still there:', err instanceof Error ? err.message : err)
+        return false
+      }
+    )
   })
+}
+
+/** Deletes what a conversation that is deleted kept in files of its own. Rejects where it cannot; nothing there is no failure. */
+export const dropSessionPictures = async (id: string): Promise<void> => dropPictures(id, picturesRoot())
+
+/** Whether a conversation of this id has its file, whatever that holds. Rejects where that cannot be told. */
+export async function hasSessionFile(id: string): Promise<boolean> {
+  const file = sessionFile(id)
+  return fs.lstat(file).then(
+    () => true,
+    (err: NodeJS.ErrnoException) => {
+      if (err.code === 'ENOENT') return false
+      throw err
+    }
+  )
 }

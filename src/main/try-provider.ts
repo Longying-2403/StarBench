@@ -29,18 +29,20 @@ const WAIT_MS = { away: 60_000, local: 180_000 }
 export interface TryOptions {
   /** Hears what the second step cost, where the app keeps count. */
   measured?: (measure: StepMeasure) => void
-  /** Ends the second step: the form was left or changed, and nobody waits for the answer any more. */
+  /** Ends the step: the form was left or changed, and nobody waits for the answer any more. */
   signal?: AbortSignal
   /** How long the model is given, for tests. */
   waitMs?: number
 }
 
-async function tryList(connection: Connection): Promise<ProviderTestResult> {
+async function tryList(connection: Connection, options: TryOptions): Promise<ProviderTestResult> {
   try {
-    const { length } = await adapterFor(connection.kind).listModels(connection)
+    const { length } = await adapterFor(connection.kind).listModels(connection, options.signal ? { signal: options.signal } : {})
     // An address that answers with a page of some kind comes out as an empty list, and so says as little as one without a list.
     return length ? { models: length } : { models: 0, unlisted: true }
   } catch (err) {
+    // Given up on: what the request failed with then says nothing of the service.
+    if (options.signal?.aborted) return { problem: { reason: ui('测试中断了') } }
     return { problem: problemOf(err, connection, 'list'), ...(offersNoList(err) ? { unlisted: true } : {}) }
   }
 }
@@ -75,5 +77,5 @@ async function tryModel(connection: Connection, options: TryOptions): Promise<Pr
 
 /** Takes one step of trying a provider out. What the service refuses is in the answer; it does not reject. */
 export function tryProvider(connection: Connection, step: ProviderTestStep, options: TryOptions = {}): Promise<ProviderTestResult> {
-  return step === 'list' ? tryList(connection) : tryModel(connection, options)
+  return step === 'list' ? tryList(connection, options) : tryModel(connection, options)
 }

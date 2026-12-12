@@ -1,9 +1,8 @@
 // Signing in with ChatGPT and using the plan for requests, against a stand-in for OpenAI's services.
 import assert from 'node:assert/strict'
-import { mkdtemp, writeFile } from 'node:fs/promises'
+import { writeFile } from 'node:fs/promises'
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
-import os from 'node:os'
 import path from 'node:path'
 import { after, test } from 'node:test'
 import { runTurn } from '../src/main/agent.ts'
@@ -20,6 +19,7 @@ import { ToolRegistry, registerBuiltinTools } from '../src/main/tools.ts'
 import type { AgentEvent, ChatMessage } from '../src/shared/types.ts'
 import { startFakeChatGpt } from './fake-chatgpt.ts'
 import type { FakeChatGpt } from './fake-chatgpt.ts'
+import { tempFolder } from './temp-folders.ts'
 
 const hostId = newHostId()
 
@@ -349,7 +349,7 @@ test('what goes to the sign-in service goes nowhere else, and nothing from elsew
 
 /** Runs one turn with the built-in tools in a folder that holds note.txt, and reports what happened. */
 async function turn(conn: Connection, messages: ChatMessage[], onFastRefused?: () => void) {
-  const workspace = await mkdtemp(path.join(os.tmpdir(), 'starbench-chatgpt-'))
+  const workspace = await tempFolder('starbench-chatgpt-')
   await writeFile(path.join(workspace, 'note.txt'), 'the magic word is plover')
   const tools = new ToolRegistry()
   registerBuiltinTools(tools)

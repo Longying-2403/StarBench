@@ -1,7 +1,8 @@
 // Run with: node --test test/page-guard.test.ts
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { mayGrant, mayNavigate } from '../src/main/page-guard.ts'
+import { guardSession, mayGrant, mayNavigate } from '../src/main/page-guard.ts'
+import type { PermissionSession } from '../src/main/page-guard.ts'
 
 test('the packaged page goes nowhere, whatever the address', () => {
   // To a page that is a file, each of these has the same origin as itself.
@@ -31,5 +32,27 @@ test('of what a browser asks permission for, the page has the clipboard and noth
   assert.equal(mayGrant('clipboard-sanitized-write'), true)
   for (const permission of ['clipboard-read', 'media', 'display-capture', 'geolocation', 'notifications', 'openExternal', 'fullscreen', 'pointerLock', 'unknown']) {
     assert.equal(mayGrant(permission), false, permission)
+  }
+})
+
+test('a guarded session answers checks as it answers requests: the clipboard for the copy buttons, nothing else (E10)', () => {
+  let request: Parameters<PermissionSession['setPermissionRequestHandler']>[0] | undefined
+  let check: Parameters<PermissionSession['setPermissionCheckHandler']>[0] | undefined
+  guardSession({
+    setPermissionRequestHandler: (handler) => (request = handler),
+    setPermissionCheckHandler: (handler) => (check = handler)
+  })
+  assert.ok(request && check, 'both handlers are set')
+  const granted = (permission: string): boolean => {
+    let answer: boolean | undefined
+    request?.(null, permission, (given) => (answer = given))
+    return answer === true
+  }
+  assert.equal(check(null, 'clipboard-sanitized-write'), true)
+  assert.equal(granted('clipboard-sanitized-write'), true)
+  // Fonts are listed after a check alone; devices are asked for after one.
+  for (const permission of ['local-fonts', 'hid', 'serial', 'usb', 'clipboard-read', 'media', 'geolocation', 'notifications', 'openExternal', 'fullscreen', 'window-management', 'unknown']) {
+    assert.equal(check(null, permission), false, permission)
+    assert.equal(granted(permission), false, permission)
   }
 })

@@ -5,7 +5,6 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
 import type { FileHandle } from 'node:fs/promises'
-import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 import type { TestContext } from 'node:test'
@@ -15,13 +14,14 @@ import { hold } from './hold.ts'
 import { clear, dropLink, linkKinds } from './links.ts'
 import { UNREADABLE, putNamed, withHalf } from './odd-names.ts'
 import { listen } from './pipe.ts'
+import { tempFolder } from './temp-folders.ts'
 
 const windows = process.platform === 'win32'
 const none: ReadonlySet<string> = new Set()
 
 /** A folder for a test, and what makes a file in it. */
 async function scratch(t: TestContext): Promise<{ root: string; folder: string; put(...names: (string | Buffer)[]): Promise<void>; missed(passed?: ReadonlySet<string>): Promise<string[]> }> {
-  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'starbench missed ')))
+  const root = await fs.realpath(await tempFolder('starbench missed '))
   t.after(() => clear(root))
   const folder = path.join(root, 'folder')
   await fs.mkdir(folder)

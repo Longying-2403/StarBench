@@ -9,6 +9,7 @@ import { fetchModelInfo, listModels } from '../models.ts'
 import { DocumentsRefused, ImagesRefused, carriesDocuments, carriesImages, imageUrl, pdfUrl, refusesDocuments, refusesImages, userDocuments, userImages } from './attachments.ts'
 import { refusesEffort } from './effort.ts'
 import { newReply, replayOf, userText, withSearchNote, withToolResults } from './history.ts'
+import { openaiClient } from './sdk-clients.ts'
 import { hiding, tellable } from './secrets.ts'
 import { ThinkTags } from './think-tags.ts'
 import type { Split } from './think-tags.ts'
@@ -355,8 +356,7 @@ export const chatAdapter: ProviderAdapter = {
     let streaming = false
     /** What a request for a stream was answered with, where that does not say it is one (`jsonOf`). */
     let inOnePiece: Promise<unknown> | undefined
-    const client = new OpenAI({
-      fetchOptions: { redirect: 'manual' },
+    const client = openaiClient({
       apiKey: connection.apiKey,
       baseURL: connection.baseURL,
       fetch: async (input, init) => {

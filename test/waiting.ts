@@ -3,10 +3,10 @@
 // test to end where what it waits for never comes, and is far from how long that usually takes.
 
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
-import os from 'node:os'
+import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import type { TestContext } from 'node:test'
+import { tempFolder } from './temp-folders.ts'
 
 /** As long as anything is waited for. What must not be waited for goes on for a lot longer. */
 export const WAITED_MS = 60_000
@@ -45,8 +45,8 @@ export async function over<T>(work: Promise<T>): Promise<T> {
  * can be that of another program by then.
  */
 export async function longProgram(t: TestContext): Promise<{ code: string; number(): Promise<number> }> {
-  const dir = await mkdtemp(path.join(os.tmpdir(), 'starbench number '))
-  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }))
+  // Gone as soon as the test is over, and with it the file: that ends the program.
+  const dir = await tempFolder('starbench number ', t)
   const file = path.join(dir, 'number.txt')
   const name = JSON.stringify(file)
   return {

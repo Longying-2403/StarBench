@@ -8,7 +8,7 @@ import { syncBuiltinESMExports } from 'node:module'
 import path from 'node:path'
 import { test } from 'node:test'
 import { ToolRegistry } from '../src/main/tools.ts'
-import { worktreeTools } from '../src/main/worktree-tools.ts'
+import { elsewhereText, mergeText, stoppedText, updateText, worktreeTools } from '../src/main/worktree-tools.ts'
 import { Worktrees } from '../src/main/worktrees.ts'
 import type { Merged } from '../src/shared/worktree.ts'
 import { GOES_ON_MS, until } from './waiting.ts'
@@ -195,6 +195,210 @@ test('the work of a worktree comes into the main folder by moving it forward, an
   s.raw(s.repo, 'commit', '-q', '-m', 'c')
   assert.deepEqual(await s.worktrees.undo(s.repo, merged), { kind: 'moved' })
   assert.equal(await exists(path.join(s.repo, 'b.txt')), true)
+})
+
+test('a worktree that the person moved to another git branch is not committed in, brought up to date or merged, and that is said', withGit, async (t) => {
+  const s = await scratch(t)
+  const info = await worktree(s, 'one')
+  const folder = s.worktrees.folderOf(info)
+  const own = 'starbench/one'
+  const at = (dir: string, what = 'HEAD'): string => s.raw(dir, 'rev-parse', what).trim()
+  await s.put(folder, 'own.txt', 'of its own branch\n')
+  assert.equal((await s.worktrees.commit(info, 'own')).files, 1)
+  const ownTip = at(folder)
+  // The person switches it to a branch of theirs, commits there, and leaves a file that is not committed.
+  s.raw(folder, 'switch', '-q', '-c', 'mine')
+  await s.put(folder, 'mine.txt', 'not for the main folder\n')
+  s.raw(folder, 'add', '.')
+  s.raw(folder, 'commit', '-q', '-m', 'mine')
+  await s.put(folder, 'loose.txt', 'not committed\n')
+  const [main, mine] = [at(s.repo), at(folder)]
+  // Its state is counted by its own branch, as ever: one commit, and none of what the other branch has.
+  const state = await s.worktrees.state(info)
+  assert.deepEqual([state.ahead, state.at, state.files.map((file) => file.path)], [1, mine, ['loose.txt', 'own.txt']])
+
+  const elsewhere = { kind: 'elsewhere', branch: 'mine', own }
+  assert.deepEqual(await s.worktrees.merge(info, 'unused'), elsewhere)
+  assert.deepEqual(await s.worktrees.merge(info, 'unused', undefined, mine), elsewhere, 'also where the page showed it at this commit')
+  // And where it showed it at another: shown again, it would look no other than it does, so that is what is said.
+  assert.deepEqual(await s.worktrees.merge(info, 'unused', undefined, ownTip), elsewhere)
+  assert.deepEqual(await s.worktrees.update(info), elsewhere)
+  assert.deepEqual(await s.worktrees.commit(info, 'unused'), { commit: null, files: 0, unfinished: [], undecided: [], elsewhere })
+  // Nothing was committed on either branch, and nothing came into the main folder.
+  assert.deepEqual([at(s.repo), at(folder), at(folder, 'mine'), at(folder, own), s.raw(folder, 'status', '--porcelain').trim()], [main, mine, mine, ownTip, '?? loose.txt'])
+  assert.equal(await exists(path.join(s.repo, 'own.txt')), false)
+  // The same with commits of the main folder to bring in: they would be merged into the branch of the person.
+  await s.put(s.repo, 'main.txt', 'of the main folder\n')
+  s.raw(s.repo, 'add', '.')
+  s.raw(s.repo, 'commit', '-q', '-m', 'main moves on')
+  s.raw(folder, 'stash', '-q', '-u')
+  assert.deepEqual(await s.worktrees.update(info), elsewhere)
+  assert.deepEqual([at(folder), at(folder, 'mine')], [mine, mine])
+  s.raw(folder, 'stash', 'pop', '-q')
+
+  // A model is told so in words, and not to switch the branch by itself.
+  for (const said of [mergeText({ kind: 'elsewhere', branch: 'mine', own }), updateText({ kind: 'elsewhere', branch: 'mine', own }), elsewhereText({ branch: 'mine', own })]) {
+    assert.match(said, /This worktree is on the git branch mine, and not on its own branch, starbench\/one\. The user moved it there\..* Tell the user, and do not switch the branch yourself/)
+  }
+  assert.match(mergeText({ kind: 'elsewhere', branch: null, own }), /^Not merged, and nothing was changed or committed\. This worktree is on no git branch \(a detached HEAD\)/)
+  assert.match(mergeText({ kind: 'moved' }), /^Not merged: the worktree is not where it was a moment ago\..* Look at it again with worktree_status, then merge\.$/)
+
+  // Back on its own branch it is merged: what is not committed with it, and nothing of the other branch.
+  s.raw(folder, 'switch', '-q', own)
+  const merged = await s.worktrees.merge(info, 'the rest', undefined, ownTip)
+  assert.equal(merged.kind, 'merged')
+  if (merged.kind !== 'merged') return
+  assert.deepEqual(merged.files.map((file) => file.path), ['loose.txt', 'own.txt'])
+  assert.deepEqual([await exists(path.join(s.repo, 'mine.txt')), at(folder, 'mine'), at(s.repo) === at(folder)], [false, mine, true])
+})
+
+test('a worktree on no git branch is merged only where that brings what its state counts', withGit, async (t) => {
+  const s = await scratch(t)
+  const info = await worktree(s, 'one')
+  const folder = s.worktrees.folderOf(info)
+  const own = 'starbench/one'
+  const at = (dir: string, what = 'HEAD'): string => s.raw(dir, 'rev-parse', what).trim()
+  const none = { kind: 'elsewhere', branch: null, own }
+  for (const name of ['one.txt', 'two.txt']) {
+    await s.put(folder, name, `${name}\n`)
+    assert.equal((await s.worktrees.commit(info, name)).files, 1)
+  }
+  const main = at(s.repo)
+
+  // Back at an earlier commit of its own branch: less would come over than is shown.
+  s.raw(folder, 'switch', '-q', '--detach', 'HEAD~1')
+  assert.equal((await s.worktrees.state(info)).ahead, 2)
+  assert.deepEqual(await s.worktrees.merge(info, 'unused'), none)
+  // Nor is anything committed there, or brought in: it would lie on top of what is not shown.
+  await s.put(folder, 'loose.txt', 'not committed\n')
+  const there = at(folder)
+  assert.deepEqual(await s.worktrees.commit(info, 'unused'), { commit: null, files: 0, unfinished: [], undecided: [], elsewhere: none })
+  assert.deepEqual(await s.worktrees.update(info), none)
+  assert.deepEqual([at(folder), s.raw(folder, 'status', '--porcelain').trim()], [there, '?? loose.txt'])
+  await fs.rm(path.join(folder, 'loose.txt'))
+
+  // At what another branch has, on top of all of its own: that would come over, and is not shown.
+  s.raw(folder, 'switch', '-q', '-c', 'theirs', own)
+  await s.put(folder, 'theirs.txt', 'theirs\n')
+  s.raw(folder, 'add', '.')
+  s.raw(folder, 'commit', '-q', '-m', 'theirs')
+  s.raw(folder, 'switch', '-q', '--detach', 'theirs')
+  assert.equal((await s.worktrees.state(info)).ahead, 2)
+  assert.deepEqual(await s.worktrees.merge(info, 'unused'), none)
+  assert.deepEqual([at(s.repo), await exists(path.join(s.repo, 'one.txt'))], [main, false])
+
+  // On top of its own branch with commits that nothing else has: those its state counts, and it is merged, with what is not committed.
+  s.raw(folder, 'switch', '-q', '--detach', own)
+  await s.put(folder, 'three.txt', 'three\n')
+  s.raw(folder, 'add', '.')
+  s.raw(folder, 'commit', '-q', '-m', 'three')
+  await s.put(folder, 'four.txt', 'four\n')
+  const state = await s.worktrees.state(info)
+  assert.deepEqual([state.ahead, state.uncommitted, state.at], [3, 1, at(folder)])
+  const merged = await s.worktrees.merge(info, 'four', undefined, state.at ?? '')
+  assert.equal(merged.kind, 'merged')
+  if (merged.kind !== 'merged') return
+  assert.deepEqual([merged.commits, merged.files.map((file) => file.path)], [4, ['four.txt', 'one.txt', 'three.txt', 'two.txt']])
+  assert.deepEqual([at(s.repo) === at(folder), await exists(path.join(s.repo, 'theirs.txt'))], [true, false])
+})
+
+test('a merge the person asks for is made only while the worktree is at the commit it was shown at', withGit, async (t) => {
+  const s = await scratch(t)
+  const info = await worktree(s, 'one')
+  const folder = s.worktrees.folderOf(info)
+  const at = (dir: string): string => s.raw(dir, 'rev-parse', 'HEAD').trim()
+  await s.put(folder, 'a.txt', 'AAA\nshown\n')
+  assert.equal((await s.worktrees.commit(info, 'shown')).files, 1)
+  const shown = await s.worktrees.state(info)
+  assert.equal(shown.at, at(folder))
+  // Another program commits there before the person presses.
+  await s.put(folder, 'later.txt', 'not shown\n')
+  s.raw(folder, 'add', '.')
+  s.raw(folder, 'commit', '-q', '-m', 'later')
+  const main = at(s.repo)
+  assert.deepEqual(await s.worktrees.merge(info, 'unused', undefined, shown.at ?? ''), { kind: 'moved' })
+  // A page that names no commit has shown none.
+  assert.deepEqual(await s.worktrees.merge(info, 'unused', undefined, ''), { kind: 'moved' })
+  assert.deepEqual([at(s.repo), await exists(path.join(s.repo, 'later.txt'))], [main, false])
+
+  // It is looked at again once what was changed is committed. Here another program commits just before that: the commit lies on top of that one.
+  await s.put(folder, 'loose.txt', 'not committed\n')
+  const inner = s.worktrees as unknown as { commitNow(...args: unknown[]): Promise<unknown> }
+  const real = inner.commitNow.bind(s.worktrees)
+  inner.commitNow = async (...args) => {
+    await s.put(folder, 'between.txt', 'not shown either\n')
+    s.raw(folder, 'add', 'between.txt')
+    s.raw(folder, 'commit', '-q', '-m', 'between')
+    return real(...args)
+  }
+  assert.deepEqual(await s.worktrees.merge(info, 'the rest', undefined, at(folder)), { kind: 'moved' })
+  assert.deepEqual([at(s.repo), s.raw(folder, 'log', '-2', '--format=%s').trim().split('\n')], [main, ['the rest', 'between']])
+  // And here it is moved to another branch just after.
+  await s.put(folder, 'loose2.txt', 'not committed\n')
+  inner.commitNow = async (...args) => {
+    const done = await real(...args)
+    s.raw(folder, 'switch', '-q', '-c', 'aside')
+    return done
+  }
+  assert.deepEqual(await s.worktrees.merge(info, 'the rest of it', undefined, at(folder)), { kind: 'moved' })
+  assert.equal(at(s.repo), main)
+  delete (inner as { commitNow?: unknown }).commitNow
+  s.raw(folder, 'switch', '-q', 'starbench/one')
+
+  // Shown as it is now, it is merged. What is not committed does not move it: the merge commits that.
+  await s.put(folder, 'more.txt', 'not committed either\n')
+  const now = await s.worktrees.state(info)
+  const merged = await s.worktrees.merge(info, 'more', undefined, now.at ?? '')
+  assert.equal(merged.kind, 'merged')
+  if (merged.kind !== 'merged') return
+  assert.deepEqual([merged.commits, merged.after === at(folder), merged.after === at(s.repo)], [Number(s.raw(folder, 'rev-list', '--count', `${main}..HEAD`).trim()), true, true])
+  assert.equal(merged.commits, 6)
+})
+
+test('a merge that first brings in the commits of the main folder takes along nothing that another program commits just before', withGit, async (t) => {
+  const s = await scratch(t)
+  const info = await worktree(s, 'one')
+  const folder = s.worktrees.folderOf(info)
+  const at = (dir: string): string => s.raw(dir, 'rev-parse', 'HEAD').trim()
+  await s.put(folder, 'own.txt', 'of its own\n')
+  assert.equal((await s.worktrees.commit(info, 'own')).files, 1)
+  // The main folder moves on: its commits are brought into the worktree before the merge.
+  await s.put(s.repo, 'main.txt', 'of the main folder\n')
+  s.raw(s.repo, 'add', '.')
+  s.raw(s.repo, 'commit', '-q', '-m', 'main moves on')
+  const main = at(s.repo)
+  const shown = await s.worktrees.state(info)
+  assert.deepEqual([shown.ahead, shown.behind, shown.at], [1, 1, at(folder)])
+  const inner = s.worktrees as unknown as { updateNow(...args: unknown[]): Promise<unknown> }
+  const real = inner.updateNow.bind(s.worktrees)
+  inner.updateNow = async (...args) => {
+    await s.put(folder, 'between.txt', 'not shown\n')
+    s.raw(folder, 'add', 'between.txt')
+    s.raw(folder, 'commit', '-q', '-m', 'between')
+    return real(...args)
+  }
+  assert.deepEqual(await s.worktrees.merge(info, 'unused', undefined, shown.at ?? ''), { kind: 'moved' })
+  delete (inner as { updateNow?: unknown }).updateNow
+  // Nothing came into the main folder. The worktree has the commit of that program, and those of the main folder on top.
+  assert.deepEqual([at(s.repo), await exists(path.join(s.repo, 'between.txt')), await exists(path.join(s.repo, 'own.txt'))], [main, false, false])
+  assert.deepEqual(s.raw(folder, 'log', '-1', '--format=%P').trim().split(' ').length, 2)
+  assert.equal(await exists(path.join(folder, 'main.txt')), true)
+  // Shown as it is now, it is merged.
+  const now = await s.worktrees.state(info)
+  assert.deepEqual([now.behind, now.at], [0, at(folder)])
+  const merged = await s.worktrees.merge(info, 'unused', undefined, now.at ?? '')
+  assert.equal(merged.kind, 'merged')
+  assert.deepEqual([at(s.repo) === at(folder), await exists(path.join(s.repo, 'between.txt')), await exists(path.join(s.repo, 'own.txt'))], [true, true, true])
+})
+
+test('the page asks for a merge with the commit it shows the worktree at, and the main process goes by nothing else', async () => {
+  // Read from the code: these run in a window and behind it.
+  const read = async (file: string): Promise<string> => (await fs.readFile(path.resolve(file), 'utf8')).replace(/\r\n/g, '\n')
+  assert.ok((await read('src/renderer/src/App.tsx')).includes('const outcome = await worktreesApi.merge(id, treeState?.at ?? null)\n'))
+  assert.ok((await read('src/preload/index.ts')).includes("  merge: (sessionId, shown) => ipcRenderer.invoke('worktrees:merge', sessionId, shown),\n"))
+  const ipc = await read('src/main/worktree-ipc.ts')
+  assert.ok(ipc.includes("  ipc.handle('worktrees:merge', async (_e, sessionId: unknown, shown: unknown): Promise<MergeOutcome> => {\n"))
+  assert.ok(ipc.includes("undefined, typeof shown === 'string' ? shown : ''))\n"))
 })
 
 test('a merge that would write over what is not committed in the main folder changes nothing', withGit, async (t) => {
@@ -557,13 +761,17 @@ setTimeout(() => process.exit(1), ${GOES_ON_MS})
     }
   }
 
-  // Stopped before git is started, nothing is begun.
+  // Stopped before git is started, nothing is begun in the main folder. What was changed in the worktree was committed on the way
+  // there, and that is told with it: asked again, the merge goes on from that commit.
   stop = { when: 'before', turn: new AbortController() }
-  assert.equal(await merge(stop.turn), 'Error: Cancelled.')
+  const stopped = await merge(stop.turn)
+  assert.equal(stopped, stoppedText({ commit: s.raw(folder, 'rev-parse', 'HEAD').trim(), files: 2, updated: null }, info))
+  assert.match(stopped, /^Not merged: the call was stopped before the main folder was touched, and nothing was changed there\. What was changed in this worktree was committed as [0-9a-f]{10} \(2 file\(s\)\) on starbench\/one\. That stands\. Call worktree_merge again to merge into the main folder\.$/)
+  assert.equal(s.raw(folder, 'status', '--porcelain').trim(), '')
   assert.deepEqual([merges, told.length, await exists(waiting)], [1, 0, false])
   assert.deepEqual(await main(), [before, '', null, false])
 
-  // Stopped as soon as git has made the merge, it is told as made: nothing is asked of git after it.
+  // Stopped as soon as git has made the merge, it is told as made: what git is asked after it, of the files of the merge, hears no stop.
   stop = { when: 'after', turn: new AbortController() }
   assert.match(await merge(stop.turn), MERGED)
   assert.deepEqual([merges, stop.turn.signal.aborted], [2, true])

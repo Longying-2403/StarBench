@@ -7,17 +7,16 @@
 // main/store.ts, with a stand-in for what the store has of Electron); and what main/index.ts does
 // with what the page asks.
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { registerHooks } from 'node:module'
-import os from 'node:os'
 import path from 'node:path'
-import { after, test } from 'node:test'
+import { test } from 'node:test'
 import { CATEGORY_NAME_LIMIT, categoriesOf, categoryOf, cleanCategoryName, groupByCategory } from '../src/shared/archive-categories.ts'
 import type { SessionSummary } from '../src/shared/types.ts'
+import { tempFolderSync } from './temp-folders.ts'
 
-const base = mkdtempSync(path.join(os.tmpdir(), 'starbench-cat-'))
-after(() => rmSync(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }))
+const base = tempFolderSync('starbench-cat-')
 
 let userData = base
 Object.assign(globalThis, { archiveCategoriesTest: () => userData })
@@ -54,6 +53,16 @@ test('the name of a category is one line of whole text, and no longer than names
   assert.equal(cleanCategoryName('  已完成的\n项目\t '), '已完成的 项目')
   // What only steers a terminal is no part of a name. Written by their numbers, so that no editor makes something else of them.
   assert.equal(cleanCategoryName(`a${String.fromCharCode(0)}b${String.fromCharCode(27)}[31mc`), 'a b [31mc')
+  // What turns the direction of text around is no part of a name either: each of the twelve, by its number.
+  const turning = [0x61c, 0x200e, 0x200f, 0x202a, 0x202b, 0x202c, 0x202d, 0x202e, 0x2066, 0x2067, 0x2068, 0x2069]
+  for (const code of turning) assert.equal(cleanCategoryName(`ab${String.fromCodePoint(code)}cd`), 'abcd', code.toString(16))
+  assert.equal(cleanCategoryName(turning.map((code) => String.fromCodePoint(code)).join('')), '', 'with nothing else in it, it is no name')
+  // A name a file has kept with one of them is the name without it, wherever it is read.
+  assert.equal(categoryOf({ archived: true, archiveCategory: `${String.fromCodePoint(0x202e)}txt.exe` }), 'txt.exe')
+  // What joins characters into one stays: an emoji of several people is written with it, and so are some scripts.
+  const joined = [0x1f468, 0x200d, 0x1f469, 0x200d, 0x1f467].map((code) => String.fromCodePoint(code)).join('')
+  assert.equal(cleanCategoryName(joined), joined)
+  assert.equal(cleanCategoryName(`a${String.fromCodePoint(0x200c)}b`), `a${String.fromCodePoint(0x200c)}b`)
   // One spelling where Unicode has two for the same letter.
   assert.equal(cleanCategoryName('e' + String.fromCharCode(0x301)), String.fromCharCode(0xe9))
   // Half a character is none: it is the mark for what cannot be read.

@@ -6,7 +6,6 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
-import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 import type { TestContext } from 'node:test'
@@ -23,6 +22,7 @@ import { worktreeTools } from '../src/main/worktree-tools.ts'
 import type { PermissionMode } from '../src/shared/permissions.ts'
 import type { ChatMessage, PermissionDecision } from '../src/shared/types.ts'
 import { worktreeFolder } from '../src/shared/worktree.ts'
+import { tempFolder } from './temp-folders.ts'
 
 const windows = process.platform === 'win32'
 const windowsOnly = { skip: windows ? false : 'Windows only' }
@@ -48,8 +48,7 @@ interface Scene {
 }
 
 async function scene(t: TestContext): Promise<Scene> {
-  const base = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'starbench held ')))
-  t.after(() => fs.rm(base, { recursive: true, force: true }))
+  const base = await fs.realpath(await tempFolder('starbench held ', t))
   const app = path.join(base, 'repo', 'packages', 'app')
   const outside = path.join(base, 'outside')
   for (const dir of [app, path.join(outside, 'app')]) await fs.mkdir(dir, { recursive: true })

@@ -14,12 +14,16 @@ export const CATEGORY_NAME_LIMIT = 40
 
 /**
  * A name for a category as it is kept: on one line, without space around it, without characters
- * that only steer a terminal, spelled one way where Unicode has two for the same letters, and no
- * longer than names may be. Empty when nothing is left, and for what is no text.
+ * that only steer a terminal, without the ones that turn the direction of text around (with
+ * those, a name shows as letters in another order than it has), spelled one way where Unicode has
+ * two for the same letters, and no longer than names may be. Empty when nothing is left, and for
+ * what is no text. What joins several characters into one stays: an emoji can be written with it.
+ * A name that a file holds is read through this as well (`categoryOf`), so one kept before the
+ * direction marks were taken out reads without them everywhere, and can be renamed like any other.
  */
 export function cleanCategoryName(name: unknown): string {
   if (typeof name !== 'string') return ''
-  const plain = whole(name).normalize('NFC').replace(/\p{Cc}+/gu, ' ').replace(/\s+/g, ' ').trim()
+  const plain = whole(name).normalize('NFC').replace(/\p{Bidi_Control}+/gu, '').replace(/\p{Cc}+/gu, ' ').replace(/\s+/g, ' ').trim()
   return cutAt(plain, CATEGORY_NAME_LIMIT).trim()
 }
 

@@ -17,14 +17,14 @@ import { follow, hostOf, leadsThere, leadsTo, linksLeadTo, samePlace, staysWith,
 import * as model from '../src/main/settings-model.ts'
 import type { StoredSettings } from '../src/main/settings-model.ts'
 import { worktreeFolder } from '../src/shared/worktree.ts'
+import { tempFolder } from './temp-folders.ts'
 
 const windows = process.platform === 'win32'
 const windowsOnly = { skip: windows ? false : 'Windows only' }
 
 /** A folder for a test, by where it really is, and gone again after it. */
 async function scratch(t: TestContext): Promise<string> {
-  const base = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'starbench trust ')))
-  t.after(() => fs.rm(base, { recursive: true, force: true }))
+  const base = await fs.realpath(await tempFolder('starbench trust ', t))
   return base
 }
 

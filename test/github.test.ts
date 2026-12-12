@@ -4,7 +4,6 @@
 
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
-import os from 'node:os'
 import path from 'node:path'
 import { after, test } from 'node:test'
 import { githubRepoOf } from '../src/main/github.ts'
@@ -12,6 +11,7 @@ import * as model from '../src/main/settings-model.ts'
 import { commitAddress, githubCommit, githubRefs, isCommitHash, linkGitHubRefs, onGitHub, originRepo, repoOfRemote } from '../src/shared/github.ts'
 import type { GitHubRepo, MarkdownNode } from '../src/shared/github.ts'
 import { isSite, webPlace } from '../src/shared/links.ts'
+import { tempFolder } from './temp-folders.ts'
 
 const REPO: GitHubRepo = { owner: 'Longying-2403', name: 'StarBench' }
 const HOME = 'https://github.com/Longying-2403/StarBench'
@@ -234,8 +234,7 @@ test('in a Markdown text the words become links; what is a link or code already 
   assert.deepEqual(plain, tree())
 })
 
-const scratch = fs.mkdtemp(path.join(os.tmpdir(), 'starbench-github-'))
-after(async () => fs.rm(await scratch, { recursive: true, force: true }))
+const scratch = tempFolder('starbench-github-')
 
 test('the repository of a folder is read from the settings of its clone, also in a worktree, and nothing is read that is none', async () => {
   const root = await scratch

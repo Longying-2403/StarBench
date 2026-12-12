@@ -1,22 +1,21 @@
 // Run with: node --test test/search-worker.test.ts
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { lstat, mkdir, mkdtemp, readdir, rm, symlink, writeFile } from 'node:fs/promises'
-import os from 'node:os'
+import { lstat, mkdir, readdir, rm, symlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { test } from 'node:test'
 import type { TestContext } from 'node:test'
 import { isWhole } from '../src/shared/well-formed.ts'
 import { gitEnv, gitProgram } from '../src/main/git.ts'
 import { ToolRegistry, registerBuiltinTools, searchInWorker } from '../src/main/tools.ts'
+import { tempFolder } from './temp-folders.ts'
 
 const program = gitProgram()
 /** Three marks for what cannot be read (U+FFFD): what Node tells for three bytes that are no text. */
 const told = String.fromCharCode(0xfffd).repeat(3)
 
 async function folder(t: TestContext): Promise<string> {
-  const dir = await mkdtemp(path.join(os.tmpdir(), 'starbench search '))
-  t.after(() => rm(dir, { recursive: true, force: true }))
+  const dir = await tempFolder('starbench search ', t)
   return dir
 }
 

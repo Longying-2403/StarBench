@@ -48,6 +48,34 @@
   --app-mono: 'Cascadia Code', Consolas, 'SF Mono', Menlo, 'Noto Sans TC', 'Noto Sans SC', 'Microsoft JhengHei UI', 'Microsoft JhengHei', 'Microsoft YaHei', monospace;
 }
 
+/* With the interface in English (D28): Noto Sans SC draws the curly quotes and the apostrophe
+   (‘ ’ “ ”) as Chinese punctuation, a whole square wide, and "worktree’s" came apart. In English
+   they are drawn by Segoe UI, which every Windows has, whatever font was chosen for the rest; every
+   other letter is drawn as before. In Chinese they stay as Chinese writes them. A computer without
+   Segoe UI draws them as before. */
+@font-face {
+  font-family: 'StarBench Quotes';
+  src: local('Segoe UI'), local('SegoeUI');
+  font-weight: 100 500;
+  unicode-range: U+2018-201F;
+}
+@font-face {
+  font-family: 'StarBench Quotes';
+  src: local('Segoe UI Semibold'), local('SegoeUI-Semibold');
+  font-weight: 600;
+  unicode-range: U+2018-201F;
+}
+@font-face {
+  font-family: 'StarBench Quotes';
+  src: local('Segoe UI Bold'), local('SegoeUI-Bold');
+  font-weight: 700 900;
+  unicode-range: U+2018-201F;
+}
+:root:lang(en) {
+  --app-font: 'StarBench Quotes', 'Noto Sans SC', 'Noto Sans TC', 'Segoe UI', 'Microsoft YaHei', system-ui, sans-serif;
+  font-family: 'StarBench Quotes', var(--ui-font);
+}
+
 @media (prefers-color-scheme: light) {
   :root {
     color-scheme: light;
@@ -1066,6 +1094,10 @@ body {
   flex: 1;
   overflow-y: auto;
   padding: 20px max(16px, calc((100% - 820px) / 2));
+  /* Room for the notices on show, measured as they come and go (Toasts.tsx, D27): a short conversation
+     begins below them, and in a long one each line can be scrolled out from under them. A click just
+     after the room changed is not taken there: what lay under the pointer may have moved. */
+  padding-top: max(20px, var(--notices-room, 0px));
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -1497,6 +1529,39 @@ body {
 .code-copy:hover {
   background: var(--border);
   color: var(--text);
+}
+/* Beside 复制, where the code holds characters that do not show (D24): how many. They are copied as they are. */
+.code-hidden {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--warn);
+  white-space: nowrap;
+}
+.code-hidden svg {
+  flex-shrink: 0;
+  width: 13px;
+  height: 13px;
+}
+/* A character of an answer that would not show (D24), in its words or its code: its code point in a
+   red frame in front of it, as a tool call shows it (Shown.tsx). The character stays in the text, so
+   that what is copied is what the answer said; the frame is isolated, so that a mark which turns the
+   direction of text around turns nothing after it. */
+.hidden-char {
+  unicode-bidi: isolate;
+  margin: 0 1px;
+  padding: 0 2px;
+  border: 1px solid var(--danger);
+  border-radius: 3px;
+  color: var(--danger);
+  font-size: 0.85em;
+  white-space: nowrap;
+}
+.hidden-char::before {
+  content: attr(data-hidden);
 }
 .code-copy svg {
   width: 13px;
@@ -3699,9 +3764,19 @@ a.btn {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  width: min(320px, calc(100vw - 24px));
+  /* The room there is for them: the conversation's column, between the sidebar and an open plugin panel. */
+  --toast-room: calc(100vw - var(--sidebar) - var(--plugin-panel, 0px));
+  /* Wide enough that a sentence or two takes few lines, where the column has the room. In a
+     narrow column they give way, down to the 320px they used to be, so that what stands at the
+     column's top left (the way back from a page) stays in reach. And they are never wider than
+     the column: they hang from its right edge, and the sidebar stays clear of them too. */
+  width: min(480px, max(320px, var(--toast-room) - 200px), var(--toast-room) - 24px);
   /* Only the notices themselves take the pointer; what lies between and beside them stays usable. */
   pointer-events: none;
+  /* A notice comes in from the right edge of the conversation's column and goes out to it. It is
+     cut off there, so that on its way it does not lie over a plugin panel's column either. On
+     the other sides the notices' shadows keep their room. */
+  clip-path: inset(-48px -12px -48px -48px);
 }
 .toast {
   /* The colour of its kind: the band down its side, and its time running out. */
@@ -3719,7 +3794,8 @@ a.btn {
   overflow: hidden;
   pointer-events: auto;
   font-size: 13px;
-  animation: toast-in 160ms ease-out;
+  /* It comes in from the right, to where it stands. How long that takes is set where it is drawn (Toasts.tsx). */
+  animation: toast-in cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 .toast-success {
   --toast: var(--ok);
@@ -3796,7 +3872,39 @@ a.btn {
 @keyframes toast-in {
   from {
     opacity: 0;
-    transform: translateY(-6px);
+    transform: translateX(calc(100% + 12px));
+  }
+}
+/* One that has gone is drawn a moment longer (DrawnToasts in shared/toasts.ts): it slides away to
+   the right, the way it came, whether its time was up or it was closed. Then the room it took
+   closes up, so that the notices below it move up and do not jump. Nothing in it can be pressed.
+   How long the two steps take is set where it is drawn (Toasts.tsx), which is also what stops drawing it. */
+.toast[data-leaving] {
+  pointer-events: none;
+  /* Lets its height run from what its words take down to nothing. */
+  interpolate-size: allow-keywords;
+  animation-name: toast-out, toast-close;
+  animation-timing-function: ease-in, ease-out;
+  animation-fill-mode: forwards;
+}
+.toast[data-leaving] .toast-bar {
+  animation-play-state: paused;
+}
+@keyframes toast-out {
+  to {
+    opacity: 0;
+    transform: translateX(calc(100% + 12px));
+  }
+}
+@keyframes toast-close {
+  to {
+    height: 0;
+    padding-top: 0;
+    padding-bottom: 0;
+    border-top-width: 0;
+    border-bottom-width: 0;
+    /* The gap that stood between it and the next one. */
+    margin-bottom: -8px;
   }
 }
 /* In a narrow window a plugin panel lies over the conversation: the notices keep below its head, where the way to close it is. */
@@ -3813,6 +3921,10 @@ a.btn {
   }
   /* The notice still goes when its time is up; the time is just not drawn. */
   .toast-bar {
+    display: none;
+  }
+  /* And one that has gone is gone at once. */
+  .toast[data-leaving] {
     display: none;
   }
 }
@@ -4022,6 +4134,15 @@ a.btn {
 .attach-place.attach-text svg {
   color: var(--warn);
 }
+/* A picture of a sent message whose file could not be read as the conversation was opened (D15):
+   its name, a dashed frame and the triangle, where the picture would be. Its tip says why. */
+.attach-unread {
+  border-style: dashed;
+  color: var(--muted);
+}
+.attach-unread.attach-text svg {
+  color: var(--warn);
+}
 .attach-name {
   max-width: 16em;
   overflow: hidden;
@@ -4156,6 +4277,53 @@ a.btn {
   line-height: 1.5;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+/* A text file that a link in an answer names at a line of it (FileAtLine.tsx, D11): the number of
+   each line beside it, kept in sight as the lines scroll sideways, and the line meant marked. No line
+   is broken, so that each is one line high. */
+.viewer-line {
+  flex-shrink: 0;
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.viewer-file {
+  display: flex;
+  width: min(1000px, calc(100vw - 72px));
+  max-height: calc(100vh - 110px);
+  overflow: auto;
+  border-radius: 6px;
+  background: var(--raised);
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.viewer-numbers {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  flex-shrink: 0;
+  margin: 0;
+  padding: 10px 8px 10px 12px;
+  border-right: 1px solid var(--border);
+  background: var(--raised);
+  color: var(--muted);
+  text-align: right;
+  user-select: none;
+}
+.viewer-code {
+  position: relative;
+  flex: 1;
+  margin: 0;
+  padding: 10px 12px;
+  white-space: pre;
+}
+.viewer-mark {
+  position: absolute;
+  left: 0;
+  right: 0;
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  pointer-events: none;
 }
 /* Files held over the box, about to be dropped on it. */
 .composer[data-dropping] {
@@ -5452,4 +5620,106 @@ a.btn {
 }
 .mcp-raw-link:hover {
   color: var(--text);
+}
+/* The connectors' tab (ConnectorsPanel.tsx). Its rows and forms are those of the MCP servers; a row is not pressed, though: it has nothing to unfold. */
+.conn-main {
+  cursor: default;
+}
+.conn-mark {
+  display: inline-flex;
+  align-items: center;
+  margin-right: 8px;
+  vertical-align: -3px;
+}
+.conn-mark svg {
+  width: 16px;
+  height: 16px;
+}
+/* A step of a form: what to press, and under it what to do there. */
+.conn-step {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+/* The way to the service's own page: a link that looks like the buttons beside it. */
+a.conn-open {
+  display: inline-block;
+  text-decoration: none;
+}
+.conn-account {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+/* That a token is kept: one box, as wide as what it says, in whatever language. */
+.mcp-secrets.conn-kept {
+  align-items: flex-start;
+}
+.conn-kept .mcp-kept {
+  white-space: nowrap;
+}
+/* The tools of a connector, inside its form: the chips of a server's row, without that row's indent. */
+.mcp-tools.conn-tools {
+  padding: 0;
+}
+.conn-note {
+  margin: 4px 0 0;
+}
+/* The question before 完全权限 (FullAccessAsk.tsx): what the model then does without asking, each with its mark, and what can come of it. */
+.full-ask h2 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.full-ask h2 svg {
+  flex: none;
+  color: var(--danger);
+}
+.full-ask p {
+  font-size: 13px;
+  line-height: 1.6;
+}
+.full-ask-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 6px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  list-style: none;
+}
+.full-ask-list li {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 8px 6px;
+}
+.full-ask-list li + li {
+  border-top: 1px solid var(--border);
+}
+.full-ask-list svg {
+  flex: none;
+  margin-top: 2px;
+  color: var(--muted);
+}
+.full-ask-list li > span {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.full-ask-list li > span > span {
+  color: var(--muted);
+}
+.full-ask-risk {
+  color: var(--text);
+}
+/* The yes is red, like the mode it puts on; it stands after the no, which has the keyboard. */
+.btn.full-ask-yes {
+  border-color: var(--danger);
+  color: var(--danger);
 }

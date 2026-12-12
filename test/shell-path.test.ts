@@ -6,7 +6,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import fs from 'node:fs/promises'
-import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 import type { TestContext } from 'node:test'
@@ -14,6 +13,7 @@ import { strays } from '../src/main/shell-path.ts'
 import { ToolRegistry, registerBuiltinTools, wholePath } from '../src/main/tools.ts'
 import { findNamed, howToOpen, openNamed, readImage } from '../src/main/workspace-files.ts'
 import type { Shell } from '../src/main/workspace-files.ts'
+import { tempFolder } from './temp-folders.ts'
 
 const windows = process.platform === 'win32'
 const windowsOnly = { skip: windows ? false : 'Windows only' }
@@ -24,8 +24,7 @@ const LINK = '{0AFACED1-E828-11D1-9187-B532F1E9575D}'
 
 /** A folder for a test, by where it really is, and gone again after it. */
 async function scratch(t: TestContext): Promise<string> {
-  const base = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'starbench shell ')))
-  t.after(() => fs.rm(base, { recursive: true, force: true }))
+  const base = await fs.realpath(await tempFolder('starbench shell ', t))
   return base
 }
 

@@ -195,7 +195,8 @@ test('where git is refused in the middle of a piece of work, nothing is lost, an
   assert.deepEqual(await others.merge(info, 'work'), { kind: 'conflict', files: ['a.txt'] })
 
   // Without a clash: before the main folder is moved, nothing is. Once it was moved, the merge is told as
-  // made, whatever git is refused for by then: nothing is asked of it any more. What was told takes it back.
+  // made, whatever git is refused for by then: it is only asked what the files of the merge are like, and that
+  // this could not be looked at is told with the merge, in both ways. What was told takes it back.
   s.raw(s.repo, 'reset', '-q', '--hard', 'HEAD~1')
   const was = s.raw(s.repo, 'rev-parse', 'HEAD').trim()
   await assert.rejects(at('merge --ff-only', 'before').merge(info, 'work'), odd)
@@ -208,6 +209,10 @@ test('where git is refused in the middle of a piece of work, nothing is lost, an
   assert.equal(made.kind, 'merged')
   if (made.kind !== 'merged') return
   assert.deepEqual([made.before, made.after, made.target, made.commits], [was, after, 'main', 2])
+  assert.equal(made.left, undefined)
+  assert.match(made.unchecked?.said ?? '', /core\.unsetenvvars is among the settings/)
+  assert.doesNotMatch(made.unchecked?.said ?? '', /\p{Script=Han}/u)
+  assert.match(made.unchecked?.told ?? '', /\p{Script=Han}/u)
   assert.deepEqual(await others.merge(info, 'work'), { kind: 'nothing' })
   await assert.rejects(at('reset', 'before').undo(s.repo, made), odd)
   await settle()
@@ -236,7 +241,8 @@ test('what a worktree changed is told, committed or not, and so is how far the t
   const s = await scratch(t)
   const info = await s.worktrees.create(s.repo, 'one')
   const folder = s.worktrees.folderOf(info)
-  assert.deepEqual(await s.worktrees.state(info), { gone: false, uncommitted: 0, ahead: 0, behind: 0, files: [], target: 'main', conflicts: [] })
+  // It tells the commit the worktree is at: a merge that the person asks for goes with it.
+  assert.deepEqual(await s.worktrees.state(info), { gone: false, uncommitted: 0, ahead: 0, behind: 0, files: [], target: 'main', conflicts: [], at: s.raw(folder, 'rev-parse', 'HEAD').trim() })
   assert.deepEqual(await s.worktrees.commit(info, 'nothing'), { commit: null, files: 0, unfinished: [], undecided: [] })
 
   await s.put(folder, 'a.txt', 'AAA\nmore\n')

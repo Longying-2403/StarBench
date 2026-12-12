@@ -174,6 +174,61 @@ test('no worktree is made where git cannot be told to leave the folder of the ap
   await nothing()
 })
 
+test('nothing is added to a file of git\'s that has another name as well: it would be added to under that name too', withGit, async (t) => {
+  const s = await scratch(t)
+  const { app, outside } = await places(s)
+  const file = path.join(s.repo, '.git', 'info', 'exclude')
+  const other = path.join(outside, 'the rules of somebody')
+  await fs.rm(file, { force: true })
+  await fs.writeFile(other, '*.log\n')
+  // One file under two names. Not every drive has that.
+  if (await fs.link(other, file).then(() => false, () => true)) return t.skip('no hard links on this drive')
+  assert.equal((await fs.stat(file)).nlink, 2)
+  const byNames = explained(/^The worktree was not made: .*exclude has another name as well \(a hard link\)\. The line \/\.starbench\/ has to be in it, .* Add that line to the file yourself, and try again\.$/)
+  await assert.rejects(s.worktrees.create(s.repo, 'one'), byNames)
+  assert.equal(await fs.readFile(other, 'utf8'), '*.log\n')
+  assert.equal(await exists(app), false)
+  assert.equal(appBranches(s), '')
+  // Where it says it already, nothing is to be written, and the worktree is made.
+  await fs.writeFile(other, `*.log\n${EXCLUDE_LINE}\n`)
+  assert.equal((await s.worktrees.remove(await s.worktrees.create(s.repo, 'one'))).kind, 'removed')
+  assert.equal(await fs.readFile(other, 'utf8'), `*.log\n${EXCLUDE_LINE}\n`)
+  // With the other name gone it is a file like any other, and is added to, once.
+  await fs.writeFile(file, '*.log')
+  await fs.rm(other)
+  assert.equal((await fs.stat(file)).nlink, 1)
+  const added = `*.log\n# Added by StarBench: the worktrees it makes lie in this folder.\n${EXCLUDE_LINE}\n`
+  for (const name of ['one', 'two']) {
+    assert.equal((await s.worktrees.remove(await s.worktrees.create(s.repo, name))).kind, 'removed')
+    assert.equal(await fs.readFile(file, 'utf8'), added)
+  }
+})
+
+test('the file that git is told in is opened once to be added to, and looked at by what was opened', async () => {
+  // Read from the code: what lies at a name can change between a look at the name and a write by it.
+  const code = (await fs.readFile(path.resolve('src/main/worktrees.ts'), 'utf8')).replace(/\r\n/g, '\n')
+  const telling = code.slice(code.indexOf('  private async keepOutOfSight(repo: string)'), code.indexOf('  /** The git branch the main folder is on; null while it is on none. */'))
+  assert.ok(telling.length > 500, 'found')
+  let at = 0
+  for (const step of [
+    "const handle = await fs.open(file, 'a+')",
+    'const opened = await handle.stat()',
+    'if (!opened.isFile()) throw notToldIn(file)',
+    'const bytes = await handle.readFile()',
+    'if (keepsOut(bytes)) return',
+    'if (since) throw notToldByLink(since)',
+    'if (opened.nlink > 1) throw notToldByNames(file)',
+    'await handle.appendFile(',
+    'await handle.close()'
+  ]) {
+    const found = telling.indexOf(step, at)
+    assert.ok(found >= at, step)
+    at = found + step.length
+  }
+  // Nothing is written by the name.
+  assert.equal(/fs\.(appendFile|writeFile)\(/.test(telling), false)
+})
+
 test('no worktree is made where nobody can tell which folders git goes to, and one that is there can still go', { skip: withGit.skip || (process.platform === 'win32' ? false : 'Windows only') }, async (t) => {
   const s = await scratch(t)
   const id = s.raw(s.repo, 'rev-parse', 'HEAD:a.txt').trim()

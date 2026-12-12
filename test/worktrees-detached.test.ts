@@ -11,7 +11,7 @@ import type { Git, GitAt } from '../src/main/git.ts'
 import { Worktrees } from '../src/main/worktrees.ts'
 import type { WorktreeInfo } from '../src/shared/worktree.ts'
 import { hold } from './hold.ts'
-import { STATUSES, answering, appBranches, exists, feed, forShell, heldWhile, inTable, meddling, refused, scratch, usedBy, whereIs, windowsGit, withGit, worktreesOf } from './worktree-scratch.ts'
+import { STATUSES, answering, appBranches, began, exists, feed, forShell, heldWhile, inTable, meddling, refused, scratch, usedBy, whereIs, windowsGit, withGit, worktreesOf } from './worktree-scratch.ts'
 import type { Scratch } from './worktree-scratch.ts'
 
 const BRANCH = 'starbench/one'
@@ -38,7 +38,7 @@ const detach = (s: Scratch, folder: string, at = 'HEAD'): string => s.raw(folder
 /** A rebase that stops after the last commit, which stays the same. */
 async function rebase(s: Scratch, folder: string, ...flags: string[]): Promise<void> {
   assert.throws(() => s.raw(folder, 'rebase', '-q', ...flags, '-x', 'false', 'HEAD~1'))
-  assert.equal(await exists(path.join(s.repo, '.git', 'worktrees', 'one', 'rebase-merge', 'done')), true, 'it has stopped')
+  await began(s, 'rebase')
 }
 /** Git as it is, but that it lists its worktrees just once. After that, `late` is done. */
 function listsOnce(s: Scratch, late: () => unknown): Git {
@@ -63,7 +63,7 @@ test('what was committed in a worktree on no git branch counts, and is asked abo
     'at its last commit, with one more': [async (s, folder) => (detach(s, folder), commit(s, folder, 'a1.txt')), 1],
     'at an earlier one, with two more': [async (s, folder) => (detach(s, folder, 'HEAD~2'), await commit(s, folder, 'a1.txt'), commit(s, folder, 'a2.txt')), 2],
     'in the middle of a rebase': [async (s, folder) => (await rebase(s, folder), commit(s, folder, 'a1.txt')), 1],
-    'in the middle of a bisect': [async (s, folder) => (s.raw(folder, 'bisect', 'start', 'HEAD', 'HEAD~3'), commit(s, folder, 'a1.txt')), 1],
+    'in the middle of a bisect': [async (s, folder) => (s.raw(folder, 'bisect', 'start', 'HEAD', 'HEAD~3'), await began(s, 'bisect'), commit(s, folder, 'a1.txt')), 1],
     'in a ref that is only for the worktree': [async (s, folder) => (detach(s, folder), await commit(s, folder, 'a1.txt'), s.raw(folder, 'update-ref', 'refs/worktree/mine', 'HEAD')), 1],
     // Somebody else's work has nothing to do with it, though git says that it has nothing in common with the main folder.
     'on a commit without one before it': [
@@ -171,8 +171,8 @@ test('what was put aside as a merge or a rebase was begun counts, be the folder 
     for (const gone of [false, true]) {
       const said = `${what}, ${gone}`
       if (gone) await fs.rm(folder, { recursive: true })
-      // Git keeps what was staged in a commit of its own.
-      const kept = { kind: 'unmerged', files: 1, commits: 2 }
+      // Git keeps what was staged in a commit of its own, behind the one of the changes. That is one piece of work, and told as one.
+      const kept = { kind: 'unmerged', files: 1, commits: 1 }
       assert.deepEqual((await s.worktrees.state(info)).files.map((file) => file.path), ['a.txt'], said)
       for (const ask of [() => s.worktrees.removable(info), () => s.worktrees.remove(info)]) assert.deepEqual(await ask(), kept, said)
     }
@@ -277,7 +277,7 @@ test('what only a record names counts, also where that names the place of the wo
   const cases: Record<string, [act: (s: Scratch, folder: string, record: string) => Promise<unknown>, came: object]> = {
     nothing: [async () => {}, { kind: 'removed' }],
     'a commit': [async (s, folder) => (detach(s, folder), commit(s, folder, 'a1.txt')), asked],
-    'what was put aside': [async (s, folder) => (await s.put(folder, 'a.txt', 'not committed\n'), rebase(s, folder, '--autostash')), { ...asked, commits: 2 }],
+    'what was put aside': [async (s, folder) => (await s.put(folder, 'a.txt', 'not committed\n'), rebase(s, folder, '--autostash')), asked],
     'a module': [(_s, _folder, record) => fs.mkdir(path.join(record, 'modules')), { kind: 'unmerged', files: 0, commits: 0, modules: true }]
   }
   for (const [what, [act, came]] of Object.entries(cases)) {
@@ -439,7 +439,8 @@ test('what only the record of a worktree names counts, though its .git file cann
       mocked.mock.restore()
     }
     assert.deepEqual([asked, closed, await exists(folder)], [fails[0], false, true])
-    assert.deepEqual(await s.worktrees.remove(info), { kind: 'unmerged', files: 1, commits: 2 }, fails.join())
+    // What was put aside is one piece of work, though git keeps it in two commits.
+    assert.deepEqual(await s.worktrees.remove(info), { kind: 'unmerged', files: 1, commits: 1 }, fails.join())
   }
 })
 
@@ -477,4 +478,32 @@ test('what is committed on no git branch after all was counted is not lost', wit
     // It counts by now.
     assert.equal((await s.worktrees.state(info)).ahead, 1)
   }
+})
+
+test('every range the app gives git has -- after it, so that git never looks for a file by its name', withGit, async (t) => {
+  const s = await scratch(t)
+  const { info, folder } = await merged(s)
+  // A commit on the worktree's branch, and one that only a ref of the worktree names: both ways of counting are asked.
+  await commit(s, folder, 'b1.txt')
+  detach(s, folder)
+  await commit(s, folder, 'a1.txt')
+  s.raw(folder, 'update-ref', 'refs/worktree/mine', 'HEAD')
+  s.raw(folder, 'checkout', '-q', BRANCH)
+  const given: string[][] = []
+  const at = (repo: string, cwd: string): GitAt => {
+    const real = s.git.at(repo, cwd)
+    return {
+      run: (args, opts) => (given.push([...args]), real.run(args, opts)),
+      read: (args, opts) => (given.push([...args]), real.read(args, opts))
+    }
+  }
+  const worktrees = new Worktrees({ whereIs, usedBy, git: { at } as unknown as Git })
+  const state = await worktrees.state(info)
+  assert.deepEqual([state.ahead, state.files.map((file) => file.path).sort()], [2, ['a1.txt', 'b1.txt']])
+  assert.deepEqual(await worktrees.removable(info), { kind: 'unmerged', files: 2, commits: 2 })
+  const isRange = (arg: string): boolean => !arg.startsWith('-') && /\.\.\.?/.test(arg)
+  const ranged = given.filter((args) => args.some(isRange))
+  // The branch counted and its files listed, and the files of the commit that only the ref names.
+  assert.ok(ranged.length >= 3, ranged.map((args) => args.join(' ')).join('\n'))
+  for (const args of ranged) assert.ok(args.indexOf('--', args.findIndex(isRange)) > 0, args.join(' '))
 })

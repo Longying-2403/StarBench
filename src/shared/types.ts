@@ -2,10 +2,12 @@
 
 import type { Attachment, AttachmentsRead } from './attachments.ts'
 import type { CompactionChange, CompactionSettings } from './compaction.ts'
+import type { ConnectorId, ConnectorsState } from './connectors.ts'
 import type { TurnFailure } from './failures.ts'
 import type { GitHubRepo } from './github.ts'
 import type { MemoryEntry } from './memory.ts'
 import type { ModelPicks } from './model-picks.ts'
+import type { NewsPlace, NewsState } from './news.ts'
 import type { PermissionMode } from './permissions.ts'
 import type { EnterKey } from './shortcuts.ts'
 import type { SessionStats } from './stats.ts'
@@ -80,6 +82,13 @@ export type ChatMessage =
       memoryContext?: 'none' | 'shared' | 'local'
       /** This message starts the history available to later model requests. */
       memoryContextStart?: MemoryBoundary
+      /**
+       * The notes of the memory this turn gave its model, by their names: those listed for it and
+       * those it read. A note among them can be kept to this computer later on, and the turn counts
+       * by that then (main/memory-history.ts). Not there for a turn of an earlier version, nor where
+       * there were more than are written down: of such a turn it is not known which notes it read.
+       */
+      memoryRead?: string[]
       /**
        * A skill the user picked for this message. `prompt` is the skill text exactly as it was
        * sent to the model, kept so later requests replay the same conversation.
@@ -1056,7 +1065,11 @@ export type ImagePreview = { ok: true; url: string } | { ok: false; reason: File
  * (shell-path.ts). `remote`: a file the person put with a message lies on another computer, which
  * the system would go to (`openAttached`, workspace-files.ts).
  */
-export type OpenOutcome = { ok: true; how: 'opened' | 'revealed' } | { ok: false; reason: FileProblem | 'elsewhere' | 'redirected' | 'remote' | 'failed'; detail?: string }
+export type OpenOutcome =
+  | { ok: true; how: 'opened' | 'revealed' }
+  /** A text file that a link names at a line of it (D11): shown in the app's own window, at that line. */
+  | { ok: true; how: 'shown'; name: string; text: string; line: number }
+  | { ok: false; reason: FileProblem | 'elsewhere' | 'redirected' | 'remote' | 'failed'; detail?: string }
 
 /**
  * What became of a page on the web that an answer links to. Opened, it is in the person's
@@ -1069,6 +1082,11 @@ export type LinkOutcome = { opened: true; settings?: Settings } | { opened: fals
 export interface HarnessApi {
   /** Rejects where they cannot be read, and were not read before: the app goes by nothing else in their place. */
   getSettings(): Promise<Settings>
+  /**
+   * Told when the settings are to be asked for again: the app gave those of a first start, as the
+   * file was not there to be read, and it is there by now (D16). Returns the function that stops the telling.
+   */
+  onSettingsRead(listener: () => void): () => void
   /** What the running app is: its version, as it was built. */
   appInfo(): Promise<{ version: string }>
   /** What is known about newer builds: the one running, when the app last looked, and what it found (shared/update.ts). */
@@ -1081,6 +1099,10 @@ export interface HarnessApi {
   autoCheckForUpdate(): Promise<UpdateState>
   /** Told when what is known about updates changes, and when a look of the app's own finds a newer build. */
   onUpdateEvent(listener: (event: UpdateEvent) => void): () => void
+  /** The tabs that bear a blue dot for a new feature the person has not opened yet (shared/news.ts). */
+  newsState(): Promise<NewsState>
+  /** The person opened a tab: its dot goes. Resolves with the tabs that still bear one. */
+  newsSeen(place: NewsPlace): Promise<NewsState>
   /** Adds a provider or changes one. Resolves with the updated settings. */
   saveProvider(input: ProviderInput): Promise<Settings>
   /** The last provider cannot be removed. */
@@ -1172,6 +1194,8 @@ export interface HarnessApi {
    * (`unstopped`). Returns the function that stops the telling.
    */
   onPluginsChanged(listener: () => void): () => void
+  /** The version of the Git for Windows on this computer where it is one with known security problems ("2.53.0.windows.4"); null for any other git, and for none. */
+  oldGit(): Promise<string | null>
   /** The failures nobody caught that the person was not told of yet. Each is handed out once: whoever asks tells the person. */
   takeUncaught(): Promise<UncaughtNotice[]>
   /** Tells that something failed where nobody caught it, in a plugin or in the app itself: once a second at most. Returns the function that stops the telling. */
@@ -1186,9 +1210,13 @@ export interface HarnessApi {
   /**
    * The text of mcp.json and the state of each server in it. Every value of `env` and `headers` is
    * written as a placeholder there; saved as it is, it keeps the value. `error` is set when the file
-   * could not be loaded.
+   * could not be loaded. `config` is null where the file is no JSON: nothing of it is shown then,
+   * and it is put right in another program (`showMcpFile`). Each time this is asked while the file
+   * did not load, the file is read anew.
    */
-  getMcp(): Promise<{ config: string; servers: McpServerStatus[]; error?: string }>
+  getMcp(): Promise<{ config: string | null; servers: McpServerStatus[]; error?: string }>
+  /** Points mcp.json out in its folder. */
+  showMcpFile(): Promise<void>
   /** Validates and saves the text, then reconnects. Rejects with a readable message when it is invalid. */
   saveMcp(config: string): Promise<McpServerStatus[]>
   reconnectMcp(): Promise<McpServerStatus[]>
@@ -1205,6 +1233,20 @@ export interface HarnessApi {
   readPastedMcp(text: string): Promise<McpPastedServer[]>
   /** Adds the named servers of a pasted configuration, in place of those of the same name, and connects them. */
   addPastedMcp(text: string, names: string[]): Promise<McpServerStatus[]>
+  /** How it stands with the connectors (connectors.ts). No token is in it, sealed or not. */
+  connectorsState(): Promise<ConnectorsState>
+  /**
+   * Connects one with a token the person pasted, in place of the token that is kept where there is
+   * one. The token is checked before anything is sent, and kept only once the service took it.
+   * Rejects with a readable message where it did not connect: what was kept before is still kept then.
+   */
+  connectConnector(id: ConnectorId, token: string): Promise<ConnectorsState>
+  /** Connects one again with the token that is kept. */
+  retryConnector(id: ConnectorId): Promise<ConnectorsState>
+  /** Switches one off, which closes it and keeps its token, or on again. */
+  setConnectorEnabled(id: ConnectorId, enabled: boolean): Promise<ConnectorsState>
+  /** Closes one, takes its tools back, and deletes the token that is kept here. */
+  disconnectConnector(id: ConnectorId): Promise<ConnectorsState>
   /** Opens the system folder dialog. Resolves with null when it is cancelled. The folder is not remembered until it is trusted or used. */
   pickWorkspace(): Promise<string | null>
   /** Looks how it stands with a folder: whether the person is to be asked before a model reads it. */

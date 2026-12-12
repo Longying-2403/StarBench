@@ -2,10 +2,9 @@
 // for it and tells of it, what goes back to the service, and what the page shows. The shapes of
 // the replies are those the real services sent on 2026-11-23 (DeepSeek, xAI, Claude).
 import assert from 'node:assert/strict'
-import { mkdtemp, writeFile } from 'node:fs/promises'
+import { writeFile } from 'node:fs/promises'
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
-import os from 'node:os'
 import path from 'node:path'
 import { after, test } from 'node:test'
 import { itemsFromMessages, itemsReducer } from '../src/renderer/src/items.ts'
@@ -21,6 +20,7 @@ import * as model from '../src/main/settings-model.ts'
 import { ToolRegistry, registerBuiltinTools } from '../src/main/tools.ts'
 import { PROVIDER_PRESETS, isGemini, searchWorksAt, usualEfforts, webSearchService } from '../src/shared/types.ts'
 import type { AgentEvent, ChatMessage, ProviderKind, WebActivity } from '../src/shared/types.ts'
+import { tempFolder } from './temp-folders.ts'
 
 interface Seen {
   method: string
@@ -64,7 +64,7 @@ const connection = (kind: ProviderKind, baseURL: string, extra: Partial<Connecti
 
 /** One turn with the built-in tools in a folder of its own; what it told, and the conversation as it was left. */
 async function turn(conn: Connection, messages: ChatMessage[], more: Partial<TurnOptions> = {}) {
-  const workspace = await mkdtemp(path.join(os.tmpdir(), 'starbench-web-'))
+  const workspace = await tempFolder('starbench-web-')
   await writeFile(path.join(workspace, 'a.txt'), 'hello')
   const tools = new ToolRegistry()
   registerBuiltinTools(tools)

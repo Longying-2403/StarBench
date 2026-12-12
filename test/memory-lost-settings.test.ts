@@ -1,15 +1,14 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
-import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 import { MemoryService } from '../src/main/memory.ts'
 import { ToolRegistry } from '../src/main/tools.ts'
+import { tempFolder } from './temp-folders.ts'
 
 for (const scope of ['global', 'workspace'] as const) {
   test('first use records settings and loss of them with ' + scope + ' notes closes access', async t => {
-    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'sb-settings-'))
-    t.after(() => fs.rm(dir, { recursive: true, force: true }))
+    const dir = await tempFolder('starbench-settings-', t)
     const make = () => new MemoryService({ dir, windows: false, emit() {} })
     const file = path.join(dir, 'settings.json')
     const first = make()
@@ -26,7 +25,8 @@ for (const scope of ['global', 'workspace'] as const) {
       const provider = { id: local ? 'private' : 'new', local }
       const tools = new ToolRegistry()
       const prepared = await next.forRequest({ session: 'one', workspace: dir, model: 'test', provider }, tools)
-      assert.deepEqual(prepared, { tools, memoryHistory: 'off' })
+      // With what is kept back of the notes (memory-tightened.ts): none here.
+      assert.deepEqual(prepared, { tools, memoryHistory: 'off', memoryTightened: { notes: new Map(), before: null } })
     }
     await next.setEnabled(true)
     assert.equal(next.modeOf('new'), 'off')
@@ -39,8 +39,7 @@ for (const scope of ['global', 'workspace'] as const) {
 }
 
 test('empty note directories still use first-run defaults and a concurrently restored settings file wins', async t => {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'sb-initial-'))
-  t.after(() => fs.rm(dir, { recursive: true, force: true }))
+  const dir = await tempFolder('starbench-initial-', t)
   await fs.mkdir(path.join(dir, 'global'))
   const file = path.join(dir, 'settings.json')
   const make = () => new MemoryService({ dir, windows: false, emit() {} })

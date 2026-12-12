@@ -3,7 +3,7 @@ import type { ReactNode } from 'react'
 import { ABOUT } from '../../shared/about.ts'
 import type { Again } from '../../shared/again.ts'
 import type { Attachment, ImageAttachment, TextAttachment } from '../../shared/attachments.ts'
-import { modelToResume } from '../../shared/conversation-model.ts'
+import { keptModel, modelNotResumed, modelToResume } from '../../shared/conversation-model.ts'
 import { folderKey, workspaceName } from '../../shared/folders.ts'
 import { hasHidden } from '../../shared/hidden-chars.ts'
 import { DEFAULT_PERMISSION_MODE, VIEW_ONLY_RESULT, runsOnItsOwnPart } from '../../shared/permissions.ts'
@@ -53,6 +53,7 @@ import { PluginPanel, PluginRow, useAnnouncePlace } from './PluginUi.tsx'
 import { PluginsPage } from './PluginsPage.tsx'
 import { PromptDialog } from './PromptDialog.tsx'
 import { SettingsPage } from './Settings.tsx'
+import { useOldGitNotice } from './OldGit.tsx'
 import type { SettingsTab } from './Settings.tsx'
 import { Sidebar } from './Sidebar.tsx'
 import { StatusRow } from './StatusRow.tsx'
@@ -84,6 +85,17 @@ const LAST_WORKSPACE_KEY = 'lastWorkspace'
 const PLAN_NOTICE = 'chatgpt-plan'
 /** And the one about a conversation that could not be opened. */
 const NOT_OPENED = 'not-opened'
+/** And the one about a conversation that does not go on with its own model. */
+const NOT_RESUMED = 'model-not-resumed'
+/**
+ * While the app is asked for the model of a conversation that was just opened, or of a new chat,
+ * the page shows the one from before. The answer takes a moment as a rule. Where it takes longer
+ * than the first of these, the message box is held, so that nothing is written for a model that
+ * is not the one shown; after the second the box is let go whatever came of it, so that it is
+ * never held for good.
+ */
+const MODEL_ASKED_MS = 300
+const MODEL_HELD_MS = 10_000
 
 function readLastWorkspace(): string {
   try {
@@ -935,6 +947,8 @@ export function App() {
   useAnnouncePlace(sessionId, workspace, running, settings)
   // A newer build that a look of the app's own finds is said in the corner of the window.
   useUpdateNotice()
+  // So is a Git for Windows on this computer that is older than the one with the security fixes.
+  useOldGitNotice()
   // So is what failed in the main process where nobody caught it, in a plugin or in the app itself.
   useUncaught(() => setPage('plugins'))
   // And which of the app's own files cannot be read for now, or were broken.
@@ -951,6 +965,19 @@ export function App() {
   const sessionRef = useRef<string | null>(null)
   /** Counts the conversations asked to be opened: of two pressed one right after the other, only the last is opened (`openSession`). */
   const openings = useRef(0)
+  /** The app was asked for the model of what is on show, and has not answered for a while (`MODEL_ASKED_MS`). */
+  const [modelAsked, setModelAsked] = useState(false)
+  const modelTimers = useRef<number[]>([])
+  /** Ends the wait for the model: the app has answered, or something else is opened. */
+  const modelKnown = (): void => {
+    for (const timer of modelTimers.current.splice(0)) window.clearTimeout(timer)
+    setModelAsked(false)
+  }
+  /** Begins it. */
+  const modelAwaited = (): void => {
+    modelKnown()
+    modelTimers.current = [window.setTimeout(() => setModelAsked(true), MODEL_ASKED_MS), window.setTimeout(modelKnown, MODEL_HELD_MS)]
+  }
   /** The sessions other than the one on the page that were heard to be at work, until their turn ends. */
   const elsewhere = useRef(new Set<string>())
   const scrollRef = useRef<HTMLDivElement>(null)
@@ -975,6 +1002,9 @@ export function App() {
     api.listSessions().then(setSessions, (err: unknown) => console.error('[sessions]', errorText(err)))
   }, [])
   useEffect(() => api.onSessionsChanged(refreshSessions), [refreshSessions])
+  // Where the app gave the settings of a first start, as their file was not there for a moment, the
+  // page shows the real ones once it is (D16). Where they cannot be had, the page stays as it is.
+  useEffect(() => api.onSettingsRead(() => void api.getSettings().then(setSettings, (err: unknown) => console.error('[settings]', errorText(err)))), [])
 
   /** Asks how the worktree of a conversation stands. What comes back for a conversation the page has left by then is dropped. */
   const refreshTree = useCallback((id: string): void => {
@@ -1150,6 +1180,42 @@ export function App() {
     if (from !== next && !viewsRef.current[from]?.running) dispatchViews({ type: 'dropped', key: from })
   }
 
+  /**
+   * Has the conversation that was just opened go on with the model it was last sent to, or picked
+   * in since (GitHub issue #2), where that is still to be had. Where it is not, its messages go to
+   * the model in use, which can be of another service: that is said in the corner, by what the
+   * app has in use once it has answered.
+   */
+  const giveModelBack = async (opened: Session, opening: number): Promise<void> => {
+    const known = settingsRef.current
+    const resume = known ? modelToResume(opened, known) : null
+    // It never had one, as far as the page can tell: the model in use stays, and there is nothing to say.
+    if (!resume && !(known && keptModel(opened))) return
+    modelAwaited()
+    let now: Settings | null
+    try {
+      // Asked for even where it is in use: the switch of a conversation opened a moment before may be
+      // on its way. Where it is not to be had, the settings are asked for, which come once that switch is made.
+      now = await (resume ? api.resumeModel(resume) : api.getSettings())
+    } catch {
+      // Gone just then (removed), or the settings cannot be read: the model in use stays, whichever the app has by now.
+      now = await api.getSettings().catch(() => null)
+    }
+    if (now) setSettings(now)
+    // Another conversation was opened meanwhile, which sees to itself.
+    if (opening !== openings.current) return
+    modelKnown()
+    const told = modelNotResumed(opened, now ?? settingsRef.current ?? { providers: [], activeProviderId: '', model: '', ready: false })
+    if (!told) return
+    notify(() => ({
+      kind: 'warning',
+      sticky: true,
+      key: NOT_RESUMED,
+      title: ui('这个对话原来的模型现在用不了'),
+      text: ui('原来是 {0}。接下来的消息会发给 {1}。', told.was, told.now)
+    }))
+  }
+
   const openSession = async (id: string): Promise<void> => {
     // A question this session asked is answered on its page, which is about to show.
     toasts.dismissKey(`permission:${id}`)
@@ -1166,6 +1232,9 @@ export function App() {
     // Another conversation was asked for while this one was read: that one is opened, and nothing of this one is.
     if (opening !== openings.current) return
     if (!session) return refreshSessions()
+    // What was said of the model of the conversation before this one, and waited for, is not about this one.
+    toasts.dismissKey(NOT_RESUMED)
+    modelKnown()
     leave(id)
     sessionRef.current = id
     setPage('chat')
@@ -1173,17 +1242,7 @@ export function App() {
     setWorkspace(session.workspace)
     setWorktree(session.worktree ?? null)
     setMode(modesAtWork.current.get(id) ?? session.permissionMode ?? DEFAULT_PERMISSION_MODE)
-    // It goes on with the model it was last sent to, or picked in since (GitHub issue #2), where that is still to be had.
-    // Asked for even where it is in use: the switch of a conversation opened a moment before may be on its way.
-    const known = settingsRef.current
-    const resume = known ? modelToResume(session, known) : null
-    if (resume) {
-      api.resumeModel(resume).then(
-        (now) => setSettings(now),
-        // Gone just then (removed): the model in use stays, which is all there is to say.
-        () => {}
-      )
-    }
+    void giveModelBack(session, opening)
     stickToBottom.current = true
     // Where the conversation before this one was scrolled to says nothing about this one.
     lastTop.current = 0
@@ -1358,9 +1417,17 @@ export function App() {
     // What a conversation was allowed is not carried over to the next one.
     setMode(DEFAULT_PERMISSION_MODE)
     // Nor is the model it went on with: a new chat has the one picked last.
-    api.resumeModel(null).then(setSettings, (err) => {
-      sayFailure(err, complain)
-    })
+    const opening = openings.current
+    toasts.dismissKey(NOT_RESUMED)
+    modelAwaited()
+    api
+      .resumeModel(null)
+      .then(setSettings, (err) => {
+        sayFailure(err, complain)
+      })
+      .finally(() => {
+        if (opening === openings.current) modelKnown()
+      })
     if (dir && trusted(dir)) enterWorkspace(dir)
     else {
       // Not the folder of the conversation that was on the page: a new chat is in the one used last, until another is said yes to.
@@ -1614,6 +1681,8 @@ export function App() {
       return
     }
     const key = pageKey
+    // Sent, the conversation keeps the model it goes to: what was said of the one it had is over.
+    toasts.dismissKey(NOT_RESUMED)
     stickToBottom.current = true
     lastTop.current = 0
     const sentAt = Date.now()
@@ -1749,7 +1818,8 @@ export function App() {
     const id = sessionId
     setMerging(true)
     try {
-      const outcome = await worktreesApi.merge(id)
+      // With the commit the worktree is shown at: what comes over is what the person has before them.
+      const outcome = await worktreesApi.merge(id, treeState?.at ?? null)
       if (mergeNotice(outcome)) notify(() => mergeNotice(outcome)!)
     } catch (err) {
       notify(() => ({ kind: 'error', title: ui('没有合并'), text: errorText(err) }))
@@ -1763,7 +1833,7 @@ export function App() {
   const undoMerge = async (id: string, record: MergeRecord): Promise<void> => {
     try {
       const outcome = await worktreesApi.undo(id, record.id)
-      notify(() => undoNotice(outcome) ?? { kind: 'success', title: ui('已撤回这次合并'), text: ui('主文件夹的 {0} 回到了合并之前，worktree 里的提交没有动。', record.target) })
+      notify(() => undoNotice(outcome, record.target) ?? { kind: 'success', title: ui('已撤回这次合并'), text: ui('主文件夹的 {0} 回到了合并之前，worktree 里的提交没有动。', record.target) })
     } catch (err) {
       notify(() => ({ kind: 'error', title: ui('没有撤回'), text: errorText(err) }))
     }
@@ -1807,6 +1877,8 @@ export function App() {
 
   /** The model picked in the message box. A saved conversation on the page keeps it as the one it goes on with (GitHub issue #2). */
   const selectModel = (providerId: string, modelId: string): void => {
+    // What was said of the model this conversation goes on with is over once another is picked.
+    toasts.dismissKey(NOT_RESUMED)
     api.selectModel(providerId, modelId, sessionRef.current ?? undefined).then(setSettings, (err) => {
       sayFailure(err, complain)
     })
@@ -1852,7 +1924,7 @@ export function App() {
   /** Requests go to a signed-in ChatGPT account and count against its plan. */
   const onPlan = active?.auth === 'chatgpt' && active.ready
   // The same words the main process uses where it is asked for something the page did not stop (`notReadyText`).
-  const blocked = notReadyText(settings) || (!workspace ? ui('请先选择工作文件夹') : '')
+  const blocked = notReadyText(settings) || (!workspace ? ui('请先选择工作文件夹') : '') || (modelAsked ? ui('正在切换模型…') : '')
   /** A new chat with nothing in it: the message box sits in the middle of the window. */
   const empty = items.length === 0
   /** The conversation on show as the list has it, for its name at the top. */
@@ -2221,8 +2293,8 @@ export function App() {
         </div>
       )}
 
-      {/* The notices of the app, in the corner of the window over everything else. */}
-      <ToastStack />
+      {/* The notices of the app, in the corner of the window over everything else. The conversation keeps clear of those that stay (D27). */}
+      <ToastStack roomIn={scrollRef} />
       <BalanceNotices />
       {/* What an element says of itself while the pointer rests on it (`data-tip`), in the app's own look. */}
       <TipLayer />

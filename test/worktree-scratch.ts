@@ -26,6 +26,18 @@ export const withGit = { skip: program ? false : 'git is not installed' }
 export const windowsGit = { skip: withGit.skip || (process.platform === 'win32' ? false : 'Windows only') }
 
 export const exists = (target: string): Promise<boolean> => fs.stat(target).then(() => true, () => false)
+
+/**
+ * That a rebase which a test began in the worktree `one` has stopped where it was to (`done`),
+ * or that a bisect has begun (`BISECT_START`). Otherwise the test stops here and says why: in a
+ * temporary folder whose path is long, git cannot begin either, as it looks for a file by the
+ * name of a range as well ("Filename too long"). The tests are run with a short TEMP, as in CI.
+ */
+export async function began(s: Scratch, what: 'rebase' | 'bisect'): Promise<void> {
+  const record = path.join(s.repo, '.git', 'worktrees', 'one')
+  const file = what === 'rebase' ? path.join(record, 'rebase-merge', 'done') : path.join(record, 'BISECT_START')
+  assert.equal(await exists(file), true, `git began no ${what} in ${s.root} (${s.root.length} letters): in a folder this deep it may not; run the tests with a short TEMP`)
+}
 /** Where a repository is, as far as its being there tells. What the app goes by besides is its own (main/folder-trust.ts). */
 export const whereIs = async (repo: string): Promise<'there' | 'missing'> => ((await exists(repo)) ? 'there' : 'missing')
 /** Nobody works in a worktree but the conversation it goes with. */

@@ -1,5 +1,6 @@
-import { Children, createContext, isValidElement, memo, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { Children, createContext, isValidElement, memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import type { ComponentProps, MouseEvent, ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import dockerfile from 'highlight.js/lib/languages/dockerfile'
 import dos from 'highlight.js/lib/languages/dos'
 import powershell from 'highlight.js/lib/languages/powershell'
@@ -10,10 +11,13 @@ import rehypeHighlight from 'rehype-highlight'
 import remarkGfm from 'remark-gfm'
 import { githubCommit, isCommitHash, linkGitHubRefs, onGitHub } from '../../shared/github.ts'
 import type { GitHubRepo, MarkdownNode } from '../../shared/github.ts'
+import { hiddenInAnswer, markHiddenInAnswer } from '../../shared/hidden-chars.ts'
+import type { PageNode } from '../../shared/hidden-chars.ts'
 import { fetchablePicture, namesFile, webAddress, webPlace, writtenAddress } from '../../shared/links.ts'
 import type { ImagePreview, OpenOutcome } from '../../shared/types.ts'
 import { ui } from '../../shared/ui-text.ts'
-import { CheckIcon, CopyIcon, GitHubIcon } from './icons.tsx'
+import { FileAtLine } from './FileAtLine.tsx'
+import { CheckIcon, CopyIcon, GitHubIcon, WarningIcon } from './icons.tsx'
 import { openWebLink } from './LinkAsk.tsx'
 import { useTrustCount } from './trust-count.ts'
 import { useUiLanguage } from './ui-nodes.tsx'
@@ -55,10 +59,16 @@ export const problemWith = (outcome: Extract<OpenOutcome, { ok: false }>): strin
 function FileLink({ address, title, children }: { address: string; title?: string; children: ReactNode }) {
   const workspace = useContext(Workspace)
   const [problem, setProblem] = useState('')
+  // A text file a link names at a line of it, shown in the window at that line (FileAtLine.tsx, D11).
+  const [shown, setShown] = useState<{ name: string; text: string; line: number } | null>(null)
+  const close = useCallback(() => setShown(null), [])
   const open = (): void => {
     setProblem('')
     api.openFile(workspace, address).then(
-      (outcome) => setProblem(outcome.ok ? '' : problemWith(outcome)),
+      (outcome) => {
+        if (outcome.ok && outcome.how === 'shown') setShown({ name: outcome.name, text: outcome.text, line: outcome.line })
+        setProblem(outcome.ok ? '' : problemWith(outcome))
+      },
       () => setProblem(OPEN_PROBLEMS.failed)
     )
   }
@@ -82,6 +92,8 @@ function FileLink({ address, title, children }: { address: string; title?: strin
           {ui('（{0}）', problem)}
         </span>
       )}
+      {/* Over the whole window, not inside the answer, whatever frames the answer. */}
+      {shown && createPortal(<FileAtLine name={shown.name} text={shown.text} line={shown.line} onClose={close} />, document.body)}
     </>
   )
 }
@@ -159,6 +171,8 @@ function languageOf(children: ReactNode): string | undefined {
 function CodeWindow({ children, node: _node, ...rest }: ComponentProps<'pre'> & { node?: unknown }) {
   const body = useRef<HTMLPreElement>(null)
   const [copied, setCopied] = useState(false)
+  // What 复制 takes is the code as it was written, with the characters that do not show (D24): said beside it.
+  const hidden = hiddenInAnswer(wordsOf(children)).length
   useEffect(() => {
     if (!copied) return
     const timer = window.setTimeout(() => setCopied(false), 1500)
@@ -176,6 +190,12 @@ function CodeWindow({ children, node: _node, ...rest }: ComponentProps<'pre'> & 
     <div className="code-window">
       <div className="code-head">
         <span className="code-language">{languageOf(children) ?? ui('代码')}</span>
+        {hidden > 0 && (
+          <span className="code-hidden" data-tip={ui('复制时这些字符会原样带上，贴到别处时可能和这里看到的不一样。')}>
+            <WarningIcon />
+            {ui('这段里有 {0} 个看不见的字符', hidden)}
+          </span>
+        )}
         <button type="button" className="code-copy" onClick={copy}>
           {copied ? <CheckIcon /> : <CopyIcon />}
           {copied ? ui('已复制') : ui('复制')}
@@ -218,6 +238,11 @@ function useGitHubRepo(workspace: string): GitHubRepo | null {
 /** For the Markdown reader: makes links of the words that name something on GitHub (shared/github.ts). */
 function remarkGitHubRefs(repo: GitHubRepo | null) {
   return (tree: MarkdownNode): void => linkGitHubRefs(tree, repo)
+}
+
+/** For the Markdown reader: marks each character of the answer that would not show, in its words and its code alike (shared/hidden-chars.ts, D24). */
+function rehypeHiddenMarks() {
+  return (tree: PageNode): void => markHiddenInAnswer(tree, ui('看不见的字符'))
 }
 
 /**
@@ -329,7 +354,8 @@ function AnswerImage({ src, alt, title }: ComponentProps<'img'>) {
 // at every word of an answer that is still being written.
 const COMPONENTS: Components = { a: AnswerLink, img: AnswerImage, pre: CodeWindow }
 // Code is coloured only in the language it says it is in: a guess at an unnamed one colours plain text.
-const COLOURS: Options['rehypePlugins'] = [[rehypeHighlight, { languages: LANGUAGES }]]
+// Then what would not show is marked, in the coloured code as well.
+const COLOURS: Options['rehypePlugins'] = [[rehypeHighlight, { languages: LANGUAGES }], rehypeHiddenMarks]
 
 /**
  * The text of an answer, as Markdown. Pictures and links that name a file in `workspace` show

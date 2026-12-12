@@ -1,20 +1,21 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { copyFile, mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises'
 import net from 'node:net'
 import type { AddressInfo } from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
-import { MAX_TOOLS, MAX_TOOL_PAGES, McpManager, formatMcpResult, mcpToolName, parseMcpConfig } from '../src/main/mcp.ts'
+import { MAX_ALL_TOOL_TOKENS, MAX_SERVER_TOOL_TOKENS, MAX_TOOLS, MAX_TOOL_PAGES, MAX_TOOL_TOKENS, McpManager, formatMcpResult, mcpToolName, parseMcpConfig } from '../src/main/mcp.ts'
 import { system32 } from '../src/main/program-path.ts'
 import { ToolRegistry } from '../src/main/tools.ts'
+import { tempFolder } from './temp-folders.ts'
 
 const signal = new AbortController().signal
 const fixture = path.resolve('test/fixtures/mcp-server.mjs')
 
 async function setup(config: object, sessionGrants?: ReadonlyMap<string, Set<string>>) {
-  const base = await mkdtemp(path.join(os.tmpdir(), 'starbench-mcp-'))
+  const base = await tempFolder('starbench-mcp-')
   const configFile = path.join(base, 'mcp.json')
   await writeFile(configFile, JSON.stringify(config))
   const tools = new ToolRegistry()
@@ -58,7 +59,7 @@ test('parseMcpConfig validates the common mcpServers format', () => {
   assert.deepEqual(parsed.mcpServers.fs.args, ['-y', 'x'])
   assert.equal(parsed.mcpServers.web.disabled, true)
 
-  assert.throws(() => parseMcpConfig('{oops'), /Not valid JSON/)
+  assert.throws(() => parseMcpConfig('{oops'), /^Error: JSON 格式无效：第 1 行第 2 列附近有错。$/)
   assert.throws(() => parseMcpConfig('{"servers":{}}'), /"mcpServers"/)
   assert.throws(() => parseMcpConfig('{"mcpServers":{"a":{}}}'), /either "command" or "url"/)
   assert.throws(() => parseMcpConfig('{"mcpServers":{"a":{"command":"x","url":"http://y"}}}'), /either "command" or "url"/)
@@ -130,7 +131,7 @@ test('a stdio server is connected, its tools work, and failures stay contained',
 // `npx`, `uvx` and friends are .cmd scripts on Windows, which cannot be started like an .exe.
 // This starts the fixture through such a script: by full path, and by bare name found on PATH.
 test('servers started through a .cmd script work on Windows', { skip: process.platform !== 'win32' }, async () => {
-  const dir = await mkdtemp(path.join(os.tmpdir(), 'starbench mcp 测试-'))
+  const dir = await tempFolder('starbench mcp 测试-')
   // The script itself stays ASCII: cmd.exe reads batch files in the console code page.
   await writeFile(path.join(dir, 'starbench-shim.cmd'), `@echo off\r\n"${process.execPath}" "${fixture}" %*\r\n`)
   const args = ['plain', 'has space', '中文参数', 'quote"inside']
@@ -152,7 +153,7 @@ test('servers started through a .cmd script work on Windows', { skip: process.pl
 
 /** A folder for programs, a working folder somebody else filled, and a file that a planted program writes when it runs. */
 async function planted() {
-  const base = await mkdtemp(path.join(os.tmpdir(), 'starbench mcp planted '))
+  const base = await tempFolder('starbench mcp planted ')
   const bin = path.join(base, 'bin')
   const cwd = path.join(base, 'project')
   const marker = path.join(base, 'ran.txt')
@@ -250,7 +251,7 @@ test('a list of tools comes in pages, and one that goes on past the limits is no
 
 test('a list of tools that takes too long is given up on, and one that is not wanted any more as well', async (t) => {
   const server = path.resolve('test/fixtures/mcp-pages.mjs')
-  const base = await mkdtemp(path.join(os.tmpdir(), 'starbench-mcp-'))
+  const base = await tempFolder('starbench-mcp-')
   const slow = { command: process.execPath, args: [server, 'slow'] }
   const manager = new McpManager({
     configFile: path.join(base, 'mcp.json'),
@@ -277,19 +278,173 @@ test('a list of tools that takes too long is given up on, and one that is not wa
   assert.deepEqual(patient.status(), [])
 })
 
-test('a config file that does not parse is reported and can be repaired', async () => {
-  const { manager, configFile } = await setup({ mcpServers: {} })
-  await writeFile(configFile, '{ "mcpServers": { oops')
-  await assert.rejects(manager.init(), /Not valid JSON/)
-  assert.match(manager.loadError ?? '', /Not valid JSON/)
-  assert.deepEqual(manager.status(), [])
-  // The settings page still shows the broken text, so the user can fix it there.
-  assert.equal(await manager.readConfigText(), '{ "mcpServers": { oops')
+/** A token as somebody typed it into mcp.json, without its quotes: the file is no JSON, and the fault stands right at the token. */
+const TYPED = 'sk-live-0123456789abcdef'
+const BROKEN = `{\n  "mcpServers": {\n    "a": { "command": "node", "env": { "TOKEN": ${TYPED} } }\n  }\n}\n`
+/** Whether a text has anything of the file that is not its place: the token or a part of it, or the name it stands under. */
+const quotes = (text: string): boolean => /sk-|live|0123|cdef|TOKEN|env/.test(text)
 
-  await manager.saveConfigText('{"mcpServers":{}}')
+const largeTools = path.resolve('test/fixtures/mcp-large.mjs')
+const large = (mode: string) => ({ command: process.execPath, args: [largeTools, mode] })
+
+test('a tool with more to it than goes with every request is not offered to the model, and the row of its server names it', async (t) => {
+  const { tools, manager } = await setup({ mcpServers: { one: large('one') } })
+  t.after(() => manager.dispose())
+  await manager.init()
+  await manager.settled()
+  const { one } = byName(manager)
+  // One that has nearly as much as a tool may have is offered, and those after the large ones are.
+  const offered = ['before', 'nearly', 'after'].map((name) => `mcp__one__${name}`)
+  assert.deepEqual([one.state, one.tools], ['connected', offered])
+  assert.deepEqual(tools.list().map((tool) => tool.name), offered)
+  // Past it by a little, past it by far, and one whose name and description are the server's to make as long as it likes.
+  assert.equal(one.error, `这些工具太大，没有提供给模型（说明和参数超过 ${MAX_TOOL_TOKENS} Token）：huge, enormous, ${'n'.repeat(80)}`)
+  // What the page says the server's tools take is what is offered, and no request carries more.
+  assert.ok((one.toolTokens ?? 0) > 15_900 && (one.toolTokens ?? 0) < MAX_TOOL_TOKENS + 100, String(one.toolTokens))
+  // `specs` is what goes with a request.
+  assert.ok(JSON.stringify(tools.specs()).length < MAX_TOOL_TOKENS * 4 + 4000, String(JSON.stringify(tools.specs()).length))
+})
+
+test('the tools of one server together, and of all servers together, take no more of every request than they may', async (t) => {
+  // Twelve tools of 15,000 tokens each: eight are 120,000, and the ninth would make it more than a server may have.
+  const { tools, manager } = await setup({ mcpServers: { total: large('total') } })
+  t.after(() => manager.dispose())
+  await manager.init()
+  await manager.settled()
+  let status = byName(manager)
+  const eight = (server: string): string[] => [1, 2, 3, 4, 5, 6, 7, 8].map((n) => `mcp__${server}__large-${n}`)
+  assert.deepEqual([status.total.state, status.total.tools], ['connected', eight('total')])
+  assert.equal(status.total.error, `有 4 个工具没有提供给模型：这个服务器的工具加起来超过了 ${MAX_SERVER_TOOL_TOKENS} Token。`)
+  assert.ok((status.total.toolTokens ?? 0) > 120_000 && (status.total.toolTokens ?? 0) <= MAX_SERVER_TOOL_TOKENS, String(status.total.toolTokens))
+
+  // Two servers of eight such tools are past no limit.
+  await manager.saveConfigText(JSON.stringify({ mcpServers: { a: large('half'), b: large('half') } }))
+  await manager.settled()
+  status = byName(manager)
+  assert.deepEqual([status.a.tools, status.a.error, status.b.tools, status.b.error], [eight('a'), undefined, eight('b'), undefined])
+  // A third has room for one tool beside them, whatever it would have by itself.
+  await manager.saveServer(null, { name: 'c', ...large('half'), secrets: [] })
+  await manager.settled()
+  status = byName(manager)
+  assert.deepEqual([status.c.state, status.c.tools], ['connected', ['mcp__c__large-1']])
+  assert.equal(status.c.error, `有 7 个工具没有提供给模型：所有 MCP 服务器的工具加起来超过了 ${MAX_ALL_TOOL_TOKENS} Token。`)
+  assert.deepEqual([status.a.tools, status.a.error, status.b.tools, status.b.error], [eight('a'), undefined, eight('b'), undefined])
+  const all = manager.status().reduce((sum, server) => sum + (server.toolTokens ?? 0), 0)
+  assert.ok(all > 250_000 && all <= MAX_ALL_TOOL_TOKENS, String(all))
+  assert.equal(tools.list().length, 17)
+  assert.ok(JSON.stringify(tools.specs()).length < MAX_ALL_TOOL_TOKENS * 4 + 4000, String(JSON.stringify(tools.specs()).length))
+
+  // With one of the others gone it has the room, once it is connected again.
+  await manager.removeServer('a')
+  await manager.reconnectServer('c')
+  await manager.settled()
+  status = byName(manager)
+  assert.deepEqual([status.c.tools, status.c.error], [eight('c'), undefined])
+  // A server that is switched off takes nothing, and leaves its room to the others.
+  await manager.setEnabled('b', false)
+  await manager.saveServer(null, { name: 'd', ...large('half'), secrets: [] })
+  await manager.settled()
+  status = byName(manager)
+  assert.deepEqual([status.b.state, status.d.tools, status.d.error], ['disabled', eight('d'), undefined])
+})
+
+test('a config file that is no JSON is told of by its place alone, shown to nobody, and written over by nothing', async (t) => {
+  const { manager, configFile } = await setup({ mcpServers: {} })
+  t.after(() => manager.dispose())
+  await writeFile(configFile, BROKEN)
+  const place = 'JSON 格式无效：第 3 行第 49 列附近有错。'
+  // What JSON.parse says of it has the token in it, which is why none of that is passed on.
+  assert.throws(() => JSON.parse(BROKEN), (err: Error) => quotes(err.message))
+  const failed = await manager.init().then(
+    () => undefined,
+    (err: unknown) => err as Error
+  )
+  assert.ok(failed)
+  // What is written to the log is the error as it is: nothing of it has the text.
+  assert.equal(failed.message, place)
+  assert.ok(!quotes(String(failed.stack)) && !quotes(JSON.stringify(Object.entries(failed))) && failed.cause === undefined)
+  assert.equal(manager.loadError, place)
+  assert.deepEqual(manager.status(), [])
+  // The page gets none of the text, where it showed all of it once.
+  assert.equal(await manager.readConfigText(), null)
+  assert.equal(manager.loadError, place)
+
+  // Nothing the page can ask for writes over it: not the whole text, and not a change of one server.
+  const refused = /^Error: mcp\.json 现在不是有效的 JSON，没有改动。请先用别的编辑器把它改好。$/
+  await assert.rejects(manager.saveConfigText('{"mcpServers":{}}'), refused)
+  await assert.rejects(manager.setEnabled('a', false), refused)
+  await assert.rejects(manager.saveServer(null, { name: 'b', command: 'node', secrets: [] }), refused)
+  await assert.rejects(manager.removeServer('a'), refused)
+  await assert.rejects(manager.addPasted('{"mcpServers":{"c":{"command":"node"}}}', ['c']), refused)
+  assert.equal(await readFile(configFile, 'utf8'), BROKEN)
+  assert.equal(manager.loadError, place)
+
+  // Put right in another program, it is taken the next time the page asks, without the app being started again.
+  const right = JSON.stringify({ mcpServers: { a: { command: 'node', disabled: true } } }, null, 2)
+  await writeFile(configFile, right)
+  assert.equal(await manager.readConfigText(), right)
   assert.equal(manager.loadError, undefined)
+  assert.deepEqual(manager.status().map((server) => [server.name, server.state]), [['a', 'disabled']])
+})
+
+test('a config file that goes wrong while the app is open is said as soon as the page asks, and its servers stay as they were', async (t) => {
+  const first = { mcpServers: { a: { command: 'node', disabled: true } } }
+  const { manager, configFile } = await setup(first)
+  t.after(() => manager.dispose())
   await manager.init()
   assert.equal(manager.loadError, undefined)
+  await writeFile(configFile, BROKEN)
+  assert.equal(await manager.readConfigText(), null)
+  assert.equal(manager.loadError, 'JSON 格式无效：第 3 行第 49 列附近有错。')
+  assert.deepEqual(manager.status().map((server) => server.name), ['a'])
+  // Still wrong the next time, in another place.
+  await writeFile(configFile, '{"mcpServers": {}')
+  assert.equal(await manager.readConfigText(), null)
+  assert.equal(manager.loadError, 'JSON 格式无效：第 1 行第 18 列附近有错。')
+  // JSON again, but no configuration: that is shown, to be put right where it is edited.
+  await writeFile(configFile, '{"mcpServers": 5}')
+  assert.equal(await manager.readConfigText(), '{"mcpServers": 5}')
+  assert.match(manager.loadError ?? '', /"mcpServers"/)
+  await manager.saveConfigText('{"mcpServers":{}}')
+  assert.equal(manager.loadError, undefined)
+  assert.deepEqual(manager.status(), [])
+})
+
+test('a config file with nothing in it is no JSON either, but has nothing to keep from the page and can be written anew', async (t) => {
+  for (const nothing of ['', ' \r\n\t', '\ufeff', '\ufeff\n']) {
+    const { manager, configFile } = await setup({ mcpServers: {} })
+    t.after(() => manager.dispose())
+    await writeFile(configFile, nothing)
+    await assert.rejects(manager.init(), /^Error: JSON 格式无效：第 \d 行第 \d 列附近有错。$/)
+    assert.equal(await manager.readConfigText(), nothing.replace('\ufeff', ''))
+    await assert.rejects(manager.setEnabled('a', false), /请先用“直接编辑 mcp\.json”改好/)
+    await manager.saveConfigText('{"mcpServers":{}}')
+    assert.equal(manager.loadError, undefined)
+    assert.deepEqual(JSON.parse(await readFile(configFile, 'utf8')), { mcpServers: {} })
+  }
+})
+
+test('the mark some editors put in front of a text is not taken for a fault of the file', async (t) => {
+  const config = JSON.stringify({ mcpServers: { a: { command: 'node', disabled: true } } }, null, 2)
+  const { manager, configFile } = await setup({ mcpServers: {} })
+  t.after(() => manager.dispose())
+  await writeFile(configFile, `\ufeff${config}`)
+  await manager.init()
+  assert.equal(manager.loadError, undefined)
+  assert.deepEqual(manager.status().map((server) => server.name), ['a'])
+  assert.equal(await manager.readConfigText(), config)
+  // A fault in such a file is at the place an editor shows it at, which does not count the mark.
+  await writeFile(configFile, '\ufeff{\n  "mcpServers": {,}\n}')
+  assert.equal(await manager.readConfigText(), null)
+  assert.equal(manager.loadError, 'JSON 格式无效：第 2 行第 18 列附近有错。')
+})
+
+test('in main/index.ts mcp.json is pointed out at its own place, which the page does not name', async () => {
+  // Read from main/index.ts, which needs Electron to run.
+  const main = (await readFile(path.resolve('src/main/index.ts'), 'utf8')).replace(/\r\n/g, '\n')
+  assert.ok(main.includes("\nconst MCP_FILE = path.join(app.getPath('userData'), 'mcp.json')\nconst mcp = new McpManager({\n  configFile: MCP_FILE,\n"))
+  assert.ok(main.includes("\n  pageIpc.handle('mcp:showFile', () => shell.showItemInFolder(MCP_FILE))\n"))
+  assert.equal(main.split('MCP_FILE').length - 1, 3, 'and it is used for nothing else')
 })
 
 test('a missing config file means no servers', async () => {
@@ -301,7 +456,7 @@ test('a missing config file means no servers', async () => {
   })
   await manager.init()
   assert.deepEqual(manager.status(), [])
-  assert.match(await manager.readConfigText(), /"mcpServers": \{\}/)
+  assert.match((await manager.readConfigText()) ?? '', /"mcpServers": \{\}/)
 })
 
 test('an HTTP server is reached with the configured headers', async () => {

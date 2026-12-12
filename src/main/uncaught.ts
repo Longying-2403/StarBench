@@ -157,7 +157,11 @@ function placeOf(rest: string): string | undefined {
   return `${file.replaceAll('\\', '/')}:${found[2]}`
 }
 
-/** What a failure says, on one line and within its length: its own words and those of its cause, or whatever else was thrown. */
+/**
+ * What a failure says, on one line and within its length: its own words and those of its cause, or
+ * whatever else was thrown. A plugin words what it throws: so nothing of it that steers a terminal
+ * or turns the direction of text around is kept, and the page shows the rest as text.
+ */
 export function wordsOf(err: unknown): string {
   const say = (value: unknown, depth: number): string => {
     if (typeof value === 'string') return value
@@ -171,7 +175,7 @@ export function wordsOf(err: unknown): string {
     return why && !own.includes(why) ? `${own}: ${why}` : own
   }
   try {
-    const text = whole(cutAt(say(err, 0), MESSAGE_LIMIT * 4)).replace(/\s+/g, ' ').trim() || 'Error'
+    const text = whole(cutAt(say(err, 0), MESSAGE_LIMIT * 4)).replace(/[\p{Cc}\p{Bidi_Control}]+/gu, ' ').replace(/\s+/g, ' ').trim() || 'Error'
     return text.length > MESSAGE_LIMIT ? `${cutAt(text, MESSAGE_LIMIT - 1)}…` : text
   } catch {
     // Something thrown that cannot even be written down.

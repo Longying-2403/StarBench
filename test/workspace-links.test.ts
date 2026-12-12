@@ -1,12 +1,12 @@
 // Run with: node --test test/workspace-links.test.ts
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises'
-import os from 'node:os'
+import { mkdir, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { test } from 'node:test'
 import type { TestContext } from 'node:test'
 import { ToolRegistry, registerBuiltinTools } from '../src/main/tools.ts'
 import { findNamed, readImage } from '../src/main/workspace-files.ts'
+import { tempFolder } from './temp-folders.ts'
 
 // The smallest PNG there is: one transparent pixel.
 const PIXEL = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64')
@@ -18,8 +18,7 @@ const PIXEL = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQ
  * cloned repository can bring along.
  */
 async function linkedWorkspace(t: TestContext): Promise<{ base: string; workspace: string; outside: string }> {
-  const base = await mkdtemp(path.join(os.tmpdir(), 'starbench links '))
-  t.after(() => rm(base, { recursive: true, force: true }))
+  const base = await tempFolder('starbench links ', t)
   const workspace = path.join(base, 'workspace')
   const outside = path.join(base, 'outside')
   await mkdir(path.join(workspace, 'src'), { recursive: true })

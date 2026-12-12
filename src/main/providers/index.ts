@@ -41,7 +41,7 @@ const discreet = (adapter: ProviderAdapter): ProviderAdapter => ({
         ...reply, stopped: hide(reply.stopped), ...(reply.pageReason !== undefined ? { pageReason: hide(reply.pageReason) } : {})
       }
     }),
-  listModels: (connection) => discreetly(connection, () => adapter.listModels(connection)),
+  listModels: (connection, options) => discreetly(connection, () => adapter.listModels(connection, options)),
   modelInfo: (connection) => discreetly(connection, () => adapter.modelInfo(connection))
 })
 
@@ -56,4 +56,4 @@ export function adapterFor(kind: ProviderKind): ProviderAdapter {
   return ADAPTERS[kind]
 }
 
-export type { Connection, ModelReply, ModelRequest, ProviderAdapter } from './types.ts'
+export type { Connection, ListOptions, ModelReply, ModelRequest, ProviderAdapter } from './types.ts'

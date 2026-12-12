@@ -208,17 +208,22 @@ export function saidOfSetting(key: string, at: string, why: Why | 'counts'): Sai
   ]
 }
 
-/** Git itself takes a folder for no repository, or for no worktree, where `record` is what git keeps of it. */
+/**
+ * Git itself takes a folder for no repository, or for no worktree, where `record` is what git keeps
+ * of it. It says so as well where it could not open a file that another program had open just
+ * then, and nothing here can tell that from a part that is missing: so it is named among what it
+ * can be, and trying again comes first.
+ */
 export function saidOfNone(folder: string, record?: string): Said {
   if (record !== undefined) {
     return [
-      `Git does not take ${folder} for a worktree: what git keeps of it in the repository (${record}) is not there, or is not complete. If it was moved away, the worktree works again once that is back. If the worktree is not needed any more, copy the files that still are, delete its folder by hand, and then delete its conversation in StarBench, which asks first where its git branch holds commits that are not merged. StarBench does not let git look for another repository instead, so nothing was done.`,
-      ui('git 没有把 {0} 当作一个 worktree：仓库里给它保存的记录（{1}）不见了，或者不完整。如果是移走了，放回去就能恢复。如果不再需要这个 worktree，先把还需要的文件复制出来，自己删除它的文件夹，再在应用里删除它的会话。已经提交到它的 git 分支上的改动不受影响，还没合并的话，删除会话时会先问你。应用不让 git 再去找别的仓库，所以这一步什么都没做。', folder, record)
+      `Git does not take ${folder} for a worktree: what git keeps of it in the repository (${record}) is not there, or is not complete, or another program has a file of it open just now. Try again in a moment first. If it stays so and it was moved away, the worktree works again once that is back. If the worktree is not needed any more, copy the files that still are, delete its folder by hand, and then delete its conversation in StarBench, which asks first where its git branch holds commits that are not merged. StarBench does not let git look for another repository instead, so nothing was done.`,
+      ui('git 没有把 {0} 当作一个 worktree：仓库里给它保存的记录（{1}）不见了、不完整，或者里面有文件暂时被别的程序占用。先稍后再试一次。还是这样的话：如果是移走了，放回去就能恢复；如果不再需要这个 worktree，先把还需要的文件复制出来，自己删除它的文件夹，再在应用里删除它的会话。已经提交到它的 git 分支上的改动不受影响，还没合并的话，删除会话时会先问你。应用不让 git 再去找别的仓库，所以这一步什么都没做。', folder, record)
     ]
   }
   return [
-    `Git does not take ${folder} for a repository of its own: the .git in it is not complete, or is damaged. StarBench does not let git look for another repository instead, so nothing was done.`,
-    ui('git 没有把 {0} 当作一个仓库：里面的 .git 不完整，或者已经损坏。应用不让 git 再去找别的仓库，所以这一步什么都没做。', folder)
+    `Git does not take ${folder} for a repository of its own: the .git in it is not complete, or is damaged, or another program has a file of it open just now. StarBench does not let git look for another repository instead, so nothing was done. Try again in a moment. If it stays so, look at what that .git holds.`,
+    ui('git 没有把 {0} 当作一个仓库：里面的 .git 不完整、已经损坏，或者里面有文件暂时被别的程序占用。应用不让 git 再去找别的仓库，所以这一步什么都没做。稍后再试一次；还是这样的话，再检查这个 .git。', folder)
   ]
 }
 

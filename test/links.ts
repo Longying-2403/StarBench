@@ -1,10 +1,16 @@
 // Links of every kind that a test can make, each to a folder that the test has made for it.
+//
+// A link a test makes leads only into folders of that test's own, never outside them: a junction by
+// the number of the volume above all (`byVolume`). `clear` below goes through no link (H1). But the
+// git and worktree tests still delete whole folders of theirs as they run, in many places, with
+// `fs.rm` and `recursive`; and `fs.rm` can take such a junction for a folder, go into it, and
+// delete what it leads to. Until those are changed too, this holds for every test.
 
 import { execFileSync } from 'node:child_process'
-import { readdirSync, rmdirSync } from 'node:fs'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { letGoOfAll } from './hold.ts'
+import { deleteListed } from './temp-folders.ts'
 
 const windows = process.platform === 'win32'
 
@@ -12,6 +18,10 @@ const windows = process.platform === 'win32'
  * Makes a junction that names its place by the number of the volume, and not by the letter of the
  * drive. One that a drive is mounted by does so, too. Node knows no such link: `lstat` tells of what
  * it leads to. Whether there is something is not asked as it is made.
+ *
+ * A test makes one only to a folder of its own (H1). `clear` below goes through no link, but tests
+ * still delete whole folders of theirs as they run, with `fs.rm` and `recursive`; and `fs.rm` takes
+ * such a junction for a folder, goes into it, and deletes what it leads to.
  */
 function byVolume(target: string, at: string): void {
   const { root } = path.parse(target)
@@ -41,31 +51,33 @@ export async function linkKinds(scratch: string): Promise<[kind: string, link: (
 /** Deletes a link to a folder, and nothing else. On Windows, it goes as an empty folder: Node cannot delete each of them as a link. */
 export const dropLink = (at: string): Promise<void> => (windows ? fs.rmdir(at) : fs.unlink(at))
 
-/** Deletes the links to folders in a folder on Windows, however deep they lie. */
-function dropLinks(dir: string): void {
-  const entries = quietly(() => readdirSync(dir, { withFileTypes: true })) ?? []
-  for (const entry of entries) {
-    const at = path.join(dir, entry.name)
-    if (entry.isSymbolicLink()) quietly(() => rmdirSync(at))
-    else if (entry.isDirectory()) dropLinks(at)
-  }
-}
-
-function quietly<T>(act: () => T): T | null {
-  try {
-    return act()
-  } catch {
-    return null
-  }
-}
+/**
+ * How often a folder that is still there is gone through again, the last time after a wait of a
+ * second: a program that held a file in it can take a moment to end once it is let go of.
+ */
+const ROUNDS = 10
+const there = (at: string): Promise<boolean> => fs.lstat(at).then(
+  () => true,
+  () => false
+)
 
 /**
- * Deletes the folder of a test. Where the test failed, there can still be links of every kind in
- * it, and files that are held, and other functions in the place of some in `fs`. On Windows,
- * `fs.rm` cannot delete each kind of link, nor what is held, and tries for minutes, or for hours.
+ * Deletes the folder of a test (H1). Where the test failed, there can still be links of every kind
+ * in it, files that are held, and other functions in the place of some in `fs`. It goes as the
+ * temporary folders of the tests go (`deleteListed` in temp-folders.ts): only what is listed is
+ * gone through, a link of whatever kind goes itself and is never gone into, and what another
+ * program still holds stays. `fs.rm` takes a junction by the volume (`byVolume`) for a folder, as
+ * `lstat` does, went into it and deleted what it leads to.
+ *
+ * Each time through, nothing is tried twice. The waiting is done here, between the times, with the
+ * event loop going on: a program of its own that is told to let go (`holdForReading`) is told so
+ * only then, and ends only then.
  */
 export async function clear(root: string): Promise<void> {
   letGoOfAll()
-  if (windows) dropLinks(root)
-  await fs.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
+  for (let round = 1; ; round++) {
+    deleteListed(root, 0)
+    if (round > ROUNDS || !(await there(root))) return
+    await new Promise((resolve) => setTimeout(resolve, round * 100))
+  }
 }

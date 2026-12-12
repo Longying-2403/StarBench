@@ -1,16 +1,15 @@
 // Run with: node --test test/mcp-headers.test.ts
 import assert from 'node:assert/strict'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
-import os from 'node:os'
+import { writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { test } from 'node:test'
 import { forInterface, installInterfaceLanguage, setInterfaceLanguage } from '../src/main/interface-language.ts'
 import { McpManager } from '../src/main/mcp.ts'
 import { ToolRegistry } from '../src/main/tools.ts'
+import { tempFolder } from './temp-folders.ts'
 
 test('headers are not sent over plain http to an address on the internet', async (t) => {
-  const dir = await mkdtemp(path.join(os.tmpdir(), 'starbench mcp '))
-  t.after(() => rm(dir, { recursive: true, force: true }))
+  const dir = await tempFolder('starbench mcp ', t)
   const configFile = path.join(dir, 'mcp.json')
   // An address of the range kept for documentation. Nothing is sent to it: the test sees what would be.
   const sent: string[] = []

@@ -7,8 +7,10 @@
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { writtenAddress } from '../shared/links.ts'
+import { lineOf, writtenAddress } from '../shared/links.ts'
 import type { FileProblem, ImagePreview, OpenOutcome } from '../shared/types.ts'
+import { textOf } from './attachments.ts'
+import { LOOKED_AT_BYTES, notTextKind } from './not-text.ts'
 import { hostOf } from './real-path.ts'
 import { strays } from './shell-path.ts'
 import { OutsideWorkspace, StrayedWorkspace, wholePath } from './tools.ts'
@@ -136,16 +138,42 @@ export interface Shell {
   showItemInFolder(full: string): void
 }
 
+/** The most of a file that the app's own window shows at a line (D11). A larger one is opened as any other file. */
+export const MAX_SHOWN_BYTES = 2 * 1024 * 1024
+
+/**
+ * The words of a file that a link names at a line of it, to be shown in the app's own window (D11),
+ * or null where that is not done: a file too large, or one that is no text (not-text.ts, and the
+ * way an attached file is told to be one, `textOf`). Read from where the file was looked at and
+ * nowhere else. Showing it runs nothing.
+ */
+async function textToShow(found: NamedFile): Promise<string | null> {
+  if (found.directory || found.size > MAX_SHOWN_BYTES) return null
+  const bytes = await fs.readFile(found.full).catch(() => null)
+  if (!bytes || bytes.byteLength > MAX_SHOWN_BYTES || notTextKind(bytes.subarray(0, LOOKED_AT_BYTES))) return null
+  return textOf(bytes)
+}
+
 /**
  * Does what a press on a link to a file does (`howToOpen`), and on a picture. Nothing is done where
  * the system would go to something else by the path (`strays`): that was not looked at here, and
  * can be a program, or lie on another computer. `place` is as for `findNamed`.
+ *
+ * A link that names a line at its end (`lineOf`, D11) has it taken off before the file is looked
+ * for, and is checked as any other. A text file is then shown in the app's own window at that line
+ * (`shown`); any other is opened or pointed out as it would be without the line, which is handed to
+ * nothing outside the app.
  */
 export async function openNamed(shell: Shell, workspace: string, address: string, place: string = workspace): Promise<OpenOutcome> {
-  const found = await findNamed(workspace, address, place)
+  const at = lineOf(address)
+  const found = await findNamed(workspace, at ? at.address : address, place)
   if (typeof found === 'string') return { ok: false, reason: found }
   const stray = await strays(found)
   if (stray) return { ok: false, ...stray }
+  if (at) {
+    const text = await textToShow(found)
+    if (text !== null) return { ok: true, how: 'shown', name: path.basename(found.real), text, line: at.line }
+  }
   if (howToOpen(found) === 'reveal') {
     shell.showItemInFolder(found.full)
     return { ok: true, how: 'revealed' }

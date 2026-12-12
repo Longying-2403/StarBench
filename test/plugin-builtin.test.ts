@@ -1,18 +1,18 @@
 // Run with: node --test test/plugin-builtin.test.ts
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
-import os from 'node:os'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { test } from 'node:test'
 import { createKernel } from '../src/main/kernel.ts'
 import { PluginManager } from '../src/main/plugins.ts'
 import { ToolRegistry } from '../src/main/tools.ts'
+import { tempFolder } from './temp-folders.ts'
 
 const signal = new AbortController().signal
 
 /** A plugins folder of the person's own, a folder of plugins that come with the app, and a manager over both, wired as the app wires it. */
 async function setup(state?: object) {
-  const base = await mkdtemp(path.join(os.tmpdir(), 'starbench-builtin-'))
+  const base = await tempFolder('starbench-builtin-')
   const dir = path.join(base, 'plugins')
   const builtinDir = path.join(base, 'app', 'plugins')
   const stateFile = path.join(base, 'plugins.json')
@@ -80,7 +80,7 @@ test("a plugin of the person's own stands in front of the built-in one of the sa
 })
 
 test('a manager without a folder of built-in plugins works as before', async () => {
-  const base = await mkdtemp(path.join(os.tmpdir(), 'starbench-builtin-'))
+  const base = await tempFolder('starbench-builtin-')
   const tools = new ToolRegistry()
   const kernel = await createKernel({ tools })
   const manager = new PluginManager({ root: kernel.root, tools, dir: path.join(base, 'plugins'), builtinDir: path.join(base, 'not', 'there'), stateFile: path.join(base, 'plugins.json') })

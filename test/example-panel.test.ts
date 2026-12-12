@@ -1,8 +1,7 @@
 // Run with: node --test test/example-panel.test.ts
 // The example plugin with an interface is what people copy to start their own: it has to work.
 import assert from 'node:assert/strict'
-import { cp, mkdtemp, readFile } from 'node:fs/promises'
-import os from 'node:os'
+import { cp, readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { test } from 'node:test'
 import { pathToFileURL } from 'node:url'
@@ -14,11 +13,12 @@ import { PluginManager } from '../src/main/plugins.ts'
 import { ToolRegistry } from '../src/main/tools.ts'
 import { disposeOf, panelOf, setupOf, slotsOf } from '../src/shared/plugin-ui.ts'
 import type { PluginPlaceProps } from '../src/shared/plugin-ui.ts'
+import { tempFolder } from './temp-folders.ts'
 
 const EXAMPLE = path.resolve('examples/plugins/hello-panel')
 
 test('the example plugin with a panel starts, and its two halves talk', async () => {
-  const base = await mkdtemp(path.join(os.tmpdir(), 'starbench-example-'))
+  const base = await tempFolder('starbench-example-')
   const dir = path.join(base, 'plugins')
   await cp(EXAMPLE, path.join(dir, 'hello-panel'), { recursive: true })
 

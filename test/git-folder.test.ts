@@ -450,13 +450,14 @@ test('links are looked for all over a .git folder, and behind those that are fou
   const real = fs.readdir as unknown as (...args: unknown[]) => Promise<unknown>
   const folder = (name: string): object => ({ name, isSymbolicLink: () => false, isDirectory: () => true })
   let asked = 0
-  // Each folder holds another few, without end.
+  // Each folder holds another few, without end. Far past where a look has to stop, they hold
+  // nothing any more: a look that does not stop fails here, and does not fill the memory.
   const few = ['a', 'b', 'c'].map(folder)
   const endless = t.mock.method(fs, 'readdir', async (...args: unknown[]) => {
     if (!String(args[0]).startsWith(path.join(shared, 'deep', 'er'))) return real.apply(fs, args)
     asked++
     await new Promise((resolve) => setImmediate(resolve))
-    return few
+    return asked > 40_000 ? [] : few
   })
   const readdirOf = fs.readdir as unknown as (...args: unknown[]) => Promise<unknown>
   const statOf = fs.lstat as unknown as (...args: unknown[]) => Promise<unknown>
@@ -464,26 +465,65 @@ test('links are looked for all over a .git folder, and behind those that are fou
   assert.ok(asked < 30_000, String(asked))
   // As soon as anything is refused, the rest is left: there is as much to it as can be.
   asked = 0
+  let askedThen = -1
+  let letGo = (): void => {}
+  const refused = new Promise<void>((resolve) => (letGo = resolve))
   const failing = t.mock.method(fs, 'lstat', async (...args: unknown[]) => {
-    if (asked < 100 || String(args[0]) !== m.at('logs/gone')) return statOf.apply(fs, args)
+    if (asked < 100 || String(args[0]) !== m.at('alone/gone')) return statOf.apply(fs, args)
+    askedThen = asked
+    // All that follows from this at once is done before the next round, which lets the others go.
+    setImmediate(letGo)
     throw Object.assign(new Error('busy'), { code: 'EBUSY' })
   })
-  await fs.rm(m.at('logs/gone'))
-  await m.link('logs/gone', path.join(m.root, 'nowhere'))
+  // The link that fails is alone in its folder. A look is over once nothing of it is at work, so
+  // a link with folders beside it stops the rest only when those are read through, and that
+  // takes as long as the disk does.
+  await m.link('alone/gone', path.join(m.root, 'nowhere'))
   const slow = t.mock.method(fs, 'readdir', async (...args: unknown[]) => {
     const entries = await readdirOf.apply(fs, args)
-    // The folder with the link that fails comes when the others are well under way.
-    if (String(args[0]) === m.at('logs')) while (asked < 100) await new Promise((resolve) => setImmediate(resolve))
+    // The folder with the link that fails comes when the others are well under way. From then
+    // on those wait until the link has failed: nothing here goes by how fast a disk is read.
+    if (String(args[0]) === m.at('alone')) while (asked < 100) await new Promise((resolve) => setImmediate(resolve))
+    else if (asked >= 100 && String(args[0]).startsWith(path.join(shared, 'deep', 'er'))) await refused
     return entries
   })
-  await assert.rejects(lookForLinks(m.repo), (err: unknown) => err instanceof OddFolder && err.amiss === 'unread' && err.at === m.at('logs/gone'))
-  assert.ok(asked < 18_000, String(asked))
+  // Should the link never be looked at, the others are let go all the same, and the look ends as it must not.
+  const guard = setTimeout(letGo, 120_000)
+  await assert.rejects(lookForLinks(m.repo), (err: unknown) => err instanceof OddFolder && err.amiss === 'unread' && err.at === m.at('alone/gone')).finally(() => clearTimeout(guard))
+  // Not one more folder was asked for.
+  assert.equal(asked, askedThen)
   // And nothing of it goes on.
   const then = asked
   await new Promise((resolve) => setTimeout(resolve, 200))
   assert.equal(asked, then)
   slow.mock.restore()
   failing.mock.restore()
+  // A link that fails beside folders that are read slowly: the rest goes on for as long as those
+  // are read. Whichever comes first, that they are read through or that the rest is at its end,
+  // the look is refused, and the rest has stopped.
+  asked = 0
+  const beside = t.mock.method(fs, 'lstat', async (...args: unknown[]) => {
+    if (asked < 100 || String(args[0]) !== m.at('logs/gone')) return statOf.apply(fs, args)
+    throw Object.assign(new Error('busy'), { code: 'EBUSY' })
+  })
+  const slowly = t.mock.method(fs, 'readdir', async (...args: unknown[]) => {
+    const entries = await readdirOf.apply(fs, args)
+    if (String(args[0]) === m.at('logs')) while (asked < 100) await new Promise((resolve) => setImmediate(resolve))
+    else if (String(args[0]).startsWith(m.at('logs/refs'))) await new Promise((resolve) => setTimeout(resolve, 50))
+    return entries
+  })
+  await assert.rejects(
+    lookForLinks(m.repo),
+    (err: unknown) => err instanceof OddFolder && (err.amiss === 'unread' ? err.at === m.at('logs/gone') : err.amiss === 'many' && err.at.startsWith(m.at()))
+  )
+  // A folder behind a link is counted before it is asked for, so no more of them are asked for
+  // than a look may go through (`MAX_BEHIND_LINKS`), however long the folders beside the link take.
+  assert.ok(asked <= 20_000, String(asked))
+  const last = asked
+  await new Promise((resolve) => setTimeout(resolve, 200))
+  assert.equal(asked, last)
+  slowly.mock.restore()
+  beside.mock.restore()
   endless.mock.restore()
   // No such end is set to what lies in .git itself.
   await fs.rm(m.at('objects/info'))

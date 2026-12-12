@@ -119,11 +119,23 @@ function isIn(names: Names, { section, middle, name }: Parts): boolean {
  * What a repository may have as it is. Those of git were tried one by one with git 2.54, each
  * through the whole life of a worktree: no program was started for any of them, and no file that
  * one names was opened. Those of Git LFS are the ones that its own help says nothing of the kind of.
+ * Eight that came later were tried the same way with Git for Windows 2.56.1, which is the first
+ * to know them: `branch.<name>.deleteMerged`, `core.configLockTimeout`, `core.sha1dcBackend`
+ * (by its values, `fine`), `fetch.followRemoteHEAD`, `log.graphIndent`,
+ * `promisor.acceptFromServerUrl`, `remote.<name>.advertisedAs` and `repo.structure.top`.
+ * `index.maxPathLen` came with them and is not here. It starts no program and names no file,
+ * but with it git no longer goes by the files it tracks whose paths are longer: a merge that
+ * brings one is refused with nothing changed, and so is an update, while `reset --keep`, which
+ * takes a merge back, moves HEAD and leaves such a file in the folder as one that is not tracked.
+ * The app would say that the merge was taken back with a file of it still there.
  *
  * Some name a program or an address for the network (`core.sshCommand`, `credential`, `http`,
  * `remote`). They are here only because nothing that is run gets there. That rests on all that
  * every command is given for it (`OFFLINE` and `fixedFlags` in git.ts), for git and for Git LFS,
  * which goes by other things. Whoever changes any of it has to go through these again.
+ * `promisor.acceptFromServerUrl` is one of these: it says which addresses a server may name for
+ * git to add as a remote of its own accord, and to take fields from that the server sends, a token
+ * among them. It does nothing while git reaches no server, and is here for that alone.
  */
 const LET = namesIn(`
   add: ignore-errors ignoreErrors
@@ -134,7 +146,7 @@ const LET = namesIn(`
   author: email name
   bitmappseudomerge: *.decay *.maxMerges *.pattern *.sampleRate *.stableSize *.stableThreshold *.threshold
   blame: blankBoundary coloring date ignoreRevsFile markIgnoredLines markUnblamableLines showEmail showRoot
-  branch: *.description *.merge *.pushRemote *.rebase *.remote autoSetupMerge autoSetupRebase sort
+  branch: *.deleteMerged *.description *.merge *.pushRemote *.rebase *.remote autoSetupMerge autoSetupRebase sort
   checkout: defaultRemote guess thresholdForParallelism workers
   clean: requireForce
   clone: defaultRemoteName filterSubmodules rejectShallow
@@ -144,7 +156,7 @@ const LET = namesIn(`
   commitgraph: changedPaths changedPathsVersion generationVersion maxNewFilters readChangedPaths
   committer: email name
   completion: commands
-  core: WSLCompat abbrev alternateRefsPrefixes autocrlf bare bigFileThreshold checkRoundtripEncoding checkStat commentChar commentString commitGraph compression configWriteLockTimeoutMS createObject deltaBaseCacheLimit editor eol fileMode filesRefLockTimeout fsmonitorHookVersion fsync fsyncMethod fsyncObjectFiles hideDotFiles ignoreCase lockfilePid logAllRefUpdates longpaths looseCompression maxTreeDepth notesRef packedGitLimit packedGitWindowSize packedRefsTimeout pager precomposeUnicode preloadIndex repositoryFormatVersion safecrlf sharedRepository sparseCheckout sparseCheckoutCone splitIndex sshCommand symlinks trustctime useReplaceRefs warnAmbiguousRefs whitespace
+  core: WSLCompat abbrev alternateRefsPrefixes autocrlf bare bigFileThreshold checkRoundtripEncoding checkStat commentChar commentString commitGraph compression configLockTimeout configWriteLockTimeoutMS createObject deltaBaseCacheLimit editor eol fileMode filesRefLockTimeout fsmonitorHookVersion fsync fsyncMethod fsyncObjectFiles hideDotFiles ignoreCase lockfilePid logAllRefUpdates longpaths looseCompression maxTreeDepth notesRef packedGitLimit packedGitWindowSize packedRefsTimeout pager precomposeUnicode preloadIndex repositoryFormatVersion safecrlf sharedRepository sparseCheckout sparseCheckoutCone splitIndex sshCommand symlinks trustctime useReplaceRefs warnAmbiguousRefs whitespace
   credential: * *.*
   credentialcache: *
   credentialstore: *
@@ -153,7 +165,7 @@ const LET = namesIn(`
   extensions: compatObjectFormat noop noop-v1 objectFormat partialClone preciousObjects relativeWorktrees submodulePathConfig worktreeConfig
   fastimport: unpackLimit
   feature: experimental manyFiles
-  fetch: all bundleCreationToken bundleURI fsck.* fsckObjects negotiationAlgorithm output parallel prune pruneTags recurseSubmodules showForcedUpdates unpackLimit writeCommitGraph
+  fetch: all bundleCreationToken bundleURI followRemoteHEAD fsck.* fsckObjects negotiationAlgorithm output parallel prune pruneTags recurseSubmodules showForcedUpdates unpackLimit writeCommitGraph
   filter: *.extrakeys *.required
   format: attach cc commitListFormat coverFromDescription coverLetter encodeEmailHeaders filenameMaxLength forceInBodyFrom from headers mboxrd noprefix notes numbered outputDirectory pretty signOff signature signatureFile subjectPrefix suffix thread to useAutoBase
   fsck: *
@@ -172,7 +184,7 @@ const LET = namesIn(`
   init: defaultBranch defaultObjectFormat defaultRefFormat defaultSubmodulePathConfig
   interactive: singleKey
   lfs: *.access *.activityTimeout *.contentType *.locksVerify *.sshTransfer activityTimeout allowIncompletePush basicTransfersOnly batch cacheCredentials concurrentTransfers contentType defaultTokenTTL dialTimeout fetchExclude fetchInclude fetchRecentAlways fetchRecentCommitsDays fetchRecentRefsDays fetchRecentRemoteRefs forceProgress gitProtocol keepAlive largeFileWarning lockIgnoredFiles locksVerify pathFilterCacheSize pruneOffsetDays pruneRemoteToCheck pruneVerifyRemoteAlways pruneVerifyUnreachableAlways pushUrl repositoryFormatVersion setLockableReadOnly ssh.autoMultiplex ssh.retries sshTransfer tlsTimeout transfer.batchSize transfer.enableHrefRewrite transfer.maxRetries transfer.maxRetryDelay transfer.maxVerifies tusTransfers
-  log: abbrevCommit date decorate diffMerges excludeDecoration follow graphColors initialDecorationSet showRoot showSignature
+  log: abbrevCommit date decorate diffMerges excludeDecoration follow graphColors graphIndent initialDecorationSet showRoot showSignature
   lsrefs: unborn
   mailinfo: scissors
   mailmap: blob file
@@ -183,17 +195,18 @@ const LET = namesIn(`
   pack: allowPackReuse compression deltaCacheLimit deltaCacheSize depth indexVersion island islandCore packSizeLimit preferBitmapTips readReverseIndex threads useBitmapBoundaryTraversal useBitmaps usePathWalk useSparse window windowMemory writeBitmapHashCache writeBitmapLookupTable writeBitmaps writeReverseIndex
   pager: *
   pretty: *
-  promisor: acceptFromServer advertise checkFields quiet sendFields storeFields
+  promisor: acceptFromServer acceptFromServerUrl advertise checkFields quiet sendFields storeFields
   protocol: *.allow allow version
   pull: autoStash ff rebase
   push: autoSetupRemote default followTags gpgSign negotiate pushOption recurseSubmodules useBitmaps useForceIfIncludes
   rebase: abbreviateCommands autoSquash autoStash backend forkPoint instructionFormat maxLabelLength missingCommitsCheck rebaseMerges rescheduleFailedExec stat updateRefs
   receive: advertiseAtomic advertisePushOptions autogc certNonceSeed certNonceSlop denyCurrentBranch denyDeleteCurrent denyDeletes denyNonFastForwards fsck.* fsckObjects hideRefs keepAlive maxInputSize procReceiveRefs shallowUpdate unpackLimit updateServerInfo
   reftable: blockSize geometricFactor indexObjects lockTimeout restartInterval
-  remote: *.fetch *.followRemoteHEAD *.lfspushurl *.lfsurl *.mirror *.negotiationInclude *.negotiationRestrict *.partialclonefilter *.promisor *.proxy *.proxyAuthMethod *.prune *.pruneTags *.push *.pushurl *.serverOption *.skipDefaultUpdate *.skipFetchAll *.tagOpt *.url lfsdefault lfspushdefault pushDefault
+  remote: *.advertisedAs *.fetch *.followRemoteHEAD *.lfspushurl *.lfsurl *.mirror *.negotiationInclude *.negotiationRestrict *.partialclonefilter *.promisor *.proxy *.proxyAuthMethod *.prune *.pruneTags *.push *.pushurl *.serverOption *.skipDefaultUpdate *.skipFetchAll *.tagOpt *.url lfsdefault lfspushdefault pushDefault
   remotes: *
   repack: cruftDepth cruftThreads cruftWindow cruftWindowMemory midxMustContainCruft midxNewLayerThreshold midxSplitFactor packKeptObjects updateServerInfo useDeltaBaseOffset useDeltaIslands writeBitmaps
   replay: refAction
+  repo: structure.top
   rerere: autoUpdate
   revert: reference
   safe: bareRepository directory
@@ -278,12 +291,17 @@ const ASIDE: readonly (readonly [Names, string])[] = [
   [namesIn('gpg: ssh.defaultKeyCommand'), '']
 ]
 
-/** The sections that the newest git has, and that of Git LFS. Any other is asked of the git that is run (`Known`). */
+/**
+ * The sections that the newest git has, and that of Git LFS. Any other is asked of the git that is
+ * run (`Known`). `repo` is one that only Git for Windows 2.56.1 and later have: being here, what
+ * is not listed under it is refused whichever git is run, and not let be by an older one that does
+ * not know the section.
+ */
 const SECTIONS = new Set(
   (
     'add advice alias am apply attr author bitmappseudomerge blame branch browser bundle checkout clean clone color column commit commitgraph committer completion core credential credentialcache credentialstore ' +
     'diff difftool extensions fastimport feature fetch filter format fsck fsmonitor gc gitcvs gitweb gpg grep gui guitool help hook http i18n imap include includeif index init instaweb interactive lfs log lsrefs ' +
-    'mailinfo mailmap maintenance man merge mergetool notes pack pager pretty promisor protocol pull push rebase receive reftable remote remotes repack replay rerere revert safe sendemail sendpack sequence showbranch ' +
+    'mailinfo mailmap maintenance man merge mergetool notes pack pager pretty promisor protocol pull push rebase receive reftable remote remotes repack replay repo rerere revert safe sendemail sendpack sequence showbranch ' +
     'sideband sparse splitindex ssh stash status submodule survey tag tar trace2 trailer transfer uploadarchive uploadpack uploadpackfilter url user versionsort web windows worktree'
   ).split(' ')
 )
@@ -382,9 +400,13 @@ export function fileNamed({ key, value }: Setting, format: string | null): FileN
  *     be one of `NO_SERVER`; every address begins with nothing.
  *   - Where the repository of a module lies in this one.
  *   - How git signs. Whether a file is read for it hangs on that (`fileNamed`).
+ *   - Which of its own ways Git for Windows works out SHA-1 with. Its documentation names three,
+ *     each of which notices a collision that was made on purpose. They are taken as it writes
+ *     them, and any other value is refused: a way that came later might not.
  */
 function fine({ value }: Setting, parts: Parts): boolean | null {
   if (isIn(FORMAT, parts)) return FORMATS.has(value)
+  if (isIn(SHA1DC_BACKEND, parts)) return SHA1DC_BACKENDS.has(value)
   if (isIn(REF_STORAGE, parts)) return value === 'files' || value === 'reftable'
   if (isIn(INSTEAD_OF, parts)) return !NO_SERVER.startsWith(value)
   if (isIn(MODULE_DIR, parts)) return !/^\/|\.\.|[:\\]/.test(value)
@@ -431,6 +453,8 @@ const REF_STORAGE = namesIn('extensions: refStorage')
 const INSTEAD_OF = namesIn('url: *.insteadOf *.pushInsteadOf')
 const MODULE_DIR = namesIn('submodule: *.gitdir')
 const FORMAT = namesIn('gpg: format')
+const SHA1DC_BACKEND = namesIn('core: sha1dcBackend')
+const SHA1DC_BACKENDS: ReadonlySet<string> = new Set(['c', 'accel', 'rust'])
 const REMOTE_URL = namesIn('remote: *.url')
 
 const WHY: readonly (readonly [Names, Why])[] = [

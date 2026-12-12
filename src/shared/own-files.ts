@@ -5,7 +5,7 @@ import { ui } from './ui-text.ts'
 // finds that out, and by the page, which shows it. Nothing here reads a file.
 
 /** The app's own files, apart from those of the conversations. */
-export type OwnFile = 'settings' | 'plugins' | 'memory' | 'usage' | 'updates' | 'mcp'
+export type OwnFile = 'settings' | 'plugins' | 'memory' | 'usage' | 'updates' | 'mcp' | 'connectors'
 
 /** A file that was broken, with what came of it. */
 export interface BrokenFile {
@@ -45,7 +45,8 @@ const NAMES: Record<OwnFile, string> = {
   get memory() { return ui('记忆的设置文件（memory 文件夹里的 settings.json）') },
   get usage() { return ui('用量记录（usage.json）') },
   get updates() { return ui('检查更新的记录（updates.json）') },
-  get mcp() { return ui('MCP 的设置文件（mcp.json）') }
+  get mcp() { return ui('MCP 的设置文件（mcp.json）') },
+  get connectors() { return ui('连接器的设置文件（connectors.json）') }
 }
 
 /** Who may hold a file. */
@@ -82,6 +83,16 @@ export const reasonAfter = (message: string, prefix: typeof UNSENT | typeof NOT_
 /** Said of one whose file is broken. It is left as it is. */
 export const SESSION_BROKEN = "这个对话的文件坏了，读不出里面的内容。文件没有改动，还在应用数据文件夹的 sessions 里。"
 
+/**
+ * Why a note of the memory was not made one for this computer only: that it is one from now on is
+ * written down before the note is changed, in a file of the memory's own (main/memory-tightened.ts),
+ * and that file cannot be read or written just now. It is not one of the `OwnFile`s: the person
+ * is told of it only where it matters, here and where a message waits for it (memory-history.ts).
+ * A sentence of its own, without `NOT_SAVED` before it: the page shows why a note was not changed
+ * as it is told.
+ */
+export const noteNotKeptBackText = (): string => ui('这条记忆没有改动：要把它改成「仅本地」，应用得先在一个文件里记下来（memory 文件夹里的 tightened.json），这个文件现在用不了，{0}。请稍后再试。', ui(HELD))
+
 /** Said of a note of the memory that cannot be read for now, on its page. */
 export const noteHeldText = (): string => ui('这条记忆还在，只是它的文件暂时打不开，{0}。文件没有改动，请稍后再试。', ui(HELD))
 
@@ -102,7 +113,8 @@ const UNTIL_READ = {
   get plugins() { return ui('插件还没有启动') },
   get memory() { return ui('记忆按关闭处理') },
   get usage() { return ui('新的用量先记在内存里，之后再和以前的合并') },
-  get mcp() { return ui('MCP 服务器还没有连接') }
+  get mcp() { return ui('MCP 服务器还没有连接') },
+  get connectors() { return ui('连接器还没有连接') }
 } satisfies Partial<Record<OwnFile, string>>
 
 /** The notice of what cannot be read for now. Null where there is nothing to say. */
@@ -120,7 +132,9 @@ const AFTER_BROKEN: Record<BrokenFile['file'], string> = {
   get plugins() { return ui('插件的设置文件坏了，插件已经全部停用。需要的插件请重新启用和设置。') },
   get memory() { return ui('记忆的设置文件坏了，记忆已经关闭，记下的内容还在。重新启用前，请检查每个模型服务能不能用记忆。') },
   get usage() { return ui('用量记录坏了，从现在起重新统计。查询余额的开关和提醒金额需要重新设置。') },
-  get updates() { return ui('检查更新的记录坏了，自动检查更新已经关闭。') }
+  get updates() { return ui('检查更新的记录坏了，自动检查更新已经关闭。') },
+  // The copy that is kept of it is said to hold a token, sealed: the person may want to delete it.
+  get connectors() { return ui('连接器的设置文件坏了，连接器已经断开，需要重新连接。另存的那份文件里可能还有加密保存的令牌。') }
 }
 
 /** The notice of what was broken. Null where nothing was. */

@@ -6,7 +6,7 @@
 
 ## 简体中文
 
-StarBench 已知的安全问题和 bug，修好的也留在这里。最后一次更新是 2026-12-11，对应 0.1.0-r.16。
+StarBench 已知的安全问题和 bug，修好的也留在这里。最后一次更新是 2026-12-13，对应 0.1.0-r.17。
 
 - 新发现的安全问题，请用[私密漏洞报告](https://github.com/Longying-2403/StarBench/security/advisories/new)告诉作者，只有作者看得到；请不要开公开的 issue。
 - 一般 bug 请[开 issue](https://github.com/Longying-2403/StarBench/issues/new/choose)。
@@ -106,8 +106,14 @@ StarBench 已知的安全问题和 bug，修好的也留在这里。最后一次
 | B89 | Low | Bug | 0.1.0-r.14 | [加了模型读不到内容的文件，只有鼠标停在上面才看得到说明](#b89-加了模型读不到内容的文件只有鼠标停在上面才看得到说明) | ✓ 0.1.0-r.16 |
 | S90 | Low | 安全 | 0.1.0-r.14 | [代码字体会把几个符号画成一个，确认框里的命令和实际运行的看起来不一样](#s90-代码字体会把几个符号画成一个确认框里的命令和实际运行的看起来不一样) | ✓ 0.1.0-r.16 |
 | S91 | Low | 隐私 | 0.1.0-r.14 | [远程 MCP 服务器把请求转到别的地址时，你给它填的请求头可能跟着过去](#s91-远程-mcp-服务器把请求转到别的地址时你给它填的请求头可能跟着过去) | ✗ |
-| B92 | Low | Bug | 0.1.0-r.14 | [UTF-16 的文字文件，读出来模型读不懂](#b92-utf-16-的文字文件读出来模型读不懂) | ✗ |
-| S93 | Low | 安全 | 0.1.0-r.14 | [回答里看不见的字符，界面上不标出来，复制时也原样带走](#s93-回答里看不见的字符界面上不标出来复制时也原样带走) | ✗ |
+| B92 | Low | Bug | 0.1.0-r.14 | [UTF-16 的文字文件，读出来模型读不懂](#b92-utf-16-的文字文件读出来模型读不懂) | ✓ 0.1.0-r.17 |
+| S93 | Low | 安全 | 0.1.0-r.14 | [回答里看不见的字符，界面上不标出来，复制时也原样带走](#s93-回答里看不见的字符界面上不标出来复制时也原样带走) | ✓ 0.1.0-r.17 |
+| S94 | **Medium** | 安全 | 0.1.0-r.16 | [本地 MCP 服务器经过 cmd.exe 启动时，配置里的参数可能多执行别的命令](#s94-本地-mcp-服务器经过-cmdexe-启动时配置里的参数可能多执行别的命令) | ✓ 0.1.0-r.17 |
+| S95 | **Medium** | 隐私 | 0.1.0-r.16 | [启动 StarBench 的环境里的几个变量，可能被当成请求头发给模型服务](#s95-启动-starbench-的环境里的几个变量可能被当成请求头发给模型服务) | ✓ 0.1.0-r.17 |
+| S96 | Low | 隐私 | 0.1.0-r.16 | [刚打开一个对话就发消息，这条消息可能发给原来在用的服务](#s96-刚打开一个对话就发消息这条消息可能发给原来在用的服务) | ✓ 0.1.0-r.17 |
+| S97 | Low | 隐私 | 0.1.0-r.16 | [正好在查 DeepSeek 余额时改了服务的地址和 Key，新 Key 可能被拿去查余额](#s97-正好在查-deepseek-余额时改了服务的地址和-key新-key-可能被拿去查余额) | ✓ 0.1.0-r.17 |
+| S98 | Low | 安全 | 0.1.0-r.16 | [用 /memory 查看记忆的那一轮，模型改、删你写的记忆时不先问你](#s98-用-memory-查看记忆的那一轮模型改删你写的记忆时不先问你) | ✓ 0.1.0-r.17 |
+| S99 | Low | 隐私 | 0.1.0-r.16 | [mcp.json 写坏时，MCP 页会显示文件原文，手写的明文令牌也会露出来](#s99-mcpjson-写坏时mcp-页会显示文件原文手写的明文令牌也会露出来) | ✓ 0.1.0-r.17 |
 
 - **编号**：S 是安全问题（Security，隐私也算在内），B 是一般 bug（Bug），N 是须知（Note）。字母只表示类别，数字按收录的先后排，不会重复使用。
 - **等级**：从高到低分为 Critical、High、Medium、Low。安全问题按被人利用时的后果评，一般 bug 按对使用的影响评。
@@ -872,6 +878,7 @@ StarBench 已知的安全问题和 bug，修好的也留在这里。最后一次
   - 本地模型又看到全部以后，下一条发给云端模型的消息，会再从那里看起一次。
   - 对设成"不用"的服务，更新以前的旧对话总是从下一条消息看起。
   - 记忆的设置一直读不出来时，读过记忆的对话和更新以前的旧对话都发不出去。
+  - 一条记忆后来才改成"仅本地"的，0.1.0-r.17 起，本地模型在那之前读过它的对话，换到云端服务时也从下一条消息看起；可是云端模型在那之前读过的已经发出去了，换到别的云端服务时还会带着；用编辑器直接在记忆的文件里标"仅本地"的，应用记不下是什么时候改的，在那以前读过它的对话照旧会发出去。
 
 #### B84. 记忆换范围或撤销时写失败，会丢掉那一条
 
@@ -933,9 +940,10 @@ StarBench 已知的安全问题和 bug，修好的也留在这里。最后一次
 #### S91. 远程 MCP 服务器把请求转到别的地址时，你给它填的请求头可能跟着过去
 
 - **影响版本**：0.1.0-r.14 及更早（按代码看，更早的版本请当作也有），到 0.1.0-r.16 也还是这样。
-- **影响**：只说你自己加的、用网址连接的 MCP 服务器。你在配置里给它填了请求头（例如令牌），服务器要是把请求转到另一个地址，应用会跟过去，有些请求头也可能一起带过去。本机启动的 MCP 服务器不受影响。在 MCP 页上把服务器的网址改到别处时，已经存的请求头不会跟过去（0.1.0-r.16 起）；这里说的是服务器自己把请求转走的情况。
-- **临时解决方案**：只给你信得过的远程 MCP 服务器填令牌这类请求头。
-- **修复方式**：还没修。
+- **更正**（2026-12-11）：这一条原来写得太宽。原来写的是服务器把请求转到另一个地址时，应用会跟过去。核对应用所用的 MCP 组件以后，实际是：转到别的主机或别的端口的，应用不跟，请求头不会到那边；0.1.0-r.14 到 0.1.0-r.16 都是这样。下面的"影响"已经照这个改写。
+- **影响**：只说你自己加的、用网址连接的 MCP 服务器。你在配置里给它填了请求头（例如令牌），服务器把请求转到同一个主机、同一个端口下的另一个路径时（或者从 `http://` 转到同一个主机的 `https://`），应用会跟过去，请求头也一起带过去。所以要留意的只有一种情况：同一个主机上的不同路径归不同的人管，例如多人共用的平台，这时你填的请求头可能到别人管的路径。本机启动的 MCP 服务器不受影响。在 MCP 页上把服务器的网址改到别处时，已经存的请求头不会跟过去（0.1.0-r.16 起）。
+- **临时解决方案**：只给你信得过的远程 MCP 服务器填令牌这类请求头；服务器放在多人共用的主机上时，先确认那个主机可信。
+- **修复方式**：不打算改。同一个主机之内的转址是服务器的正常用法。
 
 #### B92. UTF-16 的文字文件，读出来模型读不懂
 
@@ -943,7 +951,7 @@ StarBench 已知的安全问题和 bug，修好的也留在这里。最后一次
 - **问题是什么**：Windows 上有些工具会把文字存成 UTF-16，例如 PowerShell 5.1 存的文件、注册表导出的文件。读取文件（read_file）只按 UTF-8 解，读出来每个字母之间夹着空字符，中文变成乱码。
 - **影响**：模型其实读不懂这样的文件。0.1.0-r.16 起，读取文件会先写明它不是 UTF-8，编辑文件也不会去改它（见 B79），所以不会把文件写坏。
 - **临时解决方案**：先把文件另存成 UTF-8（例如在记事本里"另存为"，编码选 UTF-8），再让模型读。
-- **修复方式**：还没修。
+- **修复方式**：0.1.0-r.17 起，开头带 BOM 的 UTF-16 文件，读取文件会解出真正的文字；照旧先写明它不是 UTF-8，编辑文件照旧不改它，也照旧提醒模型不要照读到的内容用写入文件（write_file）写回去。没有 BOM 的 UTF-16 文件照旧读不懂，还是要先另存成 UTF-8。
 - **核实**：测试时在开发中的 0.1.0-r.16 上看到的；按代码看，0.1.0-r.14 也一样。
 
 #### S93. 回答里看不见的字符，界面上不标出来，复制时也原样带走
@@ -951,15 +959,55 @@ StarBench 已知的安全问题和 bug，修好的也留在这里。最后一次
 - **影响版本**：到 0.1.0-r.16 都是这样（按 0.1.0-r.16 的代码看的；0.1.0-r.14 和更早的版本请当作也有）。
 - **影响**：有些字符显示出来什么都看不到，或者会让一段文字看起来和实际的不一样。模型调用工具的地方已经会把它们标出来，回答的正文和代码块里还没有；代码块的"复制"和每一轮的"复制"都会把它们原样带走，贴到别处时可能和看到的不一样。
 - **临时解决方案**：从回答里复制命令去运行以前，先在能显示这类字符的编辑器里看一眼；也可以让模型自己去运行，允许执行命令的确认框里会把这类字符标出来。
-- **修复方式**：还没修。
+- **修复方式**：0.1.0-r.17 起，回答正文和代码块里的这类字符，在它前面用红框写出码位，表情里把两个表情连成一个的那种字符不标；复制照原文复制，代码块顶上和每一轮的"复制"之后会提醒有几个这样的字符。
 
-E10（网页权限的"检查"没有设回答，属于加固）和 D20（有些报错在简体界面里还是英文）不写，照安全性检查的建议。
+#### S94. 本地 MCP 服务器经过 cmd.exe 启动时，配置里的参数可能多执行别的命令
+
+- **影响版本**：0.1.0-r.14 和 0.1.0-r.16（用的都是 cross-spawn 7.0.6；更早的版本请当作也有）。
+- **影响**：应用启动本地 MCP 服务器时，npx 这类 .cmd 程序要经过 cmd.exe。负责启动的组件 cross-spawn 7.0.6 转义参数不够严，配置里刻意写好的参数可能多执行别的命令。参数来自你自己的 mcp.json，或者从别处粘贴来的配置。cross-spawn 已经公开了这几个问题（GHSA-ghv9-86vm-4v8m、GHSA-m6qr-m48x-3xhh、GHSA-w3gc-668g-rf8f）。
+- **临时解决方案**（还在用这些版本时）：只用你看得懂、来源可信的 MCP 配置，添加前先看一眼要运行的命令和参数。
+- **修复方式**：0.1.0-r.17 起，cross-spawn 升到 7.1.2，这几个问题都已经修好。
+
+#### S95. 启动 StarBench 的环境里的几个变量，可能被当成请求头发给模型服务
+
+- **影响版本**：0.1.0-r.14 和 0.1.0-r.16（按代码看的；更早的版本请当作也有）。
+- **影响**：应用连接 OpenAI 和 Anthropic 格式的服务时，用的官方组件会自己读几个环境变量（自定义请求头，以及组织和项目编号），把里面的值加到发给这种格式的每个服务的请求里，第三方的兼容服务和本机的服务也一样。这些变量通常是给别的工具设的，里面可能有令牌。另外，OpenAI 格式的组件还会因为环境变量往控制台写日志。
+- **临时解决方案**（还在用这些版本时）：如果你给别的工具设过自定义请求头或者组织、项目编号这类环境变量，请只在那个工具自己的终端里设，不要设成全局的环境变量，也不要从设了它们的终端里启动 StarBench。
+- **修复方式**：0.1.0-r.17 起，应用建这些组件时不让它们读这几个变量，OpenAI 格式的组件也不再因为环境变量写日志。
+
+#### S96. 刚打开一个对话就发消息，这条消息可能发给原来在用的服务
+
+- **影响版本**：0.1.0-r.16（打开对话时换模型是 0.1.0-r.16 才有的）。
+- **影响**：打开对话时，应用会把模型换回这个对话上次用的那个；这一步在设置的改动里排队。排着的时候发出的消息，按的还是原来在用的模型，可能发到另一个服务，例如对话原来用本机模型，消息却发到云端。平常打开以后要打字，赶不上；排在前面的设置改动慢的时候（例如设置文件正被别的程序占着）才容易碰上。读过"仅本地"记忆的那一段，照 S83 的修复照样挡着。
+- **临时解决方案**（还在用这个版本时）：打开对话以后，先看一眼现在用的模型对了再发。
+- **修复方式**：0.1.0-r.17 起，换模型的这一会儿，发送会等它换好（输入框写着"正在切换模型…"）；这个对话原来的模型用不了时，右上角会写明接下来的消息发给哪个模型。
+
+#### S97. 正好在查 DeepSeek 余额时改了服务的地址和 Key，新 Key 可能被拿去查余额
+
+- **影响版本**：0.1.0-r.16（按代码看的，没有和更早的版本对照过）。
+- **影响**：查 DeepSeek 余额时，应用先确认这个服务是 DeepSeek，再按编号重新读一次 Key。两次之间你正好把这个服务改成别的地址和新的 Key，就会用新 Key 去问 DeepSeek。要两件事恰好重叠。
+- **临时解决方案**（还在用这个版本时）：改服务的地址和 Key 时，不要同时去查余额。
+- **修复方式**：0.1.0-r.17 起，地址和 Key 从同一次读取里拿。
+
+#### S98. 用 /memory 查看记忆的那一轮，模型改、删你写的记忆时不先问你
+
+- **影响版本**：0.1.0-r.14 和 0.1.0-r.16（按代码看的）。
+- **影响**：四个记忆命令（/memory、/memory-add、/memory-edit、/memory-del）都被当成你允许模型改记忆。/memory 只是查看，它的说明也写着只看不改，应用却没有区分：用 /memory 的那一轮，模型改、删你写的记忆时不先问你，写下的全局记忆也不等你确认。要模型在这一轮里自己去改才会发生，例如被藏在记忆或文件里的指令带偏；改动照样有右上角的提示，可以撤销。
+- **临时解决方案**（还在用这些版本时）：用 /memory 查看记忆时，留意右上角有没有记忆被改的提示，有就撤销。
+- **修复方式**：0.1.0-r.17 起，/memory 那一轮，模型拿不到改记忆的工具。另外三个命令照旧算你允许，但只算到你发送那一刻的那一版记忆；不等你确认就成为全局记忆的，只有 /memory-add 和 /memory-edit。
+
+#### S99. mcp.json 写坏时，MCP 页会显示文件原文，手写的明文令牌也会露出来
+
+- **影响版本**：0.1.0-r.16（按代码看的，没有和更早的版本对照过）。
+- **影响**：应用自己存的值都加密了。只有你在别的编辑器里手写了明文令牌、又把 mcp.json 写成不是有效的 JSON 时，MCP 页才会照原样显示配置文本，令牌也显示出来；出错提示里也可能带出出错位置附近的一小段原文。看到的是你自己的文件，要留意的是共享屏幕或录屏。
+- **临时解决方案**（还在用这个版本时）：mcp.json 里不要手写明文令牌，用 MCP 页的表单填写（会加密保存）；文件写坏时，先用别的编辑器改好，再打开 MCP 页。
+- **修复方式**：0.1.0-r.17 起，只写明第几行第几列附近有错，不显示内容，也不能从这一页保存；用别的编辑器改好保存以后，这一页会自己读到。
 
 <a name="known-issues"></a>
 
 ## English
 
-Known security issues and bugs in StarBench are recorded here, including fixed issues. Last updated on 2026-12-11 for 0.1.0-r.16.
+Known security issues and bugs in StarBench are recorded here, including fixed issues. Last updated on 2026-12-13 for 0.1.0-r.17.
 
 - To tell the author about a newly discovered security issue, use [private vulnerability reporting](https://github.com/Longying-2403/StarBench/security/advisories/new). Only the author can see the report. Please do not open a public issue.
 - For an ordinary bug, [open an issue](https://github.com/Longying-2403/StarBench/issues/new/choose).
@@ -1059,8 +1107,14 @@ Known security issues and bugs in StarBench are recorded here, including fixed i
 | B89 | Low | Bug | 0.1.0-r.14 | [When you added a file whose content the model could not get, the explanation appeared only when you pointed at it](#b89-when-you-added-a-file-whose-content-the-model-could-not-get-the-explanation-appeared-only-when-you-pointed-at-it) | ✓ 0.1.0-r.16 |
 | S90 | Low | Security | 0.1.0-r.14 | [The code font drew some pairs of characters as one symbol, so commands in approval prompts looked different from what would run](#s90-the-code-font-drew-some-pairs-of-characters-as-one-symbol-so-commands-in-approval-prompts-looked-different-from-what-would-run) | ✓ 0.1.0-r.16 |
 | S91 | Low | Privacy | 0.1.0-r.14 | [When a remote MCP server redirects a request, request headers you entered for it may go along](#s91-when-a-remote-mcp-server-redirects-a-request-request-headers-you-entered-for-it-may-go-along) | ✗ |
-| B92 | Low | Bug | 0.1.0-r.14 | [The model cannot understand UTF-16 text files that it reads](#b92-the-model-cannot-understand-utf-16-text-files-that-it-reads) | ✗ |
-| S93 | Low | Security | 0.1.0-r.14 | [Invisible characters in replies are not marked in the interface and are copied as they are](#s93-invisible-characters-in-replies-are-not-marked-in-the-interface-and-are-copied-as-they-are) | ✗ |
+| B92 | Low | Bug | 0.1.0-r.14 | [The model cannot understand UTF-16 text files that it reads](#b92-the-model-cannot-understand-utf-16-text-files-that-it-reads) | ✓ 0.1.0-r.17 |
+| S93 | Low | Security | 0.1.0-r.14 | [Invisible characters in replies are not marked in the interface and are copied as they are](#s93-invisible-characters-in-replies-are-not-marked-in-the-interface-and-are-copied-as-they-are) | ✓ 0.1.0-r.17 |
+| S94 | **Medium** | Security | 0.1.0-r.16 | [Arguments in the configuration of a local MCP server started through cmd.exe could run other commands](#s94-arguments-in-the-configuration-of-a-local-mcp-server-started-through-cmdexe-could-run-other-commands) | ✓ 0.1.0-r.17 |
+| S95 | **Medium** | Privacy | 0.1.0-r.16 | [A few environment variables of the process that starts StarBench could be sent to model services as request headers](#s95-a-few-environment-variables-of-the-process-that-starts-starbench-could-be-sent-to-model-services-as-request-headers) | ✓ 0.1.0-r.17 |
+| S96 | Low | Privacy | 0.1.0-r.16 | [A message sent right after you open a conversation could go to the provider that was in use before](#s96-a-message-sent-right-after-you-open-a-conversation-could-go-to-the-provider-that-was-in-use-before) | ✓ 0.1.0-r.17 |
+| S97 | Low | Privacy | 0.1.0-r.16 | [A new key could be used for a DeepSeek balance check if you changed the address and key just as the check ran](#s97-a-new-key-could-be-used-for-a-deepseek-balance-check-if-you-changed-the-address-and-key-just-as-the-check-ran) | ✓ 0.1.0-r.17 |
+| S98 | Low | Security | 0.1.0-r.16 | [In a turn where you use /memory to look at memories, the model could change or delete memories you wrote without asking](#s98-in-a-turn-where-you-use-memory-to-look-at-memories-the-model-could-change-or-delete-memories-you-wrote-without-asking) | ✓ 0.1.0-r.17 |
+| S99 | Low | Privacy | 0.1.0-r.16 | [When mcp.json was broken, the MCP tab showed its text, including plaintext tokens written by hand](#s99-when-mcpjson-was-broken-the-mcp-tab-showed-its-text-including-plaintext-tokens-written-by-hand) | ✓ 0.1.0-r.17 |
 
 - **ID.** S means security, including privacy. B means ordinary bug. N means note. The letter identifies the category only. Numbers follow the order in which entries were added and are never reused.
 - **Severity.** In descending order the levels are Critical, High, Medium, and Low. Security issues are rated by the consequences of exploitation. Ordinary bugs are rated by their impact on use.
@@ -1825,6 +1879,7 @@ Known security issues and bugs in StarBench are recorded here, including fixed i
   - After a local model has seen everything again, the next message sent to a cloud model starts over from there once more.
   - For providers set to **Off**, conversations from before the update always start over from the next message.
   - While the memory settings cannot be read at all, conversations in which memories were read and conversations from before the update cannot be sent.
+  - For a memory marked Local only later, starting with 0.1.0-r.17, a conversation in which a local model read it before that also starts over from the next message when you switch to a cloud provider. But what a cloud model read before that was already sent and still goes along when you switch to another cloud provider, and if you mark a memory Local only by editing its file in an editor, StarBench has no record of when that was done, so conversations that read it before that are still sent.
 
 #### B84. If a write failed while a memory was moved or a change was undone, the memory was lost
 
@@ -1886,9 +1941,10 @@ Known security issues and bugs in StarBench are recorded here, including fixed i
 #### S91. When a remote MCP server redirects a request, request headers you entered for it may go along
 
 - **Affected versions.** 0.1.0-r.14 and earlier (judging from the code; please assume earlier versions are affected too), and still the case in 0.1.0-r.16.
-- **Impact.** This concerns only MCP servers you added yourself that are connected by URL. If you entered request headers (for example, a token) in their configuration and the server sends the request on to another address, StarBench follows it, and some request headers may be sent along. MCP servers started on this computer are not affected. When you change a server's URL to another place on the MCP page, the saved request headers do not go along (starting with 0.1.0-r.16); this entry is about the server itself sending requests elsewhere.
-- **Workaround.** Enter request headers such as tokens only for remote MCP servers you trust.
-- **Fix.** Not fixed yet.
+- **Correction (2026-12-11).** This entry was too broad. It said that StarBench follows the server when it sends a request on to another address. After checking the MCP component StarBench uses, what happens is this: a redirect to another host or another port is not followed, and the request headers do not go there. This is so in 0.1.0-r.14 through 0.1.0-r.16. The impact below has been rewritten accordingly.
+- **Impact.** This concerns only MCP servers you added yourself that are connected by URL. If you entered request headers (for example, a token) in their configuration and the server redirects a request to another path on the same host and port (or from `http://` to `https://` on the same host), StarBench follows it, and the request headers are sent along. So only one case needs attention: different paths on the same host are run by different people, for example on a shared platform. There the request headers you entered may reach a path run by someone else. MCP servers started on this computer are not affected. When you change a server's URL to another place on the MCP page, the saved request headers do not go along (starting with 0.1.0-r.16).
+- **Workaround.** Enter request headers such as tokens only for remote MCP servers you trust. If the server is on a host shared by many people, make sure you trust that host first.
+- **Fix.** No change is planned. Redirects within the same host are a normal thing for a server to do.
 
 #### B92. The model cannot understand UTF-16 text files that it reads
 
@@ -1896,7 +1952,7 @@ Known security issues and bugs in StarBench are recorded here, including fixed i
 - **What happened.** Some tools on Windows save text as UTF-16, for example files saved by PowerShell 5.1 and registry exports. **Read file** (读取文件, read_file) decodes only as UTF-8, so the result has a null character between every two letters, and Chinese becomes garbled.
 - **Impact.** The model cannot actually understand such files. Starting with 0.1.0-r.16, Read file first states that the file is not UTF-8, and Edit file does not change it (see B79), so the file is not corrupted.
 - **Workaround.** Save the file as UTF-8 first (for example, in Notepad, use Save As and choose UTF-8 as the encoding), then let the model read it.
-- **Fix.** Not fixed yet.
+- **Fix.** Starting with 0.1.0-r.17, for UTF-16 files that start with a BOM, Read file decodes the real text. As before, it states that the file is not UTF-8, Edit file does not change it, and the model is reminded not to write it back with **Write file** (写入文件, write_file) from what it read. UTF-16 files without a BOM still cannot be understood, so save them as UTF-8 first.
 - **Verification.** Seen in testing on 0.1.0-r.16 while it was being developed; judging from the code, 0.1.0-r.14 is the same.
 
 #### S93. Invisible characters in replies are not marked in the interface and are copied as they are
@@ -1904,4 +1960,46 @@ Known security issues and bugs in StarBench are recorded here, including fixed i
 - **Affected versions.** Up to and including 0.1.0-r.16 (judging from the 0.1.0-r.16 code; please assume 0.1.0-r.14 and earlier versions are affected too).
 - **Impact.** Some characters show nothing at all, or make a piece of text look different from what it actually is. Where the model calls tools, StarBench already marks them, but not yet in the text and code blocks of replies. **Copy** (复制) on a code block and the **Copy** for each turn both copy them as they are, so what you paste elsewhere may differ from what you saw.
 - **Workaround.** Before you copy a command from a reply to run it, look at it in an editor that shows such characters. You can also let the model run it itself: the approval prompt for running commands marks such characters.
-- **Fix.** Not fixed yet.
+- **Fix.** Starting with 0.1.0-r.17, such characters in the text and code blocks of replies have their code point drawn in a red box in front of them. The character that joins two emoji into one is not marked. Copying copies the original text, and the top of a code block and **Copy** (复制) for each turn say how many such characters there are.
+
+#### S94. Arguments in the configuration of a local MCP server started through cmd.exe could run other commands
+
+- **Affected versions.** 0.1.0-r.14 and 0.1.0-r.16, which both use cross-spawn 7.0.6 (please assume earlier versions are affected too).
+- **Impact.** When StarBench starts a local MCP server, programs such as npx are .cmd files that run through cmd.exe. The component that starts them, cross-spawn 7.0.6, does not escape arguments strictly enough, so arguments written on purpose in a configuration can run other commands as well. The arguments come from your own mcp.json or from a configuration pasted from elsewhere. These are published issues of cross-spawn (GHSA-ghv9-86vm-4v8m, GHSA-m6qr-m48x-3xhh, GHSA-w3gc-668g-rf8f).
+- **Workaround.** If you still use these versions, use only MCP configurations you understand and trust, and look at the command and arguments before you add one.
+- **Fix.** Starting with 0.1.0-r.17, cross-spawn is 7.1.2, in which these issues are fixed.
+
+#### S95. A few environment variables of the process that starts StarBench could be sent to model services as request headers
+
+- **Affected versions.** 0.1.0-r.14 and 0.1.0-r.16, judging from the code (please assume earlier versions are affected too).
+- **Impact.** The official libraries that StarBench uses for OpenAI- and Anthropic-format services read a few environment variables by themselves (custom request headers, and organization and project IDs) and add their values to every request to a service of that format, third-party compatible services and local ones included. Such variables are usually set for other tools and may hold tokens. The OpenAI-format library also writes logs to the console because of an environment variable.
+- **Workaround.** If you still use these versions and have set such environment variables (custom request headers, or organization and project IDs) for another tool, set them only in that tool's own terminal, not as global environment variables, and do not start StarBench from a terminal where they are set.
+- **Fix.** Starting with 0.1.0-r.17, StarBench keeps the libraries from reading these variables when it creates them, and the OpenAI-format library no longer writes logs because of an environment variable.
+
+#### S96. A message sent right after you open a conversation could go to the provider that was in use before
+
+- **Affected versions.** 0.1.0-r.16, where switching models when a conversation opens was new.
+- **Impact.** When you open a conversation, StarBench switches back to the model that the conversation used last, and this step waits in line with other changes of the settings. A message sent while it waits still goes by the earlier model and can go to another provider, for example to a hosted service while the conversation used a local model. Normally typing takes longer than that; it is likely only when the settings changes ahead of it are slow (for example, while another program holds the settings file). Parts in which Local only memories were read are still held back by the fix of S83.
+- **Workaround.** If you still use this version, check that the model in use is the right one before you send the first message in a conversation you just opened.
+- **Fix.** Starting with 0.1.0-r.17, sending waits until the switch is done (the message box says **Switching models…** (正在切换模型…)). If the conversation's model can no longer be used, a notice at the top right says which model the next messages go to.
+
+#### S97. A new key could be used for a DeepSeek balance check if you changed the address and key just as the check ran
+
+- **Affected versions.** 0.1.0-r.16, judging from the code (earlier versions were not compared).
+- **Impact.** To check a DeepSeek balance, StarBench first confirms that the provider is DeepSeek and then reads its key again by its ID. If you changed this provider to another address and a new key between the two steps, the new key was sent to DeepSeek for the check. The two things have to happen at the same moment.
+- **Workaround.** If you still use this version, do not check the balance while you change a provider's address and key.
+- **Fix.** Starting with 0.1.0-r.17, the address and the key come from the same reading.
+
+#### S98. In a turn where you use /memory to look at memories, the model could change or delete memories you wrote without asking
+
+- **Affected versions.** 0.1.0-r.14 and 0.1.0-r.16, judging from the code.
+- **Impact.** All four memory commands (/memory, /memory-add, /memory-edit, /memory-del) counted as your permission for the model to change memories. /memory only looks, and its description says so, but StarBench did not tell them apart: in a turn where you used /memory, the model could change or delete memories you wrote without asking, and memories it wrote became global without your confirmation. It happens only if the model decides to change them in that turn, for example when instructions hidden in a memory or a file lead it astray. Such changes still show a notice at the top right and can be undone.
+- **Workaround.** If you still use these versions, watch for a notice at the top right that a memory was changed when you use /memory, and undo the change if there is one.
+- **Fix.** Starting with 0.1.0-r.17, the model gets no tool to change memories in a /memory turn. The other three commands still count as your permission, but only for the memories as they were when you sent the message, and only /memory-add and /memory-edit make new memories global without your confirmation.
+
+#### S99. When mcp.json was broken, the MCP tab showed its text, including plaintext tokens written by hand
+
+- **Affected versions.** 0.1.0-r.16, judging from the code (earlier versions were not compared).
+- **Impact.** Values that StarBench saves itself are encrypted. Only when you had written a plaintext token in another editor and mcp.json was not valid JSON did the MCP tab show the configuration text as it was, token included, and the error message could include a short piece of the text near the error. It is your own file, so the concern is sharing or recording the screen.
+- **Workaround.** If you still use this version, do not write plaintext tokens in mcp.json by hand; fill them in with the form on the MCP tab, which saves them encrypted. If the file is broken, fix it in another editor before you open the MCP tab.
+- **Fix.** Starting with 0.1.0-r.17, the tab says only near which line and column the error is, does not show the contents, and cannot save from that tab. Once you fix the file in another editor and save it, the tab reads it by itself.

@@ -340,7 +340,7 @@ test('the app hands all of its git work to what it waits for before it quits, an
 
 const INFO: WorktreeInfo = { repo: 'D:\\Projects\\App', name: '1203-1', base: 'a'.repeat(40) }
 const MERGED: Merged = { before: 'b'.repeat(40), after: 'c'.repeat(40), target: 'main', commits: 1, files: [{ path: 'a.txt', change: 'modified' }] }
-const STATE: WorktreeState = { gone: false, uncommitted: 0, ahead: 1, behind: 0, files: [], target: 'main', conflicts: [] }
+const STATE: WorktreeState = { gone: false, uncommitted: 0, ahead: 1, behind: 0, files: [], target: 'main', conflicts: [], at: null }
 
 /** Worktrees whose merge goes through at once, and what was asked of them. */
 function standIn() {
@@ -359,7 +359,9 @@ function standIn() {
     merge: answer('merge', { kind: 'merged', ...MERGED } as const),
     undo: answer('undo', { kind: 'undone' } as const),
     remove: answer('remove', { kind: 'removed' } as const),
-    stays: async () => null
+    stays: async () => null,
+    // On its own branch, always (D25): not written down, as nothing here asks for it.
+    elsewhereOf: async () => null
   }
 }
 

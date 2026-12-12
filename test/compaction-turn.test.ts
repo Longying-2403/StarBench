@@ -2,10 +2,9 @@
 // enough to fill: what is cut, cleared and summed up on the way, and what the model is sent then.
 // Run with: node --test test/compaction-turn.test.ts
 import assert from 'node:assert/strict'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { rm, writeFile } from 'node:fs/promises'
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
-import os from 'node:os'
 import path from 'node:path'
 import { after, test } from 'node:test'
 import { compactConversation, runTurn } from '../src/main/agent.ts'
@@ -18,6 +17,7 @@ import { addCompaction, addStep, emptyStats, estimateTokens } from '../src/share
 import type { CompactionDone, StepMeasure } from '../src/shared/stats.ts'
 import type { AgentEvent, ChatMessage, CompactionMark, StoredMessage } from '../src/shared/types.ts'
 import { keptReply } from './kept-reply.ts'
+import { tempFolder } from './temp-folders.ts'
 
 const chunk = (delta: object): string => `data: ${JSON.stringify({ id: 'x', object: 'chat.completion.chunk', choices: [{ index: 0, delta }] })}\n\n`
 /** What the service says a request cost, as the last piece of a streamed reply. */
@@ -81,7 +81,7 @@ function someTools(): ToolRegistry {
 async function options(baseURL: string, messages: StoredMessage[], events: AgentEvent[], over: Partial<TurnOptions> = {}): Promise<TurnOptions> {
   return {
     connection: connectionTo(baseURL),
-    workspace: await mkdtemp(path.join(os.tmpdir(), 'starbench-compact-')),
+    workspace: await tempFolder('starbench-compact-'),
     messages,
     signal: new AbortController().signal,
     tools: someTools(),
@@ -110,7 +110,6 @@ test('a small model receives complete file lines and the next offset on its very
     tools,
     room: { window: 8000, settings: COMPACTION_DEFAULTS }
   })
-  t.after(() => rm(opts.workspace, { recursive: true, force: true }))
   const lines = Array.from({ length: 268 }, (_, i) => `第${i + 1}行 这是一段文件内容`)
   await writeFile(path.join(opts.workspace, 'notes.txt'), lines.join('\n'))
   await runTurn(opts)

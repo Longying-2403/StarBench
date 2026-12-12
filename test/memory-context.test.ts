@@ -1,6 +1,4 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, rm } from 'node:fs/promises'
-import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 import * as agent from '../src/main/agent.ts'
@@ -11,6 +9,7 @@ import { MemoryService } from '../src/main/memory.ts'
 import { ToolRegistry } from '../src/main/tools.ts'
 import { COMPACTION_DEFAULTS } from '../src/shared/compaction.ts'
 import type { StoredMessage } from '../src/shared/types.ts'
+import { tempFolder } from './temp-folders.ts'
 
 const local = 'http://127.0.0.1/v1'
 const cloud = 'https://cloud.invalid/v1'
@@ -19,8 +18,7 @@ const user = (content: string): Extract<StoredMessage, { role: 'user' }> => ({ r
 
 for (const mode of ['rw', 'off'] as const) {
   test(`a cloud turn with memory ${mode} starts after the private turn, even after a reload`, async (t) => {
-    const dir = await mkdtemp(path.join(os.tmpdir(), 'sb-context-'))
-    t.after(() => rm(dir, { recursive: true, force: true }))
+    const dir = await tempFolder('starbench-context-', t)
     const service = new MemoryService({ dir, windows: false, emit() {} })
     const tools = new ToolRegistry()
     const first = user('local question')
@@ -74,8 +72,7 @@ for (const mode of ['rw', 'off'] as const) {
 
 for (const destination of [local, cloud]) {
   test(`a service with memory off also excludes ordinary notes, replies and summaries at ${destination}`, async (t) => {
-    const dir = await mkdtemp(path.join(os.tmpdir(), 'sb-context-'))
-    t.after(() => rm(dir, { recursive: true, force: true }))
+    const dir = await tempFolder('starbench-context-', t)
     const service = new MemoryService({ dir, windows: false, emit() {} })
     await service.save({ text: 'ordinary-note-marker', kind: 'project', scope: 'workspace', workspace: dir, localOnly: false })
     const tools = new ToolRegistry()

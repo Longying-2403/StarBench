@@ -344,6 +344,16 @@ export function UnlockIcon() {
   )
 }
 
+/** A terminal: a window with a prompt and a line under it. Commands. */
+export function TerminalIcon() {
+  return (
+    <svg {...line}>
+      <rect x="3" y="4.5" width="18" height="15" rx="2" />
+      <path d="m7 10 3 2.5L7 15M12.5 15.5H17" />
+    </svg>
+  )
+}
+
 /** A sheet of paper with lines: a text file. */
 export function FileIcon() {
   return (

@@ -52,6 +52,11 @@ export const files = [
     'This conversation file is damaged and cannot be read. It is untouched and remains under sessions in the app data folder.'
   ],
   [
+    '这条记忆没有改动：要把它改成「仅本地」，应用得先在一个文件里记下来（memory 文件夹里的 tightened.json），这个文件现在用不了，{0}。请稍后再试。',
+    '這條記憶沒有改動：要把它改成「僅本地」，應用程式得先在一個檔案裡記下來（memory 資料夾裡的 tightened.json），這個檔案現在用不了，{0}。請稍後重試。',
+    'This memory was not changed. Before a memory is changed to Local only, StarBench records that in a file (tightened.json in the memory folder), and that file is unavailable right now. {0}. Try again later.'
+  ],
+  [
     '这条记忆还在，只是它的文件暂时打不开，{0}。文件没有改动，请稍后再试。',
     '這條記憶還在，只是它的檔案暫時無法開啟，{0}。檔案沒有改動，請稍後重試。',
     'This memory is still here, but its file cannot be opened right now. {0}. The file has not been changed. Try again later.'

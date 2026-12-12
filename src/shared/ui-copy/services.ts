@@ -1,5 +1,9 @@
 // Interface copy in Simplified Chinese, Traditional Chinese (Taiwan), and English.
 export const services = [
+  ['这个服务在 {0} 秒内没有列完它的模型。', '這個服務在 {0} 秒內沒有列完它的模型。', 'The service did not finish listing its models within {0} seconds.'],
+  ['这个服务列出的模型超过 {0} 个。', '這個服務列出的模型超過 {0} 個。', 'The service lists more than {0} models.'],
+  ['这个服务的模型列表没有尽头：它两次指向同一个下一页。', '這個服務的模型清單沒有盡頭：它兩次指向同一個下一頁。', 'The service’s list of models does not end: it named the same next page twice.'],
+  ['这个服务的模型列表超过 {0} 页。', '這個服務的模型清單超過 {0} 頁。', 'The service’s list of models has more than {0} pages.'],
   [
     '模型服务返回的不是回答，而是：{0}',
     '模型服務傳回的不是回答，而是：{0}',

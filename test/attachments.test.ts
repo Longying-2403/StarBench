@@ -1,7 +1,7 @@
 // The files a person puts with a message: how they are read and judged, how each provider's
 // format carries them, and what happens with a model that takes no pictures.
 import assert from 'node:assert/strict'
-import { mkdtemp, truncate, writeFile } from 'node:fs/promises'
+import { truncate, writeFile } from 'node:fs/promises'
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
 import os from 'node:os'
@@ -32,6 +32,7 @@ import {
   MAX_TEXT_CHARS,
   MAX_TEXT_FILE_BYTES,
   PDF_PAGE_TOKENS,
+  PROBLEMS_TOLD,
   base64Bytes,
   cleanFileName,
   cleanPath,
@@ -39,14 +40,17 @@ import {
   pageTokens,
   pdfNote,
   readAttachments,
+  readDropped,
   readsPdfs,
-  sizeText
+  sizeText,
+  toldProblems
 } from '../src/shared/attachments.ts'
-import type { Attachment } from '../src/shared/attachments.ts'
+import type { Attachment, AttachmentsRead } from '../src/shared/attachments.ts'
 import { COMPACTION_DEFAULTS } from '../src/shared/compaction.ts'
 import { estimateTokens } from '../src/shared/stats.ts'
 import type { AgentEvent, ChatMessage, StoredMessage } from '../src/shared/types.ts'
 import { WAITED_MS, busyFor } from './waiting.ts'
+import { tempFolder } from './temp-folders.ts'
 
 /** The smallest PNG there is: one see-through pixel. */
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64')
@@ -154,7 +158,7 @@ test('any other file goes as a file whose place is told, and so does a text or a
 })
 
 test('files are read from the disk or taken as their bytes, and no more of them than a message carries', async () => {
-  const dir = await mkdtemp(path.join(os.tmpdir(), 'starbench-attach-'))
+  const dir = await tempFolder('starbench-attach-')
   await writeFile(path.join(dir, 'a.txt'), 'hello')
   await writeFile(path.join(dir, 'p.png'), PNG)
   await writeFile(path.join(dir, 'plan.docx'), ZIP)
@@ -953,4 +957,77 @@ test('hidden characters turn nothing around: a blank in a name, a code in the pa
   const n = fileNote({ kind: 'file', name: cleanFileName(quoted), size: 3, path: quoted })
   assert.ok(n.includes('"/home/someone/a \\"quoted\\" name.pdf"'))
   assert.equal(pathIn(n), quoted)
+})
+
+// ── Files dropped on the message box (shared/attachments.ts, `readDropped`) ───────────────────
+
+/** Files as the page has them when they are dropped: a name, and nothing read yet. */
+const droppedFiles = (count: number, folders: number[] = []): { file: { name: string }; folder: boolean }[] =>
+  Array.from({ length: count }, (_, i) => ({ file: { name: `f${i + 1}.txt` }, folder: folders.includes(i + 1) }))
+
+test('of files dropped on the box only as many are read as the message has room for, one at a time', async () => {
+  const reads: string[] = []
+  let atOnce = 0
+  let most = 0
+  const read = async (file: { name: string }): Promise<AttachmentsRead> => {
+    reads.push(file.name)
+    most = Math.max(most, ++atOnce)
+    // The bytes are read and handed over: other work gets its turn meanwhile.
+    await new Promise((resolve) => setImmediate(resolve))
+    atOnce--
+    return { files: [{ kind: 'text', name: file.name, text: 'x' }], problems: [] }
+  }
+  const all = await readDropped(droppedFiles(500), 3, read)
+  assert.deepEqual(reads, ['f1.txt', 'f2.txt', 'f3.txt'], 'the other 497 were never read')
+  assert.equal(most, 1, 'and never two at once')
+  assert.deepEqual(all.files.map((f) => f.name), ['f1.txt', 'f2.txt', 'f3.txt'])
+  assert.equal(all.problems.length, 497)
+  assert.ok(all.problems.every((p) => p.reason === 'too-many'))
+  assert.equal(all.problems[0].name, 'f4.txt')
+  assert.equal(all.problems.at(-1)?.name, 'f500.txt')
+})
+
+test('a folder, and a file that cannot be read, take none of the room', async () => {
+  const reads: string[] = []
+  const all = await readDropped(droppedFiles(6, [1, 4]), 2, async (file) => {
+    reads.push(file.name)
+    if (file.name === 'f2.txt') throw new Error('gone since it was dropped')
+    // Judged in the main process: one it takes for no file comes back as a problem, and takes no room either.
+    if (file.name === 'f3.txt') return { files: [], problems: [{ name: file.name, reason: 'unsupported' }] }
+    return { files: [{ kind: 'text', name: file.name, text: 'x' }], problems: [] }
+  })
+  assert.deepEqual(reads, ['f2.txt', 'f3.txt', 'f5.txt', 'f6.txt'])
+  assert.deepEqual(all.files.map((f) => f.name), ['f5.txt', 'f6.txt'])
+  assert.deepEqual(all.problems, [
+    { name: 'f1.txt', reason: 'folder' },
+    { name: 'f2.txt', reason: 'unreadable' },
+    { name: 'f3.txt', reason: 'unsupported' },
+    { name: 'f4.txt', reason: 'folder' }
+  ])
+})
+
+test('with no room left nothing is read at all', async () => {
+  let reads = 0
+  for (const room of [0, -2]) {
+    const all = await readDropped(droppedFiles(4, [2]), room, async () => (reads++, { files: [], problems: [] }))
+    assert.deepEqual(all.files, [])
+    assert.deepEqual(all.problems.map((p) => p.reason), ['too-many', 'folder', 'too-many', 'too-many'])
+  }
+  assert.equal(reads, 0)
+})
+
+test('the main process holds to the number all the same, whatever a page hands it', () => {
+  const given = Array.from({ length: MAX_ATTACHMENTS + 5 }, (_, i) => ({ name: `g${i}.txt`, data: new TextEncoder().encode('x') }))
+  const read = attachData(given)
+  assert.equal(read.files.length, MAX_ATTACHMENTS)
+  assert.equal(read.problems.filter((p) => p.reason === 'too-many').length, 5)
+})
+
+test('of many files that were not attached the first are told by name and the rest are counted', () => {
+  const problems = Array.from({ length: 497 }, (_, i) => ({ name: `f${i}.txt`, reason: 'too-many' as const }))
+  const { told, more } = toldProblems(problems)
+  assert.equal(told.length, PROBLEMS_TOLD)
+  assert.equal(more, 497 - PROBLEMS_TOLD)
+  assert.deepEqual(toldProblems(problems.slice(0, PROBLEMS_TOLD)), { told: problems.slice(0, PROBLEMS_TOLD), more: 0 })
+  assert.deepEqual(toldProblems([]), { told: [], more: 0 })
 })

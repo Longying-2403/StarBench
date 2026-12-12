@@ -75,6 +75,37 @@ test('some settings may have some values alone', () => {
   }
 })
 
+test('eight settings that Git for Windows 2.56.1 added are let be, each by its whole name, and no other that came with them', () => {
+  for (const key of [
+    'branch.main.deletemerged', 'branch.feature/a.b.deleteMerged', 'core.configlocktimeout', 'fetch.followremotehead', 'log.graphindent',
+    'promisor.acceptfromserverurl', 'remote.origin.advertisedas', 'repo.structure.top', 'Repo.structure.Top'
+  ]) {
+    assert.equal(verdict(key), 'let', key)
+    // Listed: no git is asked whether it knows them, and they are let be whatever it tells.
+    assert.equal(hangsOnGit(setting(key)), false, key)
+    for (const unsure of [null, { ...known, all: false }]) assert.equal(verdictOn(setting(key), unsure), 'let', key)
+  }
+  // How SHA-1 is worked out: the three ways the documentation names, as it writes them, and no other.
+  for (const value of ['c', 'accel', 'rust']) assert.equal(verdict('core.sha1dcbackend', value), 'let', value)
+  for (const value of ['', 'C', 'Rust', 'rust ', ' c', 'accel,rust', 'none', 'off', 'false', 'openssl', 'true', 'c\nrust']) {
+    assert.equal(verdict('core.sha1dcbackend', value), 'refused', JSON.stringify(value))
+    assert.equal(whyRefused(setting('core.sha1dcbackend', value)), 'unknown')
+  }
+  // The section `repo` holds that one setting. It is git's, so nothing else in it is let be, whichever git is asked and whatever that one knows.
+  const older = readKnown('git version 2.53.0.windows.4\n', [...HELP, "'git help config' for more information", ''].join('\n'))
+  for (const key of ['repo.structure.bottom', 'repo.structure.top.more', 'repo.Structure.top', 'repo.other.top', 'repo.top', 'repo.structure', 'repo.x']) {
+    assert.equal(hangsOnGit(setting(key)), false, key)
+    for (const asked of [known, older, null]) assert.equal(verdictOn(setting(key), asked), 'refused', key)
+  }
+  // The longest path git takes came with them, and stays refused: with it git leaves files behind that it tracked (git-settings.ts, above `LET`).
+  assert.equal(verdict('index.maxpathlen', '4096'), 'refused')
+  assert.equal(whyRefused(setting('index.maxpathlen', '4096')), 'unknown')
+  // What else newer gits tell of in sections that are theirs stays refused.
+  for (const key of ['browser.x.cmd', 'man.x.cmd', 'trace2.eventtarget', 'survey.top', 'bundle.x.uri', 'extensions.newone', 'feature.newone', 'core.sha1dcbackend2', 'promisor.acceptfromserverurls', 'log.graphindent2', 'fetch.followremotehead2']) {
+    assert.equal(verdict(key), 'refused', key)
+  }
+})
+
 test('what every command is given is let be, as long as that has the last word', () => {
   const given = ['core.hookspath', 'core.fscache', 'core.fsmonitor', 'core.askpass', 'core.quotepath', 'credential.helper', 'diff.orderfile', 'gc.auto', 'i18n.commitencoding', 'lfs.url', 'log.mailmap', 'merge.ff', 'merge.autostash', 'status.showuntrackedfiles']
   for (const key of given) {

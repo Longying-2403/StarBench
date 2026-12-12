@@ -64,6 +64,31 @@ export const worktree = [
     '{0}{1}Ask the model to resolve the conflicts and commit before merging.'
   ],
   [
+    'worktree 不在它自己的分支上，没有合并',
+    'worktree 不在它自己的分支上，沒有合併',
+    'Not merged: the worktree is not on its own branch'
+  ],
+  [
+    '这个 worktree 现在在分支 {0} 上，不是应用给它建的 {1}。这里显示的提交和改动是 {1} 上的，合并过去的却会是 {0} 上的，所以没有合并，也没有提交。请在 worktree 里切回 {1}（git switch {1}），再合并。',
+    '這個 worktree 現在在分支 {0} 上，不是應用程式為它建的 {1}。這裡顯示的提交和變更是 {1} 上的，合併過去的卻會是 {0} 上的，所以沒有合併，也沒有提交。請在 worktree 裡切回 {1}（git switch {1}），再合併。',
+    'This worktree is on the branch {0}, not on {1}, the branch StarBench created for it. The commits and changes shown here are those of {1}, but a merge would bring over what is on {0}. Nothing was merged or committed. Switch the worktree back to {1} (git switch {1}), then merge.'
+  ],
+  [
+    '这个 worktree 现在不在任何分支上（游离的 HEAD），它所在的提交和 {0} 上的不是一回事。这里显示的提交和改动是按 {0} 算的，合并过去的会不一样，所以没有合并，也没有提交。请在 worktree 里切回 {0} 再合并；游离时提交过的内容，切走以前先建一个分支留住。',
+    '這個 worktree 現在不在任何分支上（游離的 HEAD），它所在的提交和 {0} 上的不是一回事。這裡顯示的提交和變更是按 {0} 算的，合併過去的會不一樣，所以沒有合併，也沒有提交。請在 worktree 裡切回 {0} 再合併；游離時提交過的內容，切走以前先建一個分支留住。',
+    'This worktree is on no branch (a detached HEAD), at commits that are not those of {0}. The commits and changes shown here are counted by {0}, and a merge would bring over something else. Nothing was merged or committed. Switch the worktree back to {0}, then merge. If you committed while it was detached, create a branch for those commits before you switch away.'
+  ],
+  [
+    'worktree 有了变化，没有合并',
+    'worktree 有了變化，沒有合併',
+    'Not merged: the worktree has changed'
+  ],
+  [
+    '这个 worktree 所在的提交和刚才显示的不一样了：可能有别的程序在里面提交过，或者切换了分支。现在显示的是最新的状态，请看过以后再合并。',
+    '這個 worktree 所在的提交和剛才顯示的不一樣了：可能有別的程式在裡面提交過，或者切換了分支。現在顯示的是最新的狀態，請看過以後再合併。',
+    'This worktree is at a different commit than the one shown a moment ago. Another program may have committed in it or switched its branch. What is shown now is its latest state. Look at it, then merge.'
+  ],
+  [
     '主文件夹不在任何 git 分支上，没有合并',
     '主資料夾不在任何 git 分支上，沒有合併',
     'Not merged: the main folder is not on any Git branch'
@@ -84,7 +109,47 @@ export const worktree = [
     'A merge, rebase, or similar operation is unfinished in the main folder. Finish or abort it first.'
   ],
   ['{0}，没有合并', '{0}，沒有合併', '{0}. No merge was performed'],
+  ['已合并，但有文件要看一下', '已合併，但有檔案要看一下', 'Merged, but some files need checking'],
+  ['这个 worktree 的改动已经合并进主文件夹的 {0}。', '這個 worktree 的改動已經合併進主資料夾的 {0}。', 'The changes of this worktree were merged into {0} in the main folder.'],
+  [
+    '但这些文件没能变成合并之后的样子：{0}。它们可能正被别的程序打开着。应用没有动它们：关掉那个程序以后，在主文件夹里用 git status 看一下。',
+    '但這些檔案沒能變成合併之後的樣子：{0}。它們可能正被別的程式開著。應用程式沒有動它們：關閉那個程式以後，在主資料夾裡用 git status 看一下。',
+    'But these files could not be brought to their state after the merge: {0}. Another program may have them open. StarBench did not touch them. Close that program, then run git status in the main folder to check.'
+  ],
+  ['没有合并，但主文件夹里有文件被改动了', '沒有合併，但主資料夾裡有檔案被改動了', 'Not merged, but files in the main folder were changed'],
+  [
+    '没有合并：git 中途停下了，主文件夹还在原来的提交上。但停下之前，git 已经改动了这些文件（改成了合并之后的样子、新加进来，或者删掉了）：{0}。应用没有再动它们，所以主文件夹现在和它的提交不一样。可能有文件正被别的程序打开着：关掉那个程序以后，先在主文件夹里用 git status 看一下；这些改动还在的话，再合并会被它们挡住。git 的说明：{1}',
+    '沒有合併：git 中途停下了，主資料夾還在原來的提交上。但停下之前，git 已經改動了這些檔案（改成了合併之後的樣子、新加進來，或者刪掉了）：{0}。應用程式沒有再動它們，所以主資料夾現在和它的提交不一樣。可能有檔案正被別的程式開著：關閉那個程式以後，先在主資料夾裡用 git status 看一下；這些改動還在的話，再合併會被它們擋住。git 的說明：{1}',
+    'Not merged. Git stopped partway, and the main folder is still at its original commit. Before it stopped, Git had already changed these files (brought them to their state after the merge, added them, or deleted them): {0}. StarBench did not touch them again, so the main folder now differs from its commit. Another program may have a file open. Close that program, then run git status in the main folder to check first. While these changes remain, merging again will be blocked by them. Git reported: {1}'
+  ],
+  [
+    '没有合并：git 出错停下了，主文件夹还在原来的提交上。git 的说明：{0}',
+    '沒有合併：git 出錯停下了，主資料夾還在原來的提交上。git 的說明：{0}',
+    'Not merged. Git stopped with an error, and the main folder is still at its original commit. Git reported: {0}'
+  ],
   ['这次合并不能撤回了', '這次合併不能復原了', 'This merge can no longer be undone'],
+  ['已撤回这次合并，但有文件要看一下', '已復原這次合併，但有檔案要看一下', 'Merge undone, but some files need checking'],
+  [
+    '但这些文件没能恢复成合并之前的样子：{0}。它们可能正被别的程序打开着。应用没有动它们：关掉那个程序以后，在主文件夹里用 git status 看一下。',
+    '但這些檔案沒能還原成合併之前的樣子：{0}。它們可能正被別的程式開著。應用程式沒有動它們：關閉那個程式以後，在主資料夾裡用 git status 看一下。',
+    'But these files were not restored to their state before the merge: {0}. Another program may have them open. StarBench did not touch them. Close that program, then run git status in the main folder to check.'
+  ],
+  [
+    '应用没能检查这次合并涉及的文件现在的样子，请在主文件夹里用 git status 看一下。没能检查的原因：{0}',
+    '應用程式沒能檢查這次合併涉及的檔案現在的樣子，請在主資料夾裡用 git status 看一下。沒能檢查的原因：{0}',
+    'StarBench could not check the current state of the files involved in this merge. Run git status in the main folder to check. Reason: {0}'
+  ],
+  [
+    '这次合并没有撤回：git 中途停下了，主文件夹还在合并之后的提交上。但停下之前，git 已经改动了这些文件（改回合并之前的样子，或者删掉了）：{0}。应用没有再动它们。可能有文件正被别的程序打开着：关掉那个程序以后，在主文件夹里用 git status 看一下；这些改动还在的话，再点「撤回」可能会被它们挡住。git 的说明：{1}',
+    '這次合併沒有復原：git 中途停下了，主資料夾還在合併之後的提交上。但停下之前，git 已經改動了這些檔案（改回合併之前的樣子，或者刪掉了）：{0}。應用程式沒有再動它們。可能有檔案正被別的程式開著：關閉那個程式以後，在主資料夾裡用 git status 看一下；這些改動還在的話，再點「復原」可能會被它們擋住。git 的說明：{1}',
+    'This merge was not undone. Git stopped partway, and the main folder is still at the commit after the merge. Before it stopped, Git had already changed these files (restored them to their state before the merge, or deleted them): {0}. StarBench did not touch them again. Another program may have a file open. Close that program, then run git status in the main folder to check. While these changes remain, Undo may be blocked by them. Git reported: {1}'
+  ],
+  ['看不出 {0} 现在是什么。', '看不出 {0} 現在是什麼。', 'StarBench cannot tell what {0} is now.'],
+  [
+    '{0} 现在是链接或类似的东西，应用不经过它去看里面的文件。',
+    '{0} 現在是連結或類似的東西，應用程式不經過它去看裡面的檔案。',
+    '{0} is now a link or something similar. StarBench does not look at files through it.'
+  ],
   [
     '主文件夹已经不在这次合并停下的地方：之后有了新的提交，或者换到了别的 git 分支。',
     '主資料夾已經不在這次合併停下的地方：之後有了新的提交，或者換到了別的 git 分支。',

@@ -29,7 +29,8 @@ import type { MeterHints } from './meter.ts'
 import { watchExchange } from './trace.ts'
 import type { ExchangeDraft } from './trace.ts'
 import { historyRange } from './memory-history.ts'
-import { memoryBoundaryNotice, memorySettingsUnreadText } from '../shared/memory-history.ts'
+import type { TightenedNotes } from './memory-tightened.ts'
+import { memoryBoundaryNotice, memorySettingsUnreadText, memoryTightenedUnreadText } from '../shared/memory-history.ts'
 import type { MemoryHistorySetting } from '../shared/memory-history.ts'
 
 const MAX_STEPS = 50
@@ -75,6 +76,8 @@ export interface TurnOptions {
   memory?: string
   /** The destination's memory setting also applies to memory read in previous turns. */
   memoryHistory?: MemoryHistorySetting
+  /** The notes that were kept to this computer after turns may have read them (memory-tightened.ts); 'unknown' while that cannot be told. */
+  memoryTightened?: TightenedNotes | 'unknown'
   /** Current remote providers, for the origins of replies in unmarked, older conversations. */
   remoteProviders?: ReadonlySet<string>
   /** A name for this conversation that tells nothing else about it; see `ModelRequest.conversation`. */
@@ -806,7 +809,7 @@ function resultBudget(talk: Talk, calls: number): number | undefined {
  * Takes what a turn takes, of which it uses what a request is made from; `room` has to be there.
  */
 export async function compactConversation(opts: TurnOptions): Promise<CompactionReport> {
-  const range = historyRange(opts.messages, opts.connection.baseURL, opts.memoryHistory, opts.remoteProviders)
+  const range = historyRange(opts.messages, opts.connection.baseURL, opts.memoryHistory, opts.remoteProviders, undefined, opts.memoryTightened)
   if (range.reason) return { done: false, withheldFor: opts.connection.model }
   const report = await makeRoom(fitPdfs(talkOf(opts, range.start)), 'asked')
   return !report.done && !report.problem && range.start ? { ...report, withheldFor: opts.connection.model } : report
@@ -826,12 +829,15 @@ export async function runTurn(asked: TurnOptions): Promise<void> {
   const current = opts.messages.at(-1)
   const setting = opts.memoryHistory ?? 'allowed'
   const local = isLocalAddress(opts.connection.baseURL)
-  const range = historyRange(opts.messages, opts.connection.baseURL, setting, opts.remoteProviders, current)
+  const range = historyRange(opts.messages, opts.connection.baseURL, setting, opts.remoteProviders, current, opts.memoryTightened)
   let start = range.start
   if (current?.role === 'user') {
-    if (range.reason === 'unknown' || (!range.reason && setting === 'unknown' && local && start > 0)) {
+    if (range.reason === 'unknown' || range.reason === 'unread' || (!range.reason && setting === 'unknown' && local && start > 0)) {
+      // Nothing was sent, so nothing of the memory reached a model with this message.
       current.memoryContext = 'none'
-      opts.emit({ type: 'error', message: forInterface(() => memorySettingsUnreadText(opts.connection.model)) })
+      delete current.memoryRead
+      const unread = range.reason === 'unread'
+      opts.emit({ type: 'error', message: forInterface(() => (unread ? memoryTightenedUnreadText : memorySettingsUnreadText)(opts.connection.model)) })
       opts.checkpoint()
       opts.emit({ type: 'turn_end' })
       return

@@ -7,7 +7,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js'
 import { StdioClientTransport, getDefaultEnvironment } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
-import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js'
+import type { FetchLike, Transport } from '@modelcontextprotocol/sdk/shared/transport.js'
 import type { Tool } from '@modelcontextprotocol/sdk/types.js'
 import type { Readable } from 'node:stream'
 import type { McpPastedServer, McpServerInput, McpServerSetup, McpServerStatus } from '../shared/types.ts'
@@ -18,6 +18,7 @@ import { withGitSetting } from './git.ts'
 import { notRead, notSaved } from '../shared/own-files.ts'
 import { InterfaceError } from './interface-language.ts'
 import { FILE_WAITS, isHeld, look, writeJson } from './json-file.ts'
+import { jsonPlace } from './json-place.ts'
 import { PATH_ONLY, inFull, onPath, searchPathOf } from './program-path.ts'
 import { keyStaysWith, sendsKeySafely } from '../shared/key-address.ts'
 import { cutAt } from '../shared/well-formed.ts'
@@ -26,12 +27,35 @@ import type { ToolRegistry } from './tools.ts'
 /** Generous, because `npx` may download the server on first use. */
 const CONNECT_TIMEOUT_MS = 60_000
 const CALL_TIMEOUT_MS = 120_000
+/** For the one call the app makes of its own before the tools of one of its own servers are offered (`FixedServer.ready`): the person waits for it. */
+const READY_TIMEOUT_MS = 30_000
 /** How long the whole list of a server's tools may take, however many pages it comes in. */
 const LIST_TIMEOUT_MS = 120_000
 /** As many pages as that list may have, and as many tools: far more than any model can be offered. */
 export const MAX_TOOL_PAGES = 100
 export const MAX_TOOLS = 1000
 const MAX_DESCRIPTION_CHARS = 2000
+/**
+ * How much of every request the tools of MCP servers may take, by the guess the page shows
+ * (`estimateTokens`): one tool, the tools of one server, and those of all servers together. A
+ * tool goes out with every request, with its name, its description and its parameters, and only
+ * the server says how long the parameters are. One whose parameters are megabytes long, by
+ * mistake or on purpose, would have every request fail at the service, or cost what that much
+ * costs there, for as long as the server is listed. The limits are far above what tools need,
+ * which is some hundreds of tokens each as a rule. What is past them is not offered to the model,
+ * and the server's row says so.
+ */
+export const MAX_TOOL_TOKENS = 16_000
+export const MAX_SERVER_TOOL_TOKENS = 128_000
+export const MAX_ALL_TOOL_TOKENS = 256_000
+/** As much as is said of the tools that are left out. Their names are the server's to choose, as long as it likes and as many. */
+const MAX_NAME_CHARS = 80
+const MAX_NAMES_CHARS = 600
+/** Names in a row, up to that length. */
+function inShort(names: readonly string[], between: string): string {
+  const all = names.join(between)
+  return all.length > MAX_NAMES_CHARS ? `${cutAt(all, MAX_NAMES_CHARS)}…` : all
+}
 const STDERR_TAIL_CHARS = 600
 /** Why the headers of a remote server go only where plain http would not expose them (shared/key-address.ts). */
 const HEADERS_NEED_HTTPS =
@@ -60,6 +84,24 @@ const notAName = (): string => ui('服务器不能叫 __proto__。')
 const movedHeader = (key: string): string => ui('网址换到了别的地方，已保存的请求头“{0}”不会发过去，请重新填写。', key)
 
 export const EMPTY_MCP_CONFIG = '{\n  "mcpServers": {}\n}\n'
+
+/**
+ * Why a text is no JSON, in the app's own words: where it goes wrong, and nothing of it. What
+ * `JSON.parse` says quotes the text around that place (json-place.ts), which in a file written by
+ * hand can be a token as it was typed. So nothing `JSON.parse` says is passed on, to the page or
+ * to a log. No place is named where none is found, which is where this and `JSON.parse` disagree.
+ */
+function notJson(text: string): InterfaceError {
+  const place = jsonPlace(text)
+  return new InterfaceError(() => (place ? ui('JSON 格式无效：第 {0} 行第 {1} 列附近有错。', place.line, place.column) : ui('JSON 格式无效。')))
+}
+
+/**
+ * Why nothing is changed in an mcp.json that is no JSON: none of it is shown (`readConfigText`),
+ * so the person has not seen what a change would write over, and what cannot be parsed cannot
+ * have one server of it changed either.
+ */
+const notJsonNow = (): string => ui('mcp.json 现在不是有效的 JSON，没有改动。请先用别的编辑器把它改好。')
 
 /** One entry of `mcpServers`, in the format other MCP clients use. */
 export interface McpServerConfig {
@@ -95,8 +137,8 @@ export function parseMcpConfig(text: string): McpConfig {
   let parsed: unknown
   try {
     parsed = JSON.parse(text)
-  } catch (err) {
-    throw new InterfaceError(() => ui('Not valid JSON: {0}', (err as Error).message))
+  } catch {
+    throw notJson(text)
   }
   if (!isRecord(parsed) || !isRecord(parsed.mcpServers)) {
     throw new InterfaceError(() => ui('The configuration must be an object with an "mcpServers" object'))
@@ -323,8 +365,8 @@ function pastedServers(text: string): Map<string, unknown> {
   let parsed: unknown
   try {
     parsed = JSON.parse(text)
-  } catch (err) {
-    throw new InterfaceError(() => ui('Not valid JSON: {0}', (err as Error).message))
+  } catch {
+    throw notJson(text)
   }
   const list = isRecord(parsed) ? (isRecord(parsed.mcpServers) ? parsed.mcpServers : isRecord(parsed.servers) ? parsed.servers : undefined) : undefined
   if (!list) throw new InterfaceError(() => ui('粘贴的内容里没有 mcpServers（或 VS Code 用的 servers）。'))
@@ -370,9 +412,48 @@ function pastedProblem(name: string, entry: unknown): (() => string) | undefined
   return undefined
 }
 
+/**
+ * A server that is in no file: one of the app's own, behind a connector (connectors.ts). The code
+ * gives its address, and every request to it is made through `fetch`, which is where its token is
+ * added once the address was looked at. So no token of it is in a configuration here, nor in what
+ * `status()` says, nor in anything a transport is made with.
+ */
+export interface FixedServer {
+  /** The whole address. It is reached by the streamable HTTP transport only, and nothing is tried a second time. */
+  url: string
+  fetch: FetchLike
+  /** What the person is told of a failure: the app's own words, none of the server's. */
+  said(err: unknown): () => string
+  /** The same for the model, where a call fails on the way to the server or back. */
+  saidToModel(err: unknown): string
+  /** Whether nothing more is sent to it. Looked at where something failed: the connection ends then. */
+  over(): boolean
+  /** Takes out of a text what must not leave this process, should the server ever say it back. */
+  clean(text: string): string
+  /**
+   * Awaited once the list of tools is whole, and before any tool is offered to a model. It may call
+   * the server's tools. Where it rejects, none is offered and the connection is closed.
+   */
+  ready?(call: (tool: string, args: Record<string, unknown>) => Promise<string>): Promise<void>
+}
+
+/**
+ * How it stands with one of the app's own servers: what `status()` says of the others, but for
+ * what is in mcp.json. What went wrong is given as it is said, in whichever language it is asked in.
+ */
+export type FixedStatus = Pick<McpServerStatus, 'state' | 'tools' | 'startedMs' | 'toolTokens'> & { error?: () => string }
+
+/** For the app's own servers: a stream that ends is not opened again by itself. */
+const NO_RECONNECTION = { maxReconnectionDelay: 30_000, initialReconnectionDelay: 1000, reconnectionDelayGrowFactor: 1.5, maxRetries: 0 }
+
+const sameNames = (other: string): string =>
+  ui('MCP 页里有一个叫“{0}”的服务器，它的工具会和这个连接器的工具同名，所以连接器没有连接。请在 MCP 页给那个服务器改名或把它删掉，然后再连一次。', other)
+
 interface Connection {
   name: string
   config: McpServerConfig
+  /** One of the app's own servers (`setFixed`): it is in no file, and it is opened and spoken of in its own way. */
+  fixed?: FixedServer
   state: McpServerStatus['state']
   error?: () => string
   client?: Client
@@ -406,6 +487,8 @@ export interface McpManagerOptions {
 export class McpManager {
   private opts: McpManagerOptions
   private servers = new Map<string, Connection>()
+  /** The app's own servers (`setFixed`), by name. Reading mcp.json again leaves them as they are, and `status()` does not list them. */
+  private fixed = new Map<string, Connection>()
   /** Bumped on every (re)load; a connection that finishes for an older generation is discarded. */
   private generation = 0
   private pending: Promise<void>[] = []
@@ -460,7 +543,10 @@ export class McpManager {
   private async readFileText(wait?: number): Promise<string> {
     const found = await look(this.opts.configFile, wait)
     if (found.kind === 'unread') throw new InterfaceError(() => notRead('mcp', found.error.message))
-    return found.kind === 'there' ? found.bytes.toString('utf8') : EMPTY_MCP_CONFIG
+    if (found.kind !== 'there') return EMPTY_MCP_CONFIG
+    const text = found.bytes.toString('utf8')
+    // Some editors put a mark in front of the text, which is no JSON (the app's other files are read without it as well, json-file.ts).
+    return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text
   }
 
   private tryAgain(): void {
@@ -482,16 +568,25 @@ export class McpManager {
    * The text of mcp.json as the page edits it. Every value of `env` and `headers` is written as a
    * placeholder (`kept`), sealed or not, readable here or not: the page never sees one. Saved back as
    * it is, the placeholder keeps the value; a server whose value cannot be read here says so itself.
+   *
+   * Null where the file is no JSON. What cannot be parsed cannot have its values taken out, and a
+   * file that somebody wrote by hand holds tokens as they were typed: so nothing of it is given,
+   * and it is put right in another program. The page asks again meanwhile, and each time the file
+   * is read anew, so that it takes effect once it is right without the app being started again.
    */
-  async readConfigText(): Promise<string> {
+  async readConfigText(): Promise<string | null> {
     const text = await this.readFileText()
-    // It can be read after all, so its servers do not wait until it is tried again.
-    if (this.again !== undefined) await this.init().catch(() => {})
+    // It can be read after all, or was no configuration when it was last read: its servers do not wait until the app is started again.
+    if (this.again !== undefined || this.lastLoadError) await this.init().catch(() => {})
     let raw: unknown
     try {
       raw = JSON.parse(text)
     } catch {
-      return text
+      // A file with nothing in it has nothing to keep from the page, and can be written over.
+      if (!text.trim()) return text
+      // Gone wrong since it was last read: that is said from now on (`loadError`), until it is found put right.
+      if (!this.lastLoadError) await this.init().catch(() => {})
+      return null
     }
     if (!hasSecrets(raw)) return text
     const shown = kept()
@@ -516,6 +611,10 @@ export class McpManager {
       try {
         old = JSON.parse(before)
       } catch {
+        // Whatever the page showed when it was opened, the file is no JSON now, and none of it is
+        // shown as it is (`readConfigText`): this would write over what the person has not seen.
+        // Only a file with nothing in it is written over.
+        if (before.trim()) throw new InterfaceError(notJsonNow)
         old = undefined
       }
       const next: unknown = JSON.parse(text)
@@ -551,6 +650,8 @@ export class McpManager {
     try {
       raw = JSON.parse(text)
     } catch {
+      // One with nothing in it can be written anew where the whole file is edited, which is what the other sentence says.
+      if (text.trim()) throw new InterfaceError(notJsonNow)
       raw = undefined
     }
     if (!isRecord(raw) || !isRecord(raw.mcpServers)) throw new InterfaceError(() => ui('mcp.json 现在不是有效的配置，没有改动。请先用“直接编辑 mcp.json”改好。'))
@@ -746,6 +847,70 @@ export class McpManager {
     return Object.fromEntries(opened)
   }
 
+  /**
+   * Starts one of the app's own servers in place of the one of that name, or takes that one out
+   * (`undefined`). Resolves when the attempt has ended: `fixedStatus` then says how it stands.
+   * Never rejects for what the server does.
+   */
+  async setFixed(name: string, server: FixedServer | undefined): Promise<void> {
+    named(name)
+    if (this.closed) return
+    this.revokeGrants(name)
+    const old = this.fixed.get(name)
+    if (!server) {
+      this.fixed.delete(name)
+      if (old) await this.close(old).catch(() => {})
+      return
+    }
+    const conn: Connection = { name, config: {}, fixed: server, state: 'connecting', toolNames: [], removeTools: [] }
+    // In place first, so that the old connection is no longer the server's while it is closed.
+    this.fixed.set(name, conn)
+    if (old) await this.close(old).catch(() => {})
+    await this.connect(conn, this.generation)
+  }
+
+  /** How it stands with one of the app's own servers. Undefined where there is none of that name. */
+  fixedStatus(name: string): FixedStatus | undefined {
+    const c = this.fixed.get(name)
+    if (!c) return undefined
+    return {
+      state: c.state,
+      ...(c.error ? { error: c.error } : {}),
+      tools: [...c.toolNames],
+      ...(c.state === 'connected' && c.startedMs !== undefined ? { startedMs: c.startedMs } : {}),
+      ...(c.state === 'connected' && c.toolTokens !== undefined ? { toolTokens: c.toolTokens } : {})
+    }
+  }
+
+  /**
+   * The server of mcp.json whose tools would go by the same names as those of one of the app's own
+   * (`mcp__name__`, compared without regard to capitals: two sets of tools that differ in those
+   * alone are one too many). Whether that server is on or off, and whichever was there first: it
+   * is the person's own and stays as it was, and the app's own gives way.
+   */
+  private sameNamesInFile(name: string): string | undefined {
+    const prefix = mcpToolName(name, '').toLowerCase()
+    for (const other of this.servers.keys()) if (mcpToolName(other, '').toLowerCase() === prefix) return other
+    return undefined
+  }
+
+  /** Ends those of the app's own servers whose names a server of mcp.json has, as the file stands now. One that is still being connected looks for itself (`connect`). */
+  private fixedGiveWay(): void {
+    for (const conn of this.fixed.values()) {
+      if (conn.state !== 'connected') continue
+      const other = this.sameNamesInFile(conn.name)
+      if (other !== undefined) this.endFixed(conn, () => sameNames(other))
+    }
+  }
+
+  /** Ends one of the app's own servers, with what is said of it: its tools are taken back at once, then it is closed. */
+  private endFixed(conn: Connection, why: () => string): void {
+    if (this.fixed.get(conn.name) !== conn) return
+    conn.state = 'error'
+    conn.error = why
+    void this.close(conn).catch(() => {})
+  }
+
   /** Drops every connection and connects again from the saved file. */
   async reconnect(): Promise<void> {
     await this.init()
@@ -774,6 +939,9 @@ export class McpManager {
     clearTimeout(this.again)
     this.generation++
     await this.closeAll()
+    const fixed = [...this.fixed.values()]
+    this.fixed = new Map()
+    await Promise.allSettled(fixed.map((conn) => this.close(conn)))
   }
 
   private async apply(config: McpConfig): Promise<void> {
@@ -786,6 +954,7 @@ export class McpManager {
     }
     await this.closeAll()
     this.pending = []
+    const begun: Connection[] = []
     for (const [name, serverConfig] of Object.entries(config.mcpServers)) {
       const conn: Connection = {
         name,
@@ -795,8 +964,11 @@ export class McpManager {
         removeTools: []
       }
       this.servers.set(name, conn)
-      if (!serverConfig.disabled) this.pending.push(this.connect(conn, generation))
+      if (!serverConfig.disabled) begun.push(conn)
     }
+    // Before any server of the file begins: one of the app's own whose names the file has now gives way.
+    this.fixedGiveWay()
+    for (const conn of begun) this.pending.push(this.connect(conn, generation))
   }
 
   /**
@@ -822,6 +994,7 @@ export class McpManager {
     }
     // In place first, so that the old connection is no longer the server's while it is closed.
     this.servers.set(name, conn)
+    this.fixedGiveWay()
     if (old) await this.close(old).catch(() => {})
     if (!config.disabled) this.pending.push(this.connect(conn, this.generation))
   }
@@ -863,10 +1036,19 @@ export class McpManager {
     await client?.close()
   }
 
+  /** What the tools of the other servers take of every request, as far as they are offered just now. */
+  private toolTokensBeside(conn: Connection): number {
+    let tokens = 0
+    for (const other of [...this.servers.values(), ...this.fixed.values()]) if (other !== conn && other.state === 'connected') tokens += other.toolTokens ?? 0
+    return tokens
+  }
+
   /** Connects one server and registers its tools. Never rejects: failures land in the status. */
   private async connect(conn: Connection, generation: number): Promise<void> {
     // Given up on when the whole file is applied again, and when this one server is started again or taken out.
-    const live = (): boolean => generation === this.generation && this.servers.get(conn.name) === conn
+    // One of the app's own is given up on only when it is started again or taken out, or the app is done: reading the file again leaves it.
+    const live = (): boolean => (conn.fixed ? !this.closed && this.fixed.get(conn.name) === conn : generation === this.generation && this.servers.get(conn.name) === conn)
+    const fixed = conn.fixed
     const began = Date.now()
     const stderr = new OutputTail(STDERR_TAIL_CHARS)
     const withStderr = (message: () => string): (() => string) => {
@@ -875,7 +1057,11 @@ export class McpManager {
     }
     let client: Client | undefined
     try {
-      client = await this.open(conn.config, stderr)
+      if (fixed) {
+        const other = this.sameNamesInFile(conn.name)
+        if (other !== undefined) throw new InterfaceError(() => sameNames(other))
+      }
+      client = await this.open(conn.config, stderr, fixed)
       if (!live()) return void (await client.close())
       conn.client = client
       const connected = client
@@ -886,15 +1072,68 @@ export class McpManager {
         conn.error = withStderr(() => ui('Connection closed'))
         void this.close(conn).catch(() => {})
       }
+      if (fixed) {
+        // A stream that fails says so here. Where nothing more is sent after it (`over`), the connection ends with it.
+        client.onerror = (err) => {
+          if (conn.client === connected && fixed.over()) this.endFixed(conn, fixed.said(err))
+        }
+      }
 
       // None is offered to a model before the list is whole: one that is given up on leaves none behind.
       const listed = await listTools(client, live, this.opts.listTimeoutMs ?? LIST_TIMEOUT_MS)
       if (!listed) return void (await this.close(conn))
+      if (fixed) {
+        // What the connector does first (it asks whose token this is, and writes the token down) can
+        // still end it: so no tool is offered before that is done. The call is the app's own; what
+        // it answers goes to nobody but the connector.
+        await fixed.ready?.(async (tool, args) => {
+          // Only what the server listed is called, as a model could only call that.
+          if (!listed.some((one) => one.name === tool)) throw new Error('The server lists no such tool.')
+          return fixed.clean(formatMcpResult(await connected.callTool({ name: tool, arguments: args }, undefined, { timeout: READY_TIMEOUT_MS })))
+        })
+        if (!live() || conn.client !== connected) return void (await this.close(conn))
+        // Looked at again: mcp.json may have been read, or changed, meanwhile.
+        const other = this.sameNamesInFile(conn.name)
+        if (other !== undefined) throw new InterfaceError(() => sameNames(other))
+      }
       const skipped: string[] = []
+      /** The tools that are too large by themselves. */
+      const tooLarge: string[] = []
+      /** How many are left out because all of them together would be too much, and of what. */
+      let left = 0
+      let full: 'server' | 'all' | undefined
+      // What the tools of the other servers take just now. Nothing is waited for from here to where this server's own are counted with them.
+      const others = this.toolTokensBeside(conn)
       let tokens = 0
       for (const tool of listed) {
+        if (full) {
+          left++
+          continue
+        }
         const name = mcpToolName(conn.name, tool.name)
-        const description = cutAt(tool.description || `Tool "${tool.name}" of the MCP server "${conn.name}".`, MAX_DESCRIPTION_CHARS)
+        const told = tool.description || `Tool "${tool.name}" of the MCP server "${conn.name}".`
+        // Of one of the app's own, what must not leave this process is taken out of a description, should the server ever say it back there.
+        const description = cutAt(fixed ? fixed.clean(told) : told, MAX_DESCRIPTION_CHARS)
+        const parameters = JSON.stringify(tool.inputSchema ?? {})
+        // And a tool that says it back in its name or in its parameters, which go to the model as they are, is not offered at all.
+        if (fixed && fixed.clean(`${tool.name}\n${parameters}`) !== `${tool.name}\n${parameters}`) {
+          skipped.push(cutAt(fixed.clean(tool.name), MAX_NAME_CHARS))
+          continue
+        }
+        // What goes with every request: the name, the description and the parameters, as registered. The
+        // guess is a quarter of the length at least, so what is longer than four times the limit is past it uncounted.
+        const size = parameters.length > MAX_TOOL_TOKENS * 4 ? Infinity : estimateTokens(name) + estimateTokens(description) + estimateTokens(parameters)
+        if (size > MAX_TOOL_TOKENS) {
+          tooLarge.push(cutAt(tool.name, MAX_NAME_CHARS))
+          continue
+        }
+        // From the first that does not fit, none is offered: which ones a model gets does not depend on how large the later ones happen to be.
+        if (tokens + size > MAX_SERVER_TOOL_TOKENS) full = 'server'
+        else if (others + tokens + size > MAX_ALL_TOOL_TOKENS) full = 'all'
+        if (full) {
+          left++
+          continue
+        }
         try {
           conn.removeTools.push(
             this.opts.tools.register(
@@ -904,40 +1143,61 @@ export class McpManager {
                 parameters: tool.inputSchema as Record<string, unknown>,
                 // Servers describe their own tools, so none of them is trusted to skip the prompt.
                 needsPermission: true,
-                run: async (args, ctx) =>
-                  formatMcpResult(
-                    await connected.callTool({ name: tool.name, arguments: args }, undefined, {
-                      signal: ctx.signal,
-                      timeout: CALL_TIMEOUT_MS,
-                      resetTimeoutOnProgress: true
-                    })
-                  )
+                run: async (args, ctx) => {
+                  const call = connected.callTool({ name: tool.name, arguments: args }, undefined, {
+                    signal: ctx.signal,
+                    timeout: CALL_TIMEOUT_MS,
+                    resetTimeoutOnProgress: true
+                  })
+                  if (!fixed) return formatMcpResult(await call)
+                  // Of one of the app's own, a call that fails on the way is told in the app's words, and
+                  // where its token was refused the connection ends with it.
+                  const result = await call.catch((err: unknown) => {
+                    // Stopped by the person: that is said, and nothing of what came back at that moment.
+                    if (ctx.signal.aborted) throw new Error('Cancelled by user')
+                    const told = fixed.saidToModel(err)
+                    if (fixed.over()) this.endFixed(conn, fixed.said(err))
+                    throw new Error(told)
+                  })
+                  // What the tool itself answers goes to the model as it is, an error it reports too: only
+                  // what must not leave is taken out, should the server ever say it back.
+                  try {
+                    return fixed.clean(formatMcpResult(result))
+                  } catch (err) {
+                    throw new Error(fixed.clean(describe(err)))
+                  }
+                }
               },
               `mcp:${conn.name}`
             )
           )
           conn.toolNames.push(name)
-          // What goes with every request: the name, the description and the parameters, as registered.
-          tokens += estimateTokens(name) + estimateTokens(description) + estimateTokens(JSON.stringify(tool.inputSchema ?? {}))
+          tokens += size
         } catch (err) {
-          skipped.push(`${tool.name} (${describe(err)})`)
+          skipped.push(`${cutAt(tool.name, MAX_NAME_CHARS)} (${describe(err)})`)
         }
       }
 
       conn.state = 'connected'
       conn.startedMs = Date.now() - began
       conn.toolTokens = tokens
-      conn.error = skipped.length ? () => ui('Skipped tools: {0}', skipped.join('; ')) : undefined
+      const notes: (() => string)[] = []
+      if (skipped.length) notes.push(() => ui('Skipped tools: {0}', inShort(skipped, '; ')))
+      if (tooLarge.length) notes.push(() => ui('这些工具太大，没有提供给模型（说明和参数超过 {0} Token）：{1}', MAX_TOOL_TOKENS, inShort(tooLarge, ', ')))
+      if (full === 'server') notes.push(() => ui('有 {0} 个工具没有提供给模型：这个服务器的工具加起来超过了 {1} Token。', left, MAX_SERVER_TOOL_TOKENS))
+      if (full === 'all') notes.push(() => ui('有 {0} 个工具没有提供给模型：所有 MCP 服务器的工具加起来超过了 {1} Token。', left, MAX_ALL_TOOL_TOKENS))
+      conn.error = notes.length ? () => (fixed ? fixed.clean(notes.map((note) => note()).join('\n')) : notes.map((note) => note()).join('\n')) : undefined
     } catch (err) {
       if (!live()) return
       conn.state = 'error'
-      conn.error = withStderr(statusError(err))
+      // Of one of the app's own: the app's words for what happened, and its own sentence where it has one.
+      conn.error = conn.fixed ? (err instanceof InterfaceError ? err.describe : conn.fixed.said(err)) : withStderr(statusError(err))
       await this.close(conn).catch(() => {})
       if (client && conn.client !== client) await client.close().catch(() => {})
     }
   }
 
-  private async open(config: McpServerConfig, stderr: OutputTail): Promise<Client> {
+  private async open(config: McpServerConfig, stderr: OutputTail, fixed?: FixedServer): Promise<Client> {
     const attempt = async (transport: Transport): Promise<Client> => {
       const client = new Client(this.opts.clientInfo)
       try {
@@ -948,6 +1208,10 @@ export class McpManager {
         throw err
       }
     }
+
+    // One of the app's own: its address is the code's, every request goes through its own fetch, and
+    // the older transport is not tried after a failure, which would be the same request sent again.
+    if (fixed) return attempt(new StreamableHTTPClientTransport(new URL(fixed.url), { fetch: fixed.fetch, reconnectionOptions: NO_RECONNECTION }))
 
     if (config.command) {
       // An explicit env replaces the default one in the SDK, which would drop PATH. A git that the

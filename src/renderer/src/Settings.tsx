@@ -6,6 +6,7 @@ import { sendsKeySafely } from '../../shared/key-address.ts'
 import type { ModelChoice, ProviderInfo, ProviderKind, Settings } from '../../shared/types.ts'
 import { ABOUT, buildLabel, runningLabel } from '../../shared/about.ts'
 import { knownModels, newModels, showing } from '../../shared/model-picks.ts'
+import { newsOf } from '../../shared/news.ts'
 import { providerLabel } from '../../shared/provider-choices.ts'
 import { CAP_MIN, SHARE_MAX, SHARE_MIN, isCap } from '../../shared/compaction.ts'
 import type { CompactionChange } from '../../shared/compaction.ts'
@@ -16,6 +17,7 @@ import { THEMES } from '../../shared/theme.ts'
 import type { Theme } from '../../shared/theme.ts'
 import { isUiLanguage, UI_LANGUAGES } from '../../shared/ui-language.ts'
 import { ui } from '../../shared/ui-text.ts'
+import { buildOf, releasePage } from '../../shared/update.ts'
 import { AddProviderMenu } from './AddProviderMenu.tsx'
 import type { AddChoice } from './AddProviderMenu.tsx'
 import { AvailableModels } from './AvailableModels.tsx'
@@ -23,6 +25,7 @@ import { ChatGptButton, ChatGptPane } from './ChatGptPane.tsx'
 import { CheckIcon, ChevronDownIcon, ChevronLeftIcon, GitHubIcon, GlobeIcon, IssueIcon, MonitorIcon, MoonIcon, SunIcon } from './icons.tsx'
 import { listKey, listProblem, useModelLists } from './model-lists.ts'
 import type { ModelList } from './model-lists.ts'
+import { NewsDot, hasNews, newsSeen, useNews } from './News.tsx'
 import { Notice } from './Notice.tsx'
 import { sayFailure } from './OwnFiles.tsx'
 import { TestFindings, useProviderTest } from './ProviderTest.tsx'
@@ -280,15 +283,19 @@ function ProviderForm({
   )
 }
 
-/** What the tab shows in place of the list: the form of a provider with a key, or the pane of a ChatGPT sign-in. */
-type Editing = { type: 'key'; title: string; draft: Draft } | { type: 'chatgpt'; providerId?: string; autoStart?: boolean } | null
+/**
+ * What the tab shows in place of the list: the form of a provider with a key, or the pane of a ChatGPT sign-in.
+ * The form's title is put in words as it is drawn, in the language of the page then: the settings
+ * can be read only after the form opened (D16), and say another language.
+ */
+type Editing = { type: 'key'; title: () => string; draft: Draft } | { type: 'chatgpt'; providerId?: string; autoStart?: boolean } | null
 
 const editingOf = (provider: ProviderInfo): Editing =>
   provider.auth === 'chatgpt'
     ? { type: 'chatgpt', providerId: provider.id }
     : {
         type: 'key',
-        title: ui('编辑 {0}', provider.name),
+        title: () => ui('编辑 {0}', provider.name),
         // What a key of the service looks like, for each provider that talks to it: there may be more than one.
         draft: { ...provider, keyHint: PROVIDER_PRESETS.find((p) => serviceHost(p.baseURL) === serviceHost(provider.baseURL))?.keyHint ?? '' }
       }
@@ -297,11 +304,11 @@ const editingOf = (provider: ProviderInfo): Editing =>
 const adding = (choice: Exclude<AddChoice, { type: 'signin' }>): Editing => {
   if (choice.type === 'preset') {
     const { preset, name } = choice.offer
-    return { type: 'key', title: ui('添加 {0}', preset.name), draft: { ...preset, id: undefined, name, hasApiKey: false } }
+    return { type: 'key', title: () => ui('添加 {0}', preset.name), draft: { ...preset, id: undefined, name, hasApiKey: false } }
   }
   // A model server on one's own computer: the form starts at the most common one and offers the others.
-  if (choice.type === 'local') return { type: 'key', title: ui('添加本地模型'), draft: { ...LOCAL_SERVERS[0], kind: 'openai-chat', model: '', hasApiKey: false, keyHint: '' } }
-  return { type: 'key', title: ui('添加其他服务'), draft: { name: '', kind: 'openai-chat', baseURL: '', model: '', hasApiKey: false, keyHint: '' } }
+  if (choice.type === 'local') return { type: 'key', title: () => ui('添加本地模型'), draft: { ...LOCAL_SERVERS[0], kind: 'openai-chat', model: '', hasApiKey: false, keyHint: '' } }
+  return { type: 'key', title: () => ui('添加其他服务'), draft: { name: '', kind: 'openai-chat', baseURL: '', model: '', hasApiKey: false, keyHint: '' } }
 }
 
 /** The words for what a provider still needs before it can be used; empty when it needs nothing. */
@@ -406,7 +413,7 @@ function ProvidersTab({
       <ProviderForm
         // A fresh form for each provider, so nothing typed for one shows up in another.
         key={editing.draft.id ?? `new-${editing.draft.name}`}
-        title={editing.title}
+        title={editing.title()}
         draft={editing.draft}
         removable={settings.providers.length > 1}
         planOffered={!hasPlan}
@@ -979,6 +986,9 @@ function AboutTab() {
     </a>
   )
   const onGitHub = (url: string): boolean => new URL(url).host === 'github.com'
+  /** What is new in the build that is running (shared/news.ts): a sentence a line, and the page of its release for all of it. */
+  const running = version ? buildOf(version, ABOUT.revision) : undefined
+  const news = running ? newsOf(running) : undefined
   return (
     <div className="tab-body">
       {/* The one mark of the stage on this page; the sidebar's head bears the other. */}
@@ -995,6 +1005,19 @@ function AboutTab() {
           <UpdateButton updates={updates} />
           <UpdateStatus updates={updates} />
         </dd>
+        {news && (
+          <>
+            <dt>{ui('本次更新')}</dt>
+            <dd className="about-news">
+              <ul className="news-list">
+                {news.lines.map((line) => (
+                  <li key={line}>{ui(line)}</li>
+                ))}
+              </ul>
+              {link(releasePage(news.tag), <GitHubIcon />, ui('完整的更新说明'))}
+            </dd>
+          </>
+        )}
         <dt>{ui('GitHub 仓库')}</dt>
         <dd>{link(ABOUT.repo.url, <GitHubIcon />, 'GitHub')}</dd>
         <dt>{ui('问题提交')}</dt>
@@ -1054,6 +1077,11 @@ export function SettingsPage({
   useEffect(() => {
     if (focus) setTab(focus.tab)
   }, [focus])
+  /** The tabs with a new feature that has not been opened yet bear a blue dot: the one on show has been opened now. */
+  const news = useNews()
+  useEffect(() => {
+    newsSeen(`settings/${tab}`)
+  }, [tab, news])
 
   return (
     <>
@@ -1067,8 +1095,9 @@ export function SettingsPage({
       <div className="settings-page">
         <div className="settings-tabs" role="tablist" lang={settings.uiLanguage} aria-label={text.sections} aria-orientation="vertical">
           {TABS.map((id) => (
-            <button key={id} type="button" role="tab" id={`settings-tab-${id}`} aria-selected={tab === id} className="settings-tab" onClick={() => setTab(id)}>
+            <button key={id} type="button" role="tab" id={`settings-tab-${id}`} aria-selected={tab === id} className={`settings-tab${hasNews(news, `settings/${id}`) ? ' news-mark' : ''}`} onClick={() => setTab(id)}>
               {text.tabs[id]}
+              {hasNews(news, `settings/${id}`) && <NewsDot />}
             </button>
           ))}
         </div>

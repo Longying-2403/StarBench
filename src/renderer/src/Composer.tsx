@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useRef, useState } from 'react'
 import type { KeyboardEvent } from 'react'
-import { HEAD_BYTES, MAX_ATTACHMENTS, MAX_IMAGE_FILE_BYTES, onlyPlaceReaches } from '../../shared/attachments.ts'
+import { HEAD_BYTES, MAX_ATTACHMENTS, MAX_IMAGE_FILE_BYTES, onlyPlaceReaches, readDropped } from '../../shared/attachments.ts'
 import type { Attachment, AttachmentsRead, FileAttachment } from '../../shared/attachments.ts'
 import type { PermissionMode } from '../../shared/permissions.ts'
 import { SEND_KEYS, keysInText, sendsMessage } from '../../shared/shortcuts.ts'
@@ -170,29 +170,16 @@ export function Composer({
 
   /**
    * Files dropped on the box or pasted into it: handed to the main process as their bytes, with
-   * how large they are and where they lie, to be read the way picked ones are.
+   * how large they are and where they lie, to be read the way picked ones are. One at a time, and
+   * no more of them than the message has room for (`readDropped`).
    */
   const attachDropped = (dropped: { file: File; folder: boolean }[]): Promise<void> =>
     attach(
-      (async (): Promise<AttachmentsRead> => {
-        const problems: AttachmentsRead['problems'] = []
-        const given: { name: string; data: ArrayBuffer; size: number; path: string }[] = []
-        for (const { file, folder } of dropped) {
-          if (folder) {
-            problems.push({ name: file.name, reason: 'folder' })
-            continue
-          }
-          try {
-            // One larger than any picture that is read whole is read only as far as it takes to tell what it is: its content does not go with the message.
-            const data = await (file.size > MAX_IMAGE_FILE_BYTES ? file.slice(0, HEAD_BYTES) : file).arrayBuffer()
-            given.push({ name: file.name, data, size: file.size, path: api.pathOf(file) })
-          } catch {
-            problems.push({ name: file.name, reason: 'unreadable' })
-          }
-        }
-        const read = given.length ? await api.readAttachments(given) : { files: [], problems: [] }
-        return { files: read.files, problems: [...problems, ...read.problems] }
-      })()
+      readDropped(dropped, MAX_ATTACHMENTS - held.current, async (file) => {
+        // One larger than any picture that is read whole is read only as far as it takes to tell what it is: its content does not go with the message.
+        const data = await (file.size > MAX_IMAGE_FILE_BYTES ? file.slice(0, HEAD_BYTES) : file).arrayBuffer()
+        return api.readAttachments([{ name: file.name, data, size: file.size, path: api.pathOf(file) }])
+      })
     )
 
   const submit = (): void => {

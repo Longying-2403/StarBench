@@ -3,6 +3,7 @@ import type { KeyboardEvent, ReactNode } from 'react'
 import { PERMISSION_MODES } from '../../shared/permissions.ts'
 import type { PermissionMode } from '../../shared/permissions.ts'
 import { ui } from '../../shared/ui-text.ts'
+import { FullAccessAsk } from './FullAccessAsk.tsx'
 import { CheckIcon, ChevronDownIcon, EyeIcon, HandIcon, PencilIcon, UnlockIcon } from './icons.tsx'
 import { menuItems, moveInMenu } from './menu.ts'
 import { roomStyle, useOutsidePress, usePopupPlace } from './util.ts'
@@ -21,10 +22,13 @@ export const modeName = (mode: PermissionMode): string => MODES[mode].name
 /**
  * What the model may do in the conversation without asking: a button at the lower left of the
  * message box that says which mode is in force, and a menu to pick another. The mode with
- * nothing held back is red, on the button as in the menu, so that it is not left on unnoticed.
+ * nothing held back is red, on the button as in the menu, so that it is not left on unnoticed,
+ * and it is put on only once the person has said yes to what it means (FullAccessAsk.tsx).
  */
 export function ModeMenu({ mode, onChange }: { mode: PermissionMode; onChange: (mode: PermissionMode) => void }) {
   const [open, setOpen] = useState(false)
+  /** The question before 完全权限 is open: the mode changes only on its yes. */
+  const [asking, setAsking] = useState(false)
   const rootRef = useRef<HTMLDivElement>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
   const menuRef = useRef<HTMLDivElement>(null)
@@ -86,7 +90,14 @@ export function ModeMenu({ mode, onChange }: { mode: PermissionMode; onChange: (
                 aria-checked={id === mode}
                 className={`menu-item${id === 'full' ? ' menu-item-danger' : ''}`}
                 onClick={() => {
-                  if (id !== mode) onChange(id)
+                  if (id === mode) return close(true)
+                  // Nothing held back: asked first, each time.
+                  if (id === 'full') {
+                    close(false)
+                    setAsking(true)
+                    return
+                  }
+                  onChange(id)
                   close(true)
                 }}
               >
@@ -100,6 +111,19 @@ export function ModeMenu({ mode, onChange }: { mode: PermissionMode; onChange: (
             )
           })}
         </div>
+      )}
+      {asking && (
+        <FullAccessAsk
+          onConfirm={() => {
+            setAsking(false)
+            onChange('full')
+            triggerRef.current?.focus()
+          }}
+          onCancel={() => {
+            setAsking(false)
+            triggerRef.current?.focus()
+          }}
+        />
       )}
     </div>
   )

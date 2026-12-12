@@ -6,11 +6,11 @@
 // before, and every other byte of it stays.
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
-import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 import type { TestContext } from 'node:test'
 import { ToolRegistry, registerBuiltinTools } from '../src/main/tools.ts'
+import { tempFolder } from './temp-folders.ts'
 
 const NOT_READ = String.fromCharCode(0xfffd)
 const UTF8_BOM = Buffer.from([0xef, 0xbb, 0xbf])
@@ -31,8 +31,7 @@ const UTF8: Record<string, Buffer> = {
 
 /** A workspace of its own with the one file in it, and the app's own tools working there. */
 async function scene(t: TestContext, bytes: Buffer): Promise<{ file: string; run: (name: string, args: object) => Promise<string> }> {
-  const workspace = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'starbench text ')))
-  t.after(() => fs.rm(workspace, { recursive: true, force: true }))
+  const workspace = await fs.realpath(await tempFolder('starbench text ', t))
   const file = path.join(workspace, 'a.txt')
   await fs.writeFile(file, bytes)
   const registry = new ToolRegistry()
@@ -64,7 +63,8 @@ test('edit_file changes UTF-8 text as before, a byte order mark and the line end
 })
 
 test('read_file says first that a file is not UTF-8 text, and what it shows of it', async (t) => {
-  for (const [name, bytes] of Object.entries(NOT_UTF8)) {
+  // A file in UTF-16 that says so by its mark is read as it reads (the test after the next).
+  for (const [name, bytes] of Object.entries(NOT_UTF8).filter(([name]) => !name.startsWith('UTF-16'))) {
     const { file, run } = await scene(t, bytes)
     const shown = (await run('read_file', { path: 'a.txt' })).split('\n')
     assert.equal(shown[0], '[This file is not UTF-8 text: what could not be read is shown as U+FFFD. Do not change it with edit_file, and do not write it back with write_file from what is shown here: what could not be read would be lost.]', name)
@@ -74,6 +74,29 @@ test('read_file says first that a file is not UTF-8 text, and what it shows of i
   // Each of the four bytes of 「中文」 in GBK is one mark; the line after it is read as it is.
   const { run } = await scene(t, NOT_UTF8.GBK)
   assert.deepEqual((await run('read_file', { path: 'a.txt' })).split('\n').slice(1, 3), [`1\tone ${NOT_READ.repeat(4)}`, '2\tkeep this line'])
+})
+
+test('read_file shows a file in UTF-16 that says so by its mark as it reads, and says first that it is no UTF-8 file (D23)', async (t) => {
+  const words = 'one 中文 \u{1F600}\nkeep this line\n'
+  const files: Record<string, Buffer> = {
+    'UTF-16 LE': Buffer.concat([UTF16LE_BOM, Buffer.from(words, 'utf16le')]),
+    'UTF-16 BE': Buffer.concat([Buffer.from([0xfe, 0xff]), Buffer.from(words, 'utf16le').swap16()]),
+    'UTF-16 LE with CRLF': Buffer.concat([UTF16LE_BOM, Buffer.from(words.replace(/\n/g, '\r\n'), 'utf16le')])
+  }
+  for (const [name, bytes] of Object.entries(files)) {
+    const { file, run } = await scene(t, bytes)
+    const shown = (await run('read_file', { path: 'a.txt' })).split('\n')
+    assert.equal(shown[0], '[This file is UTF-16 text, not UTF-8: it is shown as it reads. Do not change it with edit_file, and do not write it back with write_file from what is shown here: write_file writes UTF-8, so the file would no longer be the same file.]', name)
+    assert.deepEqual(shown.slice(1), ['1\tone 中文 \u{1F600}', '2\tkeep this line', '[EOF]'], name)
+    // No UTF-8 file all the same: edit_file changes nothing in it.
+    assert.match(await run('edit_file', { path: 'a.txt', old_string: 'keep', new_string: 'kept' }), /^Error: Not UTF-8 text: a\.txt\./, name)
+    assert.ok((await fs.readFile(file)).equals(bytes), `${name}: reading and the refused edit change nothing`)
+  }
+})
+
+test('a file in UTF-16 without its mark is not read as UTF-16 (D23)', async (t) => {
+  const { run } = await scene(t, Buffer.from('one two\nthree\n', 'utf16le'))
+  assert.ok(!(await run('read_file', { path: 'a.txt' })).startsWith('[This file is UTF-16 text'))
 })
 
 test('read_file shows UTF-8 text with no word of the encoding', async (t) => {

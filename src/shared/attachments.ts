@@ -128,6 +128,50 @@ export interface AttachmentsRead {
   problems: { name: string; reason: AttachmentProblem }[]
 }
 
+/**
+ * Reads files that were dropped on the message box, or pasted into it, one after the other, and
+ * only as many as the message has room for: `read` is given one file at a time and is waited for,
+ * so that the bytes of one file at most are held, and on their way to the main process, at any
+ * moment. Before, all of them were read first and the number was looked at afterwards, which a
+ * folder's worth of files dropped by mistake turned into gigabytes held at once. A file beyond the
+ * room is not read at all: it is told by its name. A folder takes no room, nor does a file that
+ * cannot be read.
+ */
+export async function readDropped<F extends { name: string }>(
+  dropped: readonly { file: F; folder: boolean }[],
+  room: number,
+  read: (file: F) => Promise<AttachmentsRead>
+): Promise<AttachmentsRead> {
+  const all: AttachmentsRead = { files: [], problems: [] }
+  for (const { file, folder } of dropped) {
+    if (folder) {
+      all.problems.push({ name: file.name, reason: 'folder' })
+      continue
+    }
+    if (all.files.length >= room) {
+      all.problems.push({ name: file.name, reason: 'too-many' })
+      continue
+    }
+    try {
+      const one = await read(file)
+      all.files.push(...one.files)
+      all.problems.push(...one.problems)
+    } catch {
+      all.problems.push({ name: file.name, reason: 'unreadable' })
+    }
+  }
+  return all
+}
+
+/** How many of the files that were not attached are told one by one; the others are counted. */
+export const PROBLEMS_TOLD = 10
+
+/** The files that were not attached, as far as each is told by itself, and how many more there are. */
+export function toldProblems<P>(problems: readonly P[]): { told: P[]; more: number } {
+  const told = problems.slice(0, PROBLEMS_TOLD)
+  return { told, more: problems.length - told.length }
+}
+
 /** How many bytes a base64 text stands for. */
 export const base64Bytes = (data: string): number => Math.floor((data.length * 3) / 4) - (data.endsWith('==') ? 2 : data.endsWith('=') ? 1 : 0)
 

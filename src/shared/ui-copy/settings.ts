@@ -367,9 +367,9 @@ export const settings = [
     'Could not load mcp.json. Its contents did not take effect: {0}'
   ],
   [
-    'MCP 服务器给模型提供现成的工具。配置使用通用的 mcpServers 格式，可以直接粘贴其他应用里的配置。每次调用 MCP 工具前都会征求你的同意。环境变量和请求头里的值会用系统凭据加密后保存在本机的 mcp.json 里，换电脑或换 Windows 账户后需要重新填写。',
-    'MCP 伺服器提供模型可使用的工具。設定採用通用的 mcpServers 格式，可以直接貼上其他應用程式的設定。每次呼叫 MCP 工具前都會先徵求你的同意。環境變數和請求標頭中的值會用系統認證資訊加密，再儲存在本機的 mcp.json 中。更換電腦或 Windows 帳戶後，必須重新填寫。',
-    'MCP servers provide tools to the model. Configuration uses the standard mcpServers format, so you can paste configurations from other apps. Every MCP tool call requires your approval. Values in environment variables and request headers are encrypted with your system credentials and saved in mcp.json on this computer. Re-enter them if you change computers or Windows accounts.'
+    'MCP 服务器给模型提供现成的工具。配置使用通用的 mcpServers 格式，可以直接粘贴其他应用里的配置。在“每次询问”和“工作区内修改”模式下，每次调用 MCP 工具前都会先问你；在确认框里选了“本次会话不再询问”的那个工具，在那个对话里不再问，重启应用后恢复。在“完全权限”模式下直接执行，不再询问；在“仅可查看”模式下不执行。环境变量和请求头里的值会用系统凭据加密后保存在本机的 mcp.json 里，换电脑或换 Windows 账户后需要重新填写。',
+    'MCP 伺服器提供模型可使用的工具。設定採用通用的 mcpServers 格式，可以直接貼上其他應用程式的設定。在「每次詢問」和「工作區內修改」模式下，每次呼叫 MCP 工具前都會先問你；在確認對話方塊中選了「本次對話不再詢問」的那個工具，在那個對話裡不會再問，重新啟動應用程式後恢復。在「完全權限」模式下直接執行，不再詢問；在「僅可查看」模式下不執行。環境變數和請求標頭中的值會用系統認證資訊加密，再儲存在本機的 mcp.json 中。更換電腦或 Windows 帳戶後，必須重新填寫。',
+    'MCP servers provide tools to the model. Configuration uses the standard mcpServers format, so you can paste configurations from other apps. In Ask every time and Workspace write, StarBench asks you before each MCP tool call; a tool for which you chose “Don’t ask again” in the approval dialog is not asked about again in that conversation until the app restarts. In Full access MCP tools run without asking; in View only they do not run. Values in environment variables and request headers are encrypted with your system credentials and saved in mcp.json on this computer. Re-enter them if you change computers or Windows accounts.'
   ],
   ['本地进程', '本機處理程序', 'Local process'],
   ['远程服务', '遠端服務', 'Remote service'],
@@ -459,6 +459,34 @@ export const settings = [
   ['软件版本', '軟體版本', 'App version'],
   ['GitHub 仓库', 'GitHub 儲存庫', 'GitHub repository'],
   ['问题提交', '問題提交', 'Report an issue'],
+  // What is new in this build (shared/news.ts): the row of the About page, and the blue dots.
+  ['本次更新', '本次更新', 'This update'],
+  ['完整的更新说明', '完整的更新說明', 'Full release notes'],
+  ['有新功能', '有新功能', 'New features'],
+  ['{0}（有新功能）', '{0}（有新功能）', '{0} (new features)'],
+  [
+    '更新以后，有新功能的页面会标一个蓝点。修复和其他改动列在这里。',
+    '更新以後，有新功能的頁面會標一個藍點。修正和其他改動列在這裡。',
+    'After an update, a blue dot marks the pages with new features. Fixes and other changes are listed here.'
+  ],
+  [
+    '插件页新增“连接器”：连上 GitHub 后，模型可以读你的仓库、Issue 和 Pull Request。',
+    '外掛程式頁新增「連接器」：連上 GitHub 後，模型可以讀取你的儲存庫、Issue 和 Pull Request。',
+    'The plugins page has a new Connectors tab: once GitHub is connected, the model can read your repositories, issues and pull requests.'
+  ],
+  ['回答里看不见的字符会标出来。', '回答裡看不見的字元會標出來。', 'Invisible characters in replies are marked.'],
+  ['回答里带行号的文件链接能打开了。', '回答裡帶行號的檔案連結能開啟了。', 'File links with a line number in replies now open.'],
+  [
+    '合并或撤回时有文件被别的程序占用，会照实告诉你。',
+    '合併或復原時有檔案被別的程式佔用，會照實告訴你。',
+    'If another program is using a file during a merge or an undo, StarBench tells you.'
+  ],
+  ['Git for Windows 太旧时，会提醒你更新。', 'Git for Windows 太舊時，會提醒你更新。', 'StarBench suggests updating Git for Windows when it is too old.'],
+  [
+    '简体界面里还是英文的提示，补上了简体。',
+    '簡體介面裡還是英文的提示，補上了簡體。',
+    'Messages that were still in English in the Simplified Chinese interface are now in Simplified Chinese.'
+  ],
   [
     '遇到问题或者有建议，可以在这里提出。',
     '遇到問題或者有建議，可以在這裡提出。',

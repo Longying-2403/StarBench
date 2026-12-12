@@ -29,3 +29,20 @@ const GRANTED: ReadonlySet<string> = new Set(['clipboard-sanitized-write'])
 export function mayGrant(permission: string): boolean {
   return GRANTED.has(permission)
 }
+
+/** The part of an Electron session that `guardSession` sets. */
+export interface PermissionSession {
+  setPermissionRequestHandler(handler: (contents: unknown, permission: string, grant: (granted: boolean) => void) => void): void
+  setPermissionCheckHandler(handler: (contents: unknown, permission: string) => boolean): void
+}
+
+/**
+ * Gives a session the answers of `mayGrant`, both where a page asks for a permission and where it
+ * only checks whether it has one. Electron grants every request that nobody answers, and says yes
+ * to every check that nobody answers: a page could then list the fonts of this computer without
+ * asking (E10). Every session of the app gets the same answers, the window's and any other.
+ */
+export function guardSession(session: PermissionSession): void {
+  session.setPermissionRequestHandler((_contents, permission, grant) => grant(mayGrant(permission)))
+  session.setPermissionCheckHandler((_contents, permission) => mayGrant(permission))
+}

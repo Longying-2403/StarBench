@@ -20,13 +20,13 @@
 
 import type { ToolAccess } from '../shared/permissions.ts'
 import { branchOf } from '../shared/worktree.ts'
-import type { ChangedFile, ClashHistory, MergeOutcome, Merged, ResolveOutcome, UpdateOutcome, WorktreeInfo, WorktreeState } from '../shared/worktree.ts'
+import type { ChangedFile, ClashHistory, Elsewhere, MergeOutcome, Merged, ResolveOutcome, Unlooked, UpdateOutcome, WorktreeInfo, WorktreeState } from '../shared/worktree.ts'
 import type { TurnOptions } from './agent.ts'
 import type { GitWork } from './git-work.ts'
 import { ToolRegistry } from './tools.ts'
 import type { ToolSpec } from './tools.ts'
-import { LINKED, goneText } from './worktrees.ts'
-import type { Worktrees } from './worktrees.ts'
+import { LINKED, MergeStopped, goneText } from './worktrees.ts'
+import type { StepsDone, Worktrees } from './worktrees.ts'
 
 type TurnTools = TurnOptions['tools']
 
@@ -120,14 +120,64 @@ export function updateText(outcome: UpdateOutcome): string {
       return `Not done: ${outcome.files} file(s) are changed and not committed here. Commit them with worktree_commit first.`
     case 'gone':
       return `Not done. ${goneText(outcome.folder)}`
+    case 'elsewhere':
+      return `Not done, and nothing was changed. ${elsewhereText(outcome)}`
   }
 }
 
-/** How a merge into the main folder ended, in words for a model. */
+/**
+ * That a worktree is not on its own git branch, in words for a model. It does not switch it back
+ * by itself: the user moved it, and what was committed since is theirs to keep.
+ */
+export function elsewhereText({ branch, own }: Pick<Elsewhere, 'branch' | 'own'>): string {
+  const where = branch !== null ? `on the git branch ${branch}` : 'on no git branch (a detached HEAD), at commits that are not those of its own branch with only its own on top'
+  return `This worktree is ${where}, and not on its own branch, ${own}. The user moved it there. What they are shown of the worktree, and what the app commits, brings in and merges, is the work on ${own}. Tell the user, and do not switch the branch yourself: they decide what becomes of what was committed since.`
+}
+
+/**
+ * That a merge into the main folder was stopped between its steps, in words for a model, with
+ * what was done in the worktree by then: the turn is over with this, and whoever reads it next
+ * has to know that a commit was made, and that the main folder is as it was.
+ */
+export function stoppedText(done: StepsDone, info: Pick<WorktreeInfo, 'name'>): string {
+  const steps = [
+    done.commit !== null ? `What was changed in this worktree was committed as ${done.commit.slice(0, 10)} (${done.files} file(s)) on ${branchOf(info.name)}.` : '',
+    done.updated !== null ? `The commits of the main folder were brought into this worktree by a merge, which is now at ${done.updated.slice(0, 10)}.` : ''
+  ].filter(Boolean)
+  return `Not merged: the call was stopped before the main folder was touched, and nothing was changed there. ${steps.join(' ')} That stands. Call worktree_merge again to merge into the main folder.`
+}
+
+/** Why the files of a merge could not all be looked at once git was asked to make it, in words for a model. */
+const uncheckedText = (why: Unlooked | undefined): string[] =>
+  why === undefined ? [] : [`The app could not look at how the files of this merge are now, so tell the user to look at the main folder with git status. Why it could not: ${why.said || '(nothing was said)'}`]
+
+/**
+ * How a merge into the main folder ended, in words for a model. Where files of the main folder
+ * are not as they should be after it, they are named, and it is said that nothing was done to
+ * them: they are the user's to look at, once whatever has them open is closed.
+ */
 export function mergeText(outcome: MergeOutcome): string {
   switch (outcome.kind) {
-    case 'merged':
-      return `Merged into ${outcome.target}: ${outcome.files.length} file(s), ${outcome.commits} commit(s). The main folder is now at ${outcome.after.slice(0, 10)}. The user sees the merge in the conversation and can take it back there.`
+    case 'merged': {
+      const left = outcome.left ?? []
+      return [
+        `Merged into ${outcome.target}: ${outcome.files.length} file(s), ${outcome.commits} commit(s). The main folder is now at ${outcome.after.slice(0, 10)}. The user sees the merge in the conversation and can take it back there.`,
+        ...(left.length > 0
+          ? [`But these files of the main folder could not be made as the merge has them: ${named(left)}. They may be open in another program. Nothing was done to them. They are the user's: tell them, and let them close that program and then look at the main folder with git status.`]
+          : []),
+        ...uncheckedText(outcome.unchecked)
+      ].join(' ')
+    }
+    case 'failed': {
+      const left = outcome.left ?? []
+      const detail = outcome.detail || '(nothing was said)'
+      return [
+        left.length > 0
+          ? `Not merged: git ended half-way, and the main folder is still at the commit it was at. But before it ended, git had already changed these files of the main folder (written them as the merge has them, added them, or deleted them): ${named(left)}. Nothing more was done to them, so the main folder is not as its commit now. A file may be open in another program. They are the user's: tell them, and let them close that program and then look at the main folder with git status first. What git said: ${detail}`
+          : `Not merged: git ended badly, and the main folder is still at the commit it was at. What git said: ${detail}`,
+        ...uncheckedText(outcome.unchecked)
+      ].join(' ')
+    }
     case 'nothing':
       return 'Nothing to merge: the main folder has everything this worktree has committed.'
     case 'conflict':
@@ -140,6 +190,10 @@ export function mergeText(outcome: MergeOutcome): string {
       return `Not merged. A merge is still open in this worktree and not solved. ${unsolvedText(outcome.files, outcome.undecided)} Then call worktree_commit, and merge again.`
     case 'detached':
       return 'Not merged: the main folder is on no git branch (detached HEAD). Tell the user.'
+    case 'elsewhere':
+      return `Not merged, and nothing was changed or committed. ${elsewhereText(outcome)}`
+    case 'moved':
+      return 'Not merged: the worktree is not where it was a moment ago. Another program committed in it or moved it meanwhile, or the user was shown it at another commit. Look at it again with worktree_status, then merge.'
     case 'busy':
       return 'Not merged: the main folder is in the middle of a merge, a rebase or the like of its own. Tell the user.'
     case 'gone':
@@ -189,7 +243,7 @@ export function resolveText(outcome: ResolveOutcome): string {
 
 export interface WorktreeToolsDeps {
   info: WorktreeInfo
-  worktrees: Pick<Worktrees, 'state' | 'commit' | 'update' | 'resolve' | 'merge' | 'history'>
+  worktrees: Pick<Worktrees, 'state' | 'commit' | 'update' | 'resolve' | 'merge' | 'history' | 'elsewhereOf'>
   /** Told of a merge that went through, before the model is: the conversation keeps a record of it, and the person is shown it. */
   merged(done: Merged): void | Promise<void>
   /**
@@ -229,6 +283,7 @@ function specs({ info, worktrees, merged, work }: WorktreeToolsDeps): ToolSpec[]
       },
       run: async (args, ctx) => {
         const done = await worktrees.commit(info, message(args), ctx.signal)
+        if (done.elsewhere) return `Not committed. ${elsewhereText(done.elsewhere)}`
         if (done.unfinished.length > 0 || done.undecided.length > 0) return `Not committed: the merge that is open here is not solved. ${unsolvedText(done.unfinished, done.undecided)} Then call worktree_commit again.`
         return done.commit ? `Committed ${done.files} file(s) as ${done.commit.slice(0, 10)} on ${branchOf(info.name)}.` : 'Nothing to commit: no file is changed in the worktree.'
       }
@@ -271,10 +326,18 @@ function specs({ info, worktrees, merged, work }: WorktreeToolsDeps): ToolSpec[]
       run: async (args, ctx) => {
         const text = message(args)
         if (!text && (await worktrees.state(info, ctx.signal)).uncommitted > 0) {
+          // On another branch than its own, the merge is not made whatever is committed: that comes first, as the merge says it (D25).
+          const away = await worktrees.elsewhereOf(info, ctx.signal)
+          if (away) return mergeText(away)
           return 'Not merged: the worktree has changes that are not committed. Commit them with worktree_commit, or give this call a `message` to commit them under.'
         }
         const whole = async (): Promise<string> => {
-          const outcome = await worktrees.merge(info, text || `Work from ${branchOf(info.name)}`, ctx.signal)
+          // Stopped between its steps, the merge says what it did in the worktree by then. Stopped before all of them, it throws as any call that is stopped.
+          const outcome = await worktrees.merge(info, text || `Work from ${branchOf(info.name)}`, ctx.signal).catch((err: unknown) => {
+            if (err instanceof MergeStopped) return err
+            throw err
+          })
+          if (outcome instanceof MergeStopped) return stoppedText(outcome, info)
           if (outcome.kind === 'merged') await merged(outcome)
           return mergeText(outcome)
         }

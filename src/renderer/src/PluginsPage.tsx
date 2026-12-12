@@ -1,16 +1,19 @@
 // The plugins, as a page in the main part of the window: which there are, switching them on
 // and off, starting one again after its files were changed, opening its panel, and what went
-// wrong with one. Reached from the sidebar. Beside them, in tabs of the same page, the MCP servers
-// (McpPanel.tsx) and the Skills (SkillsPanel.tsx): everything that gives the model more to work with.
+// wrong with one. Reached from the sidebar. Beside them, in tabs of the same page, the connectors
+// (ConnectorsPanel.tsx), the MCP servers (McpPanel.tsx) and the Skills (SkillsPanel.tsx): everything
+// that gives the model more to work with.
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { PluginFailure, PluginInfo } from '../../shared/types.ts'
 import type { UiLanguage } from '../../shared/ui-language.ts'
 import { ui } from '../../shared/ui-text.ts'
 import { whenText } from '../../shared/when.ts'
+import { ConnectorsPanel } from './ConnectorsPanel.tsx'
 import { ChevronLeftIcon } from './icons.tsx'
 import { McpPanel } from './McpPanel.tsx'
 import { MemoryFeatureRow } from './MemoryPage.tsx'
+import { NewsDot, hasNews, newsSeen, useNews } from './News.tsx'
 import { Notice } from './Notice.tsx'
 import { sayFailure, useOwnFiles } from './OwnFiles.tsx'
 import { useFailuresInSight, usePluginPanels, usePluginUis } from './PluginUi.tsx'
@@ -33,6 +36,7 @@ const PLUGIN_STATUS: Record<PluginInfo['status'], string> = {
 /** The tabs of the page. MCP and Skills are names, the same in every language. */
 const PAGE_TABS = [
   { id: 'plugins', label: () => ui('插件') },
+  { id: 'connectors', label: () => ui('连接器') },
   { id: 'mcp', label: () => 'MCP' },
   { id: 'skills', label: () => 'Skills' }
 ] as const
@@ -54,11 +58,19 @@ export function PluginsPage({ uiLanguage, onBack, onOpenMemory }: {
   const [error, setError] = useState('')
   /** The page opens on the plugins: what a notice of a plugin's failure sends the person here for. */
   const [tab, setTab] = useState<PageTab>('plugins')
+  /** The tabs with a new feature that has not been opened yet bear a blue dot: the one on show has been opened now. */
+  const news = useNews()
+  useEffect(() => {
+    newsSeen(`plugins/${tab}`)
+  }, [tab, news])
   /** How many servers and Skills there are, for the tabs: asked as the page opens, and told by their tab once it is open. */
   const [mcpCount, setMcpCount] = useState<number | undefined>(undefined)
+  /** How many connectors have a token. None is said of none: there is nothing to count until one is connected. */
+  const [connectorCount, setConnectorCount] = useState<number | undefined>(undefined)
   const [skillCount, setSkillCount] = useState<number | undefined>(undefined)
   useEffect(() => {
     api.mcpStatus().then((servers) => setMcpCount(servers.length), () => {})
+    api.connectorsState().then((state) => setConnectorCount(state.connectors.filter((one) => one.state !== 'none').length), () => {})
     api.listSkills().then((skills) => setSkillCount(skills.length), () => {})
   }, [])
   /** Id of the plugin whose switch is mid-flight, so it cannot be toggled twice. */
@@ -147,15 +159,21 @@ export function PluginsPage({ uiLanguage, onBack, onOpenMemory }: {
       <div className="page-body">
         <div className="page-tabs" role="tablist" aria-label={ui('分类')}>
           {PAGE_TABS.map(({ id, label }) => {
-            const count = id === 'plugins' ? plugins?.length : id === 'mcp' ? mcpCount : skillCount
+            const count = id === 'plugins' ? plugins?.length : id === 'connectors' ? connectorCount || undefined : id === 'mcp' ? mcpCount : skillCount
             return (
-              <button key={id} type="button" role="tab" id={`plugins-tab-${id}`} aria-selected={tab === id} aria-controls={`plugins-panel-${id}`} className="page-tab" onClick={() => setTab(id)}>
+              <button key={id} type="button" role="tab" id={`plugins-tab-${id}`} aria-selected={tab === id} aria-controls={`plugins-panel-${id}`} className={`page-tab${hasNews(news, `plugins/${id}`) ? ' news-mark' : ''}`} onClick={() => setTab(id)}>
                 {label()}
                 {count !== undefined && <span className="page-tab-count">{count}</span>}
+                {hasNews(news, `plugins/${id}`) && <NewsDot />}
               </button>
             )
           })}
         </div>
+        {tab === 'connectors' && (
+          <div role="tabpanel" id="plugins-panel-connectors" aria-labelledby="plugins-tab-connectors">
+            <ConnectorsPanel onCount={setConnectorCount} />
+          </div>
+        )}
         {tab === 'mcp' && (
           <div role="tabpanel" id="plugins-panel-mcp" aria-labelledby="plugins-tab-mcp">
             <McpPanel onCount={setMcpCount} />

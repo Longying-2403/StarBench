@@ -4,23 +4,15 @@
 // Run with: node --test test/json-file.test.ts
 import assert from 'node:assert/strict'
 import { promises } from 'node:fs'
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
-import os from 'node:os'
+import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { after, afterEach, test } from 'node:test'
 import { FILE_WAITS, KeptFile, isHeld, keepBroken, look, lookAtJson, peekJson, removeFile, writeJson, writeJsonText } from '../src/main/json-file.ts'
 import type { KeptFileOptions } from '../src/main/json-file.ts'
 import { hold, onlyWindows } from './kept-hold.ts'
+import { tempFolder } from './temp-folders.ts'
 
-const dirs: string[] = []
-after(async () => {
-  for (const dir of dirs) await rm(dir, { recursive: true, force: true })
-})
-async function tempDir(): Promise<string> {
-  const dir = await mkdtemp(path.join(os.tmpdir(), 'starbench-json-'))
-  dirs.push(dir)
-  return dir
-}
+const tempDir = (): Promise<string> => tempFolder('starbench-json-')
 const usual = { ...FILE_WAITS }
 afterEach(() => Object.assign(FILE_WAITS, usual))
 /** For what is held, or broken, until the app has given up: it does so sooner. What it does then is the same. */

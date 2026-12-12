@@ -291,9 +291,14 @@ export const memory = [
     'The service for “{0}” is set not to use memories. The earlier conversation may have used memories, so the earlier messages were not sent to this model. Its history starts with this message. Cloud models will also see only this message and what follows. The earlier messages are still here.'
   ],
   [
-    '记忆的设置暂时读不到，看不出前面的对话能不能发给「{0}」，所以这条消息没有发给它。请稍后再发一次。',
-    '目前無法讀取記憶設定，也就無法確認能否將先前的對話傳送給「{0}」。這則訊息沒有傳送給它。請稍後再傳送一次。',
-    'Memory settings are temporarily unreadable, so StarBench could not tell whether it could send earlier messages to “{0}”. This message was not sent. Try again later.'
+    '记忆的设置暂时读不到，看不出前面的对话能不能发给「{0}」，所以这条消息还没有发给它。消息已经留在对话里，再发一次会重复；之后发送时，它就算作前面的对话。',
+    '目前無法讀取記憶設定，也就無法確認能否將先前的對話傳送給「{0}」，所以這則訊息還沒有傳送給它。訊息已經留在對話裡，再傳一次會重複；之後傳送時，它就算是先前的對話。',
+    'Memory settings are temporarily unreadable, so StarBench could not tell whether it could send earlier messages to “{0}”. This message has not been sent to it yet. It is kept in the conversation, so sending it again would repeat it; from your next message on, it counts as one of the earlier messages.'
+  ],
+  [
+    '哪些记忆改成了「仅本地」，这份记录暂时读不到，看不出前面的对话能不能发给「{0}」，所以这条消息还没有发给它。消息已经留在对话里，再发一次会重复；之后发送时，它就算作前面的对话。',
+    '目前無法讀取哪些記憶改成了「僅本地」的記錄，也就無法確認能否將先前的對話傳送給「{0}」，所以這則訊息還沒有傳送給它。訊息已經留在對話裡，再傳一次會重複；之後傳送時，它就算是先前的對話。',
+    'The record of which memories were changed to Local only is temporarily unreadable, so StarBench could not tell whether it could send earlier messages to “{0}”. This message has not been sent to it yet. It is kept in the conversation, so sending it again would repeat it; from your next message on, it counts as one of the earlier messages.'
   ],
   ['关于你', '關於你', 'About you'],
   ['反馈', '意見回饋', 'Feedback'],

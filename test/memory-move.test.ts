@@ -1,22 +1,21 @@
 import assert from 'node:assert/strict'
 import { promises as fs } from 'node:fs'
-import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 import type { TestContext } from 'node:test'
 import { MemoryService } from '../src/main/memory.ts'
 import { ToolRegistry } from '../src/main/tools.ts'
-import type { MemoryEvent } from '../src/shared/memory.ts'
+import type { MemoryCommand, MemoryEvent } from '../src/shared/memory.ts'
+import { tempFolder } from './temp-folders.ts'
 
-async function notes(t: TestContext, { command = true, now = (): number => 1000 } = {}) {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'sb-notes-'))
-  t.after(() => fs.rm(dir, { recursive: true, force: true }))
+async function notes(t: TestContext, { command = 'memory-edit' as MemoryCommand | null, now = (): number => 1000 } = {}) {
+  const dir = await tempFolder('starbench-notes-', t)
   const changes: string[] = []
   const memory = new MemoryService({
     dir, windows: false, now,
     emit(e: MemoryEvent) { if (e.type === 'notice') changes.push(e.change.id) }
   })
-  const turn = { workspace: dir, session: 'test', provider: { id: 'mock', local: true }, model: 'fake', command }
+  const turn = { workspace: dir, session: 'test', provider: { id: 'mock', local: true }, model: 'fake', ...(command ? { command } : {}) }
   const { tools } = await memory.forTurn(turn, new ToolRegistry())
   const remember = (text: string, scope: string, replaces?: string) =>
     tools.execute('remember', JSON.stringify({ text, kind: 'project', scope, replaces }), { workspace: dir, signal: new AbortController().signal })
@@ -133,7 +132,7 @@ test('cross-scope undo keeps both an occupied destination and the version being 
 })
 
 test('confirming a global note still lets the person undo the original model save', async (t) => {
-  const { memory, changes, dir, remember } = await notes(t, { command: false })
+  const { memory, changes, dir, remember } = await notes(t, { command: null })
   assert.match(await remember('global note', 'global'), /Saved as note/)
   const save = changes.at(-1)!
   const [pending] = (await memory.list(dir, null)).global
@@ -181,7 +180,7 @@ test('undoing a confirmed model edit restores the previous global note', async (
 
 test('undo of a confirmed note still checks its contents and update time', async (t) => {
   let clock = 1000
-  const { memory, changes, remember, id, source, target } = await notes(t, { command: false, now: () => clock })
+  const { memory, changes, remember, id, source, target } = await notes(t, { command: null, now: () => clock })
   assert.match(await remember('moved note', 'global', id), /Updated note/)
   const move = changes.at(-1)!
   const confirmed = await memory.confirm(id)

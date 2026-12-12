@@ -1,7 +1,7 @@
 // The files a person puts with a message, in the page: how they are shown, in the message box
 // and in the conversation, and how a picture is made one that can be sent.
 
-import { MAX_ATTACHMENTS, MAX_IMAGE_BYTES, MAX_IMAGE_FILE_BYTES, MAX_IMAGE_SIDE, MAX_PDF_BYTES, MAX_TEXT_CHARS, MAX_TEXT_FILE_BYTES, base64Bytes, isImageType, sizeText } from '../../shared/attachments.ts'
+import { MAX_ATTACHMENTS, MAX_IMAGE_BYTES, MAX_IMAGE_FILE_BYTES, MAX_IMAGE_SIDE, MAX_PDF_BYTES, MAX_TEXT_CHARS, MAX_TEXT_FILE_BYTES, base64Bytes, isImageType, sizeText, toldProblems } from '../../shared/attachments.ts'
 import type { Attachment, AttachmentProblem, AttachmentsRead, FileAttachment, ImageAttachment, ImageType, PdfAttachment, RawImage } from '../../shared/attachments.ts'
 import type { KeyboardEvent } from 'react'
 import { ui } from '../../shared/ui-text.ts'
@@ -85,8 +85,11 @@ const PROBLEMS: Record<AttachmentProblem, string> = {
   get 'too-many'() { return ui('一条消息最多带 {0} 个文件', MAX_ATTACHMENTS) }
 }
 
-/** Why files were not attached, as one line for each. */
-export const problemsText = (problems: AttachmentsRead['problems']): string => problems.map((p) => ui('{0}：{1}', p.name, PROBLEMS[p.reason])).join('\n')
+/** Why files were not attached, as one line for each of the first of them; the others are counted, so that a great many dropped at once fill no screen. */
+export const problemsText = (problems: AttachmentsRead['problems']): string => {
+  const { told, more } = toldProblems(problems)
+  return [...told.map((p) => ui('{0}：{1}', p.name, PROBLEMS[p.reason])), ...(more > 0 ? [ui('另外还有 {0} 个文件也没有添加', more)] : [])].join('\n')
+}
 
 const MB = 1024 * 1024
 
@@ -118,7 +121,14 @@ const pdfTip = (file: PdfAttachment): string =>
  * a picture or a text file, which the page shows itself, and a file or PDF whose place is known.
  * One whose place the app does not know cannot be opened from here.
  */
-export const opensFromMessage = (file: Attachment): boolean => file.kind === 'image' || file.kind === 'text' || file.path !== ''
+export const opensFromMessage = (file: Attachment): boolean => (file.kind === 'image' ? !unreadPicture(file) : file.kind === 'text' || file.path !== '')
+
+/**
+ * Whether a picture of a sent message came without its bytes: its file beside the conversation could
+ * not be read as the conversation was opened (held by another program, or gone; main/session-files.ts).
+ * It is shown by its name with a word of why, not left out (D15).
+ */
+const unreadPicture = (file: Attachment): boolean => file.kind === 'image' && file.data === ''
 
 /**
  * The files of a message in a row: a picture as itself, small; any other file by its name, which
@@ -147,15 +157,22 @@ export function AttachmentRow({
     <div className={`attach-row${sent ? ' attach-row-sent' : ''}`}>
       {files.map((file, index) => {
         const place = file.kind !== 'image' && placeOnly?.(file) === true
+        const unread = unreadPicture(file)
         const opens = onOpen !== undefined && opensFromMessage(file)
         const open = (): void => onOpen?.(file)
         return (
           <span
             key={index}
-            // A PDF and a file whose place is told look like a text file: a name to read, not a picture to look at.
-            className={`attach attach-${file.kind === 'file' || file.kind === 'pdf' ? `text attach-${file.kind}` : file.kind}${place ? ' attach-place' : ''}${opens ? ' attach-opens' : ''}`}
+            // A PDF, a file whose place is told and a picture that could not be read look like a text file: a name to read, not a picture to look at.
+            className={`attach attach-${unread ? 'text attach-unread' : file.kind === 'file' || file.kind === 'pdf' ? `text attach-${file.kind}` : file.kind}${place ? ' attach-place' : ''}${opens ? ' attach-opens' : ''}`}
             data-tip={
-              file.kind === 'file' ? `${file.name} · ${sizeText(file.size)} · ${file.tooLarge ? ui('文件过大，') : ''}${toldOf(file)}` : file.kind === 'pdf' ? pdfTip(file) : file.name
+              unread
+                ? ui('这张图片没有读到：文件可能正被别的程序占用，也可能已经不在了。对话里还记着它，下次打开这个对话时会再读一次。')
+                : file.kind === 'file'
+                  ? `${file.name} · ${sizeText(file.size)} · ${file.tooLarge ? ui('文件过大，') : ''}${toldOf(file)}`
+                  : file.kind === 'pdf'
+                    ? pdfTip(file)
+                    : file.name
             }
             {...(opens
               ? {
@@ -171,12 +188,12 @@ export function AttachmentRow({
                 }
               : {})}
           >
-            {file.kind === 'image' ? (
+            {file.kind === 'image' && !unread ? (
               <img src={imageSrc(file)} alt={file.name} draggable={false} />
             ) : (
               <>
-                {place ? <WarningIcon /> : <FileIcon />}
-                <span className="attach-name">{file.name}</span>
+                {place || unread ? <WarningIcon /> : <FileIcon />}
+                <span className="attach-name">{unread ? ui('{0}（没读到）', file.name) : file.name}</span>
               </>
             )}
             {onRemove && (

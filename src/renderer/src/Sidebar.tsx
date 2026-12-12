@@ -36,6 +36,7 @@ import {
   UnfoldIcon
 } from './icons.tsx'
 import { MemoryNavButton } from './MemoryPage.tsx'
+import { NewsDot, newsOn, useNews } from './News.tsx'
 import { useOwnFiles } from './OwnFiles.tsx'
 import { NoMarkIcon, SessionMark, markLabel } from './SessionIcons.tsx'
 import { SETTINGS_TEXT } from './settings-text.ts'
@@ -1137,6 +1138,10 @@ export function Sidebar({
   onUpgrade: () => void
 }) {
   const settingsTitle = SETTINGS_TEXT[uiLanguage].title
+  /** A new feature on a tab of the settings or of the plugins page that has not been opened yet: a blue dot on the way to it. */
+  const news = useNews()
+  const settingsNews = newsOn(news, 'settings')
+  const pluginsNews = newsOn(news, 'plugins')
   const [collapsed, setCollapsed] = useState(readCollapsed)
   const [archivedOpen, setArchivedOpen] = useState(false)
   /** Which categories of the archived conversations are folded away; they are open until the person folds them. */
@@ -1383,8 +1388,17 @@ export function Sidebar({
       </div>
       {/* On the strip a button of its own opens the sidebar again: the icon above it is a picture, and is not pressed. */}
       {folded && (
-        <button ref={unfoldRef} type="button" className="sidebar-fold" aria-label={ui('展开侧边栏')} data-tip={ui('展开侧边栏（{0}）', foldKeys)} onClick={() => fold(false, 'toggle')}>
+        // The way to the plugins page is folded away with the sidebar: its dot is on the button that opens it again.
+        <button
+          ref={unfoldRef}
+          type="button"
+          className={`sidebar-fold${pluginsNews ? ' news-mark' : ''}`}
+          aria-label={pluginsNews ? ui('{0}（有新功能）', ui('展开侧边栏')) : ui('展开侧边栏')}
+          data-tip={ui('展开侧边栏（{0}）', foldKeys)}
+          onClick={() => fold(false, 'toggle')}
+        >
           <UnfoldIcon />
+          {pluginsNews && <span className="news-dot" aria-hidden="true" />}
         </button>
       )}
       {/* Without their words on the strip, this button and the one for the settings say what they are when asked. */}
@@ -1424,9 +1438,10 @@ export function Sidebar({
             </kbd>
           )}
         </label>
-        <button type="button" className="sidebar-item" aria-pressed={page === 'plugins'} onClick={onPlugins}>
+        <button type="button" className={`sidebar-item${pluginsNews ? ' news-mark' : ''}`} aria-pressed={page === 'plugins'} onClick={onPlugins}>
           <PluginIcon />
           {ui('插件')}
+          {pluginsNews && <NewsDot />}
         </button>
         {/* Only while the memory is on; folded away with the rest of this block. */}
         <MemoryNavButton pressed={page === 'memory'} onOpen={onMemory} />
@@ -1547,14 +1562,15 @@ export function Sidebar({
         {/* Like the plugins: pressed once it shows the settings in the main part of the window, pressed again it goes back. */}
         <button
           type="button"
-          className="btn sidebar-settings"
+          className={`btn sidebar-settings${settingsNews ? ' news-mark' : ''}`}
           lang={uiLanguage}
           aria-pressed={page === 'settings'}
           onClick={onSettings}
-          {...(folded ? { 'aria-label': settingsTitle, 'data-tip': settingsTitle } : {})}
+          {...(folded ? { 'aria-label': settingsNews ? ui('{0}（有新功能）', settingsTitle) : settingsTitle, 'data-tip': settingsNews ? ui('{0}（有新功能）', settingsTitle) : settingsTitle } : {})}
         >
           <SettingsIcon />
           {!folded && settingsTitle}
+          {settingsNews && (folded ? <span className="news-dot" aria-hidden="true" /> : <NewsDot />)}
         </button>
         {/* Only while a newer build is known to be out: the way to the About page, where it is named and its files are linked. */}
         {update && (

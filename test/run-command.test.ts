@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import child_process from 'node:child_process'
 import { lstatSync, readdirSync, statSync } from 'node:fs'
-import { copyFile, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, symlink, writeFile } from 'node:fs/promises'
 import { syncBuiltinESMExports } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
@@ -10,6 +10,7 @@ import { test } from 'node:test'
 import { inFull, onPath, searchPathOf, system32, windowsPowerShell } from '../src/main/program-path.ts'
 import { ToolRegistry, registerBuiltinTools } from '../src/main/tools.ts'
 import { GOES_ON_MS, longProgram, over, pause, runs, until } from './waiting.ts'
+import { tempFolder } from './temp-folders.ts'
 
 // With this variable set, Windows does not look in the working folder for a program named without
 // a folder. The Claude desktop app sets it and Windows does not, so it is taken away here: the
@@ -19,8 +20,7 @@ delete process.env.NoDefaultCurrentDirectoryInExePath
 const windowsOnly = { skip: process.platform === 'win32' ? false : 'Windows only' }
 
 test('run_command starts the PowerShell of Windows, not one lying in the workspace', windowsOnly, async (t) => {
-  const workspace = await mkdtemp(path.join(os.tmpdir(), 'starbench planted '))
-  t.after(() => rm(workspace, { recursive: true, force: true }))
+  const workspace = await tempFolder('starbench planted ', t)
   // Any program will do as the one a repository brings along; this one writes nothing a PowerShell command would.
   await copyFile(system32('whoami.exe'), path.join(workspace, 'powershell.exe'))
   const tools = new ToolRegistry()
@@ -35,11 +35,10 @@ test('run_command starts the PowerShell of Windows, not one lying in the workspa
 // The .cmd files npm writes start `node` by name where no node.exe lies beside them. cmd.exe
 // looks in the working folder first, unless it is told not to.
 test('what a command starts by name is not looked for in the workspace, and what it names with a folder is', windowsOnly, async (t) => {
-  const base = await mkdtemp(path.join(os.tmpdir(), 'starbench by name '))
+  const base = await tempFolder('starbench by name ')
   const before = process.env.PATH
   t.after(async () => {
     process.env.PATH = before
-    await rm(base, { recursive: true, force: true })
   })
   const workspace = path.join(base, 'workspace')
   const bin = path.join(base, 'bin')
@@ -80,8 +79,7 @@ test('a command is stopped with all that it has started, and by its number only 
     syncBuiltinESMExports()
   })
   const [first, second] = [await longProgram(t), await longProgram(t)]
-  const workspace = await mkdtemp(path.join(os.tmpdir(), 'starbench stopped '))
-  t.after(() => rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }))
+  const workspace = await tempFolder('starbench stopped ', t)
   /** Each program that is started, with its name. */
   const started: [name: string, child: child_process.ChildProcess][] = []
   const { spawn } = child_process
@@ -136,8 +134,7 @@ test('a command whose shell ends by itself just as it is stopped is not waited f
     syncBuiltinESMExports()
   })
   const program = await longProgram(t)
-  const workspace = await mkdtemp(path.join(os.tmpdir(), 'starbench ended '))
-  t.after(() => rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }))
+  const workspace = await tempFolder('starbench ended ', t)
   // In the place of taskkill, something that takes its time, as where the shell is faster than that.
   const { spawn } = child_process
   let stops = 0
@@ -189,12 +186,11 @@ test('the programs of Windows are named by their full path', () => {
 })
 
 test('the command of an MCP server is looked up in PATH, not in its working folder', windowsOnly, async (t) => {
-  const base = await mkdtemp(path.join(os.tmpdir(), 'starbench path '))
+  const base = await tempFolder('starbench path ')
   const before = process.cwd()
   // Out of the folder before it is deleted: Windows deletes no folder that a process works in.
   t.after(async () => {
     process.chdir(before)
-    await rm(base, { recursive: true, force: true })
   })
   const bin = path.join(base, 'bin')
   const project = path.join(base, 'project')
@@ -248,8 +244,7 @@ test('a program from the Microsoft Store is found, though only Windows can follo
   assert.equal(onPath(name, folder, '.CMD;.EXE')?.toLowerCase(), path.join(folder, alias).toLowerCase())
 
   // One that stands for nothing yet must not be taken for the program the person did install, wherever in PATH that is.
-  const installed = await mkdtemp(path.join(os.tmpdir(), 'starbench installed '))
-  t.after(() => rm(installed, { recursive: true, force: true }))
+  const installed = await tempFolder('starbench installed ', t)
   await writeFile(path.join(installed, alias), '')
   for (const order of [[folder, installed], [installed, folder]]) {
     assert.equal(onPath(name, order.join(';'), '.CMD;.EXE')?.toLowerCase(), path.join(installed, alias).toLowerCase(), order.join(';'))

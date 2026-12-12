@@ -175,8 +175,8 @@ test('a git branch that is there already stays where a worktree cannot be made, 
     const [file, said] = PLACES[what](s, tip) ?? assert.fail(what)
     const letGo = hold(file)
     try {
-      // Git keeps `HEAD` in the table as well, and takes it to have no commit yet.
-      await assert.rejects(s.worktrees.create(s.repo, 'one'), what === 'a table' ? /has no commit yet/ : notRead(...said), what)
+      // Git keeps `HEAD` in the table as well, and finds no commit by it. The app does not read tables, so it says neither that there is none yet nor that the table is held: it names both.
+      await assert.rejects(s.worktrees.create(s.repo, 'one'), what === 'a table' ? /Git found no commit in this repository that a worktree could start from\. Either nothing was committed there yet, or git could not read the git branch/ : notRead(...said), what)
     } finally {
       letGo()
     }

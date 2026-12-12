@@ -7,10 +7,29 @@ import { cutAt } from '../shared/well-formed.ts'
 const NOT_UTF8_READ =
   '[This file is not UTF-8 text: what could not be read is shown as U+FFFD. Do not change it with edit_file, and do not write it back with write_file from what is shown here: what could not be read would be lost.]'
 
-/** A page of whole numbered lines, including its note within both limits. Offsets start at one. */
-export function readFilePage(text: string, utf8: boolean, offset: number, limit: number, maxChars: number, maxTokens?: number): string {
+/** Said first in what read_file shows of a file in UTF-16 (D23): its words come as they read, but it is no UTF-8 file. */
+const UTF16_READ =
+  '[This file is UTF-16 text, not UTF-8: it is shown as it reads. Do not change it with edit_file, and do not write it back with write_file from what is shown here: write_file writes UTF-8, so the file would no longer be the same file.]'
+
+/**
+ * The words of a file in UTF-16 that says so by its mark (FF FE or FE FF), or null for any other
+ * file (D23). Some programs of Windows write text this way, PowerShell 5.1 and the export of the
+ * registry among them. Without the mark a file is not taken for UTF-16 here: what tells text from
+ * other files stays as strict as it was (not-text.ts).
+ */
+export function utf16Text(bytes: Uint8Array): string | null {
+  const label = bytes.length < 2 ? null : bytes[0] === 0xff && bytes[1] === 0xfe ? 'utf-16le' : bytes[0] === 0xfe && bytes[1] === 0xff ? 'utf-16be' : null
+  // The mark is no part of the words, and the decoder leaves it out. What cannot be read is U+FFFD.
+  return label ? new TextDecoder(label).decode(bytes) : null
+}
+
+/**
+ * A page of whole numbered lines, including its note within both limits. Offsets start at one.
+ * `utf8` is true for a file in UTF-8, 'utf-16' for one in UTF-16 (`utf16Text`), false for any other.
+ */
+export function readFilePage(text: string, utf8: boolean | 'utf-16', offset: number, limit: number, maxChars: number, maxTokens?: number): string {
   if (!text || text === '\uFEFF') return '[EOF: 0 lines]'
-  const warning = utf8 ? '' : `${NOT_UTF8_READ}\n`
+  const warning = utf8 === true ? '' : `${utf8 === 'utf-16' ? UTF16_READ : NOT_UTF8_READ}\n`
   const lines = text.split(/\r?\n/)
   // A final newline terminates the preceding line. Earlier empty lines still have line numbers.
   if (lines.at(-1) === '') lines.pop()

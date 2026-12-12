@@ -7,7 +7,6 @@ import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import type { SpawnSyncReturns } from 'node:child_process'
 import fs from 'node:fs/promises'
-import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 import type { TestContext } from 'node:test'
@@ -16,6 +15,7 @@ import { ToolRegistry, registerBuiltinTools } from '../src/main/tools.ts'
 import { program, withGit } from './git-scratch.ts'
 import { clear } from './links.ts'
 import { windowsHide } from './shared-console.ts'
+import { tempFolder } from './temp-folders.ts'
 
 /** The setting, as git is handed it after `before` others. */
 const handedAt = (before: number): Record<string, string> => ({ GIT_CONFIG_COUNT: String(before + 1), [`GIT_CONFIG_KEY_${before}`]: 'core.fscache', [`GIT_CONFIG_VALUE_${before}`]: 'false' })
@@ -25,7 +25,7 @@ const handedAt = (before: number): Record<string, string> => ({ GIT_CONFIG_COUNT
  * own settings is a file that turns the setting on, as the installer of git for Windows does.
  */
 async function place(t: TestContext): Promise<{ repo: string; own: Record<string, string>; plain: NodeJS.ProcessEnv; git(env: NodeJS.ProcessEnv, ...args: string[]): SpawnSyncReturns<string> }> {
-  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'starbench handed ')))
+  const root = await fs.realpath(await tempFolder('starbench handed '))
   t.after(() => clear(root))
   const own = { GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: path.join(root, 'gitconfig') }
   await fs.writeFile(own.GIT_CONFIG_GLOBAL, '[core]\n\tfscache = true\n')

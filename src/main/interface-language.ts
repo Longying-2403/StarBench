@@ -7,7 +7,8 @@ import { useUiLanguageSource } from '../shared/ui-text.ts'
 const presentation = new AsyncLocalStorage<boolean>()
 let selected: UiLanguage = DEFAULT_UI_LANGUAGE
 export function installInterfaceLanguage(): void {
-  useUiLanguageSource(() => presentation.getStore() ? selected : DEFAULT_UI_LANGUAGE)
+  // A person reads only what the interface asked for: there, 简体中文 has words of its own for texts written in English (ui-text.ts).
+  useUiLanguageSource(() => presentation.getStore() ? selected : DEFAULT_UI_LANGUAGE, () => presentation.getStore() === true)
 }
 
 export function setInterfaceLanguage(language: UiLanguage): void {

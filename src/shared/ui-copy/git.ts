@@ -207,14 +207,14 @@ export const git = [
     'If it comes from a tool you installed, use that tool’s global installation option. '
   ],
   [
-    'git 没有把 {0} 当作一个 worktree：仓库里给它保存的记录（{1}）不见了，或者不完整。如果是移走了，放回去就能恢复。如果不再需要这个 worktree，先把还需要的文件复制出来，自己删除它的文件夹，再在应用里删除它的会话。已经提交到它的 git 分支上的改动不受影响，还没合并的话，删除会话时会先问你。应用不让 git 再去找别的仓库，所以这一步什么都没做。',
-    'git 沒有把 {0} 當作一個 worktree：儲存庫中給它儲存的紀錄（{1}）不見了，或者不完整。如果是移走了，放回去就能還原。如果不再需要這個 worktree，先把還需要的檔案複製出來，自己刪除它的資料夾，再在應用程式裡刪除它的對話。已經提交到它的 git 分支上的改動不受影響，還沒合併的話，刪除對話時會先問你。應用程式不讓 git 再去找別的儲存庫，所以這一步什麼都沒做。',
-    'Git did not recognize {0} as a worktree. Its record in the repository ({1}) is missing or incomplete. If the record was moved, put it back to restore the worktree. If you no longer need the worktree, first copy out the files you still need, delete its folder yourself, then delete its conversation in StarBench. Changes committed to its branch are unaffected. If they have not been merged, StarBench will ask before deleting the conversation. StarBench prevented Git from looking for another repository, so this step made no changes.'
+    'git 没有把 {0} 当作一个 worktree：仓库里给它保存的记录（{1}）不见了、不完整，或者里面有文件暂时被别的程序占用。先稍后再试一次。还是这样的话：如果是移走了，放回去就能恢复；如果不再需要这个 worktree，先把还需要的文件复制出来，自己删除它的文件夹，再在应用里删除它的会话。已经提交到它的 git 分支上的改动不受影响，还没合并的话，删除会话时会先问你。应用不让 git 再去找别的仓库，所以这一步什么都没做。',
+    'git 沒有把 {0} 當作一個 worktree：儲存庫中給它儲存的紀錄（{1}）不見了、不完整，或者裡面有檔案暫時被別的程式佔用。先稍後重試一次。還是這樣的話：如果是移走了，放回去就能還原；如果不再需要這個 worktree，先把還需要的檔案複製出來，自己刪除它的資料夾，再在應用程式裡刪除它的對話。已經提交到它的 git 分支上的改動不受影響，還沒合併的話，刪除對話時會先問你。應用程式不讓 git 再去找別的儲存庫，所以這一步什麼都沒做。',
+    'Git did not recognize {0} as a worktree. Its record in the repository ({1}) is missing or incomplete, or another program has one of its files open right now. Try again later first. If this persists and the record was moved, put it back to restore the worktree. If you no longer need the worktree, first copy out the files you still need, delete its folder yourself, then delete its conversation in StarBench. Changes committed to its branch are unaffected. If they have not been merged, StarBench will ask before deleting the conversation. StarBench prevented Git from looking for another repository, so this step made no changes.'
   ],
   [
-    'git 没有把 {0} 当作一个仓库：里面的 .git 不完整，或者已经损坏。应用不让 git 再去找别的仓库，所以这一步什么都没做。',
-    'git 沒有把 {0} 當作一個儲存庫：裡面的 .git 不完整，或者已經損壞。應用程式不讓 git 再去找別的儲存庫，所以這一步什麼都沒做。',
-    'Git did not recognize {0} as a repository. Its .git is incomplete or damaged. StarBench prevented Git from looking for another repository, so this step made no changes.'
+    'git 没有把 {0} 当作一个仓库：里面的 .git 不完整、已经损坏，或者里面有文件暂时被别的程序占用。应用不让 git 再去找别的仓库，所以这一步什么都没做。稍后再试一次；还是这样的话，再检查这个 .git。',
+    'git 沒有把 {0} 當作一個儲存庫：裡面的 .git 不完整、已經損壞，或者裡面有檔案暫時被別的程式佔用。應用程式不讓 git 再去找別的儲存庫，所以這一步什麼都沒做。稍後重試一次；還是這樣的話，再檢查這個 .git。',
+    'Git did not recognize {0} as a repository. Its .git is incomplete or damaged, or another program has one of its files open right now. StarBench prevented Git from looking for another repository, so this step made no changes. Try again later. If this persists, check that .git folder.'
   ],
   [
     '没有运行 git：这个仓库有一条 worktree 记录（{0}），里面写的位置在别的电脑上，或者看不出在哪里：{1}。git 会去看每个 worktree 还在不在，也就会连接那台电脑。想在应用里用这个仓库，先把这条记录的文件夹移到 .git 外面，再试一次。移走以后，那个 worktree 就不能用 git，把记录放回原处就能恢复。不清楚这条记录是怎么来的话，也不要自己在这个仓库里运行 git，git 一样可能去连接那台电脑。',
@@ -277,6 +277,16 @@ export const git = [
     'This repository has no commits yet. A worktree must start from a commit. Make a commit in the repository and try again.'
   ],
   [
+    'git 在这个仓库里没有找到提交，而 worktree 要从一个提交出发。可能是仓库还没有任何提交，也可能是主文件夹所在的 git 分支暂时读不到，比如有别的程序正开着它的文件。还没有提交的话，先在仓库里提交一次；不是的话，稍后再试一次。',
+    'git 在這個儲存庫中沒有找到提交，而 worktree 要從一個提交出發。可能是儲存庫還沒有任何提交，也可能是主資料夾所在的 git 分支暫時讀不到，例如有別的程式正開著它的檔案。還沒有提交的話，先在儲存庫中提交一次；不是的話，稍後重試一次。',
+    'Git found no commit in this repository, and a worktree must start from a commit. Either the repository has no commits yet, or the git branch of the main folder cannot be read right now, for example because another program has its file open. If there are no commits yet, make a commit in the repository. Otherwise, try again later.'
+  ],
+  [
+    '暂时读不到主文件夹所在的 git 分支，所以没有建 worktree：有别的程序正开着仓库 .git 文件夹里的文件。稍后再试一次。',
+    '暫時讀不到主資料夾所在的 git 分支，所以沒有建 worktree：有別的程式正開著儲存庫 .git 資料夾裡的檔案。稍後重試一次。',
+    'The git branch of the main folder cannot be read right now, so no worktree was created: another program has a file in the .git folder of the repository open. Try again later.'
+  ],
+  [
     '没能确认这个 worktree 有没有被锁住，所以还什么都没删。可能有别的程序正占用着仓库 .git 文件夹里的文件，稍后再试一次。{0}',
     '沒能確認這個 worktree 有沒有被鎖住，所以還什麼都沒刪。可能有別的程式正佔用著儲存庫 .git 資料夾裡的檔案，稍後重試一次。{0}',
     'Nothing was deleted because StarBench could not confirm whether this worktree is locked. Another program may be using files in the repository’s .git folder. Try again later.{0}'
@@ -337,6 +347,11 @@ export const git = [
     '没有建这个 worktree：{0} 是一个链接{1}。.git 里的 info/exclude 要有 {2} 这一行，git 才不会去管放 worktree 的文件夹。应用不会顺着链接去改文件，因为那边的文件可能是别处在用的。请你自己在那个文件里加上这一行，再试一次。',
     '沒有建這個 worktree：{0} 是一個連結{1}。.git 裡的 info/exclude 要有 {2} 這一行，git 才不會去管放 worktree 的資料夾。應用程式不會順著連結去改檔案，因為那邊的檔案可能是別處在用的。請你自己在那個檔案裡加上這一行，重試一次。',
     'The worktree was not created. {0} is a link{1}. The info/exclude file in .git needs the line {2} so Git ignores the folder that contains the worktrees. StarBench does not edit through a link because the target file may be used elsewhere. Add the line to that file yourself and try again.'
+  ],
+  [
+    '没有建这个 worktree：{0} 还有别的名字（硬链接）。它里面要有 {1} 这一行，git 才不会去管放 worktree 的文件夹。应用不会去改有别的名字的文件：改了它，别的名字下看到的也跟着变，那可能是别处在用的。请你自己在这个文件里加上这一行，再试一次。',
+    '沒有建這個 worktree：{0} 還有別的名稱（硬連結）。它裡面要有 {1} 這一行，git 才不會去管放 worktree 的資料夾。應用程式不會去改有別的名稱的檔案：改了它，別的名稱下看到的也跟著變，那可能是別處在用的。請你自己在這個檔案裡加上這一行，重試一次。',
+    'The worktree was not created. {0} has another name as well (a hard link). It needs the line {1} so Git ignores the folder that contains the worktrees. StarBench does not edit a file that has other names because the change would show under those names too, where the file may be used by something else. Add the line to the file yourself and try again.'
   ],
   [
     '没有建这个 worktree：{0} 里要有 {1} 这一行，git 才不会去管放 worktree 的文件夹，但应用没能读取或写入这个文件。它可能是只读的，正被别的程序使用，或者那里不是一个文件。处理好，或者自己加上这一行，再试一次。',
@@ -420,5 +435,12 @@ export const git = [
     'git 分支 {0} 已经在了，是以前的一个 worktree 留下的。换一个名字。',
     'git 分支 {0} 已經在了，是以前的一個 worktree 留下的。換一個名稱。',
     'The Git branch {0} already exists. It was left by an earlier worktree. Choose a different name.'
-  ]
+  ],
+  ['建议更新 Git for Windows', '建議更新 Git for Windows', 'Update Git for Windows'],
+  [
+    '这台电脑上的 Git for Windows 是 {0}。请使用 {1} 或更新的版本：更早的版本有 git 官方在 2026 年 11 月公布的安全问题。',
+    '這台電腦上的 Git for Windows 是 {0}。請使用 {1} 或更新的版本：更早的版本有 git 官方在 2026 年 11 月公布的安全性問題。',
+    'This computer has Git for Windows {0}. Please use Git for Windows {1} or later. Earlier versions have security issues that the Git project disclosed in November 2026.'
+  ],
+  ['这个版本不再提醒', '這個版本不再提醒', 'Don\'t remind me about this version']
 ] as const

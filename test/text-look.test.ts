@@ -104,13 +104,15 @@ test('the app comes written in Noto Sans, with the fonts it had before behind it
     )
   const app = fontsOf('--app-font')
   const code = fontsOf('--app-mono')
-  assert.deepEqual(Object.keys(app), [':root', ':root:lang(zh-Hant)'], 'the fonts are given once, and once more for 繁體中文')
+  assert.deepEqual(Object.keys(app), [':root', ':root:lang(zh-Hant)', ':root:lang(en)'], 'the fonts are given once, once more for 繁體中文, and once more for English')
   assert.deepEqual(Object.keys(code), [':root', ':root:lang(zh-Hant)'])
   assert.deepEqual(app[':root'], ['Noto Sans SC', 'Noto Sans TC', 'Segoe UI', 'Microsoft YaHei', 'system-ui', 'sans-serif'])
   assert.deepEqual(app[':root:lang(zh-Hant)'], ['Noto Sans TC', 'Noto Sans SC', 'Segoe UI', 'Microsoft JhengHei UI', 'Microsoft JhengHei', 'Microsoft YaHei', 'system-ui', 'sans-serif'])
+  // In English the same as the first, with the face that draws only the curly quotes and the apostrophe before it (D28, test/notice-room.test.ts).
+  assert.deepEqual(app[':root:lang(en)'], ['StarBench Quotes', ...app[':root']])
   // A computer without Noto Sans writes as the app did before: what stands behind it is what the app had, in its order.
   for (const [where, fonts] of Object.entries(app)) {
-    assert.deepEqual(fonts.filter((name) => !/^(Noto Sans|Microsoft JhengHei)/.test(name)), ['Segoe UI', 'Microsoft YaHei', 'system-ui', 'sans-serif'], where)
+    assert.deepEqual(fonts.filter((name) => !/^(Noto Sans|Microsoft JhengHei|StarBench Quotes)/.test(name)), ['Segoe UI', 'Microsoft YaHei', 'system-ui', 'sans-serif'], where)
   }
   // Code keeps its fonts. They have no Chinese, and Windows would take NSimSun for it, so the font
   // the app is written in stands before the last resort.

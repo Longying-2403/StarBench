@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
-import os from 'node:os'
+import { mkdir, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { test } from 'node:test'
 import type { TestContext } from 'node:test'
@@ -14,6 +13,7 @@ import { ToolRegistry, registerBuiltinTools } from '../src/main/tools.ts'
 import { itemsFromMessages, itemsReducer } from '../src/renderer/src/items.ts'
 import { COMPACTION_DEFAULTS } from '../src/shared/compaction.ts'
 import type { AgentEvent, CompactionMark, StoredMessage } from '../src/shared/types.ts'
+import { tempFolder } from './temp-folders.ts'
 
 const cloud = 'https://cloud.invalid/v1'
 const local = 'http://127.0.0.1/v1'
@@ -121,12 +121,14 @@ test('unknown settings stop a send before any request and a healthy retry can us
   await runTurn({ ...turn(messages, events), memoryHistory: 'unknown', checkpoint: () => { saved = structuredClone(messages) } })
   assert.equal(requests.length, 0)
   assert.deepEqual(events.map((e) => e.type), ['error', 'turn_end'])
-  assert.deepEqual(events[0], { type: 'error', message: '记忆的设置暂时读不到，看不出前面的对话能不能发给「test-model」，所以这条消息没有发给它。请稍后再发一次。' })
+  assert.deepEqual(events[0], { type: 'error', message: '记忆的设置暂时读不到，看不出前面的对话能不能发给「test-model」，所以这条消息还没有发给它。消息已经留在对话里，再发一次会重复；之后发送时，它就算作前面的对话。' })
   assert.deepEqual(current, user('try-send'))
   assert.deepEqual(saved, [...previous, user('try-send')])
   messages.push(user('retry'))
   await runTurn(turn(messages))
   assert.match(JSON.stringify(requests[0]), /shared-earlier/)
+  // As the notice says (D26): kept in the conversation, the message is one of the earlier ones of the next turn, once.
+  assert.equal(JSON.stringify(requests[0]).split('try-send').length - 1, 1)
 
   const clean = user('no memory here')
   await runTurn({ ...turn([user('safe earlier'), reply('ordinary'), clean]), memoryHistory: 'unknown' })
@@ -139,8 +141,7 @@ test('unknown settings stop a send before any request and a healthy retry can us
 })
 
 test('global disable, a failed preparation and a temporary or broken settings file have distinct outcomes', async (t) => {
-  const dir = await mkdtemp(path.join(os.tmpdir(), 'sb-history-settings-'))
-  t.after(() => rm(dir, { recursive: true, force: true }))
+  const dir = await tempFolder('starbench-history-settings-', t)
   const file = path.join(dir, 'settings.json')
   await mkdir(file)
   const kept = { waits: { first: 0, again: 0 } }
@@ -149,13 +150,15 @@ test('global disable, a failed preparation and a temporary or broken settings fi
   const tools = new ToolRegistry()
   const source = { session: 'history', workspace: dir, model: 'test-model', provider: { id: 'remote', local: false } }
   const prepare = (plain = false) => service.forRequest(source, tools, plain)
+  // No note was kept to this computer after it could be shared (memory-tightened.ts): told with every answer.
+  const memoryTightened = { notes: new Map(), before: null }
   assert.equal((await prepare()).memoryHistory, 'unknown')
   assert.equal((await prepare(true)).memoryHistory, 'unknown')
   await rm(file, { recursive: true })
   await service.setProviderMode('disabled', 'off')
   await service.setEnabled(false)
-  assert.deepEqual(await prepare(), { tools, memoryHistory: 'allowed' })
-  assert.deepEqual(await service.forRequest({ ...source, provider: { id: 'disabled', local: false } }, tools), { tools, memoryHistory: 'off' })
+  assert.deepEqual(await prepare(), { tools, memoryHistory: 'allowed', memoryTightened })
+  assert.deepEqual(await service.forRequest({ ...source, provider: { id: 'disabled', local: false } }, tools), { tools, memoryHistory: 'off', memoryTightened })
   const requests = requestsOf(t)
   const current = user('global switch off')
   await runTurn({ ...turn([user('shared-before', 'shared'), current]), ...await prepare() })
@@ -163,10 +166,10 @@ test('global disable, a failed preparation and a temporary or broken settings fi
   assert.equal(current.memoryContext, 'none')
   assert.equal(current.memoryContextStart, undefined)
   t.mock.method(service, 'forTurn', async () => { throw new Error('notes unavailable') })
-  assert.deepEqual(await prepare(), { tools, memoryHistory: 'allowed' })
+  assert.deepEqual(await prepare(), { tools, memoryHistory: 'allowed', memoryTightened })
   assert.equal((await service.forRequest({ ...source, provider: { id: 'disabled', local: true } }, tools)).memoryHistory, 'off')
   t.mock.method(service, 'init', async () => { throw new Error('settings unavailable') })
-  assert.deepEqual(await prepare(true), { tools, memoryHistory: 'unknown' })
+  assert.deepEqual(await prepare(true), { tools, memoryHistory: 'unknown', memoryTightened })
 
   const originalWait = FILE_WAITS.broken
   t.after(() => { FILE_WAITS.broken = originalWait })
@@ -174,7 +177,7 @@ test('global disable, a failed preparation and a temporary or broken settings fi
   await writeFile(file, '{')
   const broken = make()
   const recovered = await broken.forRequest(source, tools)
-  assert.deepEqual(recovered, { tools, memoryHistory: 'allowed' })
+  assert.deepEqual(recovered, { tools, memoryHistory: 'allowed', memoryTightened })
   assert.equal((await broken.state()).enabled, false)
   assert.equal(broken.historySetting('disabled'), 'allowed')
 })

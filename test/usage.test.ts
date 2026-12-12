@@ -4,10 +4,9 @@
 // between the requests (main/usage.ts).
 // Run with: node --test test/usage.test.ts
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { readFile, rm, writeFile } from 'node:fs/promises'
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
-import os from 'node:os'
 import path from 'node:path'
 import { after, test } from 'node:test'
 import { BalanceError, UsageService, askDeepSeekBalance, registerUsageIpc } from '../src/main/usage.ts'
@@ -32,20 +31,17 @@ import {
   usagePageOf
 } from '../src/shared/usage.ts'
 import type { UsageEvent, UsageLog } from '../src/shared/usage.ts'
+import { tempFolder } from './temp-folders.ts'
 
-const dirs: string[] = []
 const servers: http.Server[] = []
 after(async () => {
   for (const server of servers) {
     server.closeAllConnections()
     await new Promise<void>((resolve) => server.close(() => resolve()))
   }
-  for (const dir of dirs) await rm(dir, { recursive: true, force: true })
 })
 const tempFile = async (): Promise<string> => {
-  const dir = await mkdtemp(path.join(os.tmpdir(), 'starbench-usage-'))
-  dirs.push(dir)
-  return path.join(dir, 'usage.json')
+  return path.join(await tempFolder('starbench-usage-'), 'usage.json')
 }
 
 /** A moment by the computer's own calendar: noon of the day given. */
@@ -300,7 +296,7 @@ async function setUp(options: { totals?: (number | Error)[]; providers?: UsagePr
   const service = new UsageService({
     file,
     providers: async () => options.providers ?? [DEEPSEEK, OPENAI],
-    keyOf: async () => (options.key === undefined ? 'sk-test' : options.key),
+    keyOf: async () => (options.key === null ? null : { baseURL: DEEPSEEK.baseURL, apiKey: options.key ?? 'sk-test' }),
     askBalance: async (key) => {
       asked.push(key)
       const next = totals.shift() ?? 10
@@ -344,7 +340,7 @@ test('switched off, what DeepSeek said is forgotten and a look under way is not 
   const service = new UsageService({
     file: await tempFile(),
     providers: async () => [DEEPSEEK],
-    keyOf: async () => 'sk-test',
+    keyOf: async () => ({ baseURL: DEEPSEEK.baseURL, apiKey: 'sk-test' }),
     askBalance: () => new Promise((resolve) => (answer = resolve)),
     emit: (event) => events.push(event)
   })
@@ -364,6 +360,79 @@ test('switched off, what DeepSeek said is forgotten and a look under way is not 
     'below the line, and nobody is told'
   )
   assert.equal((await service.balance('deepseek')).balances, undefined)
+})
+
+// The list of services and the key are two readings of the settings. Between them the person can
+// have given the service another address, and the key that goes with that one.
+test('a key is only sent to DeepSeek where it was read together with the address of DeepSeek', async () => {
+  const asked: string[] = []
+  const events: UsageEvent[] = []
+  const service = new UsageService({
+    file: await tempFile(),
+    // Read a moment before: the service still led to DeepSeek.
+    providers: async () => [DEEPSEEK],
+    // Read after it: it leads elsewhere by now, and this is the key of that place.
+    keyOf: async () => ({ baseURL: 'https://api.example.com/v1', apiKey: 'sk-of-another-service' }),
+    askBalance: async (key) => (asked.push(key), { is_available: true, balance_infos: [{ currency: 'CNY', total_balance: '5.00' }] }),
+    emit: (event) => events.push(event)
+  })
+  await service.setBalance(true)
+  const state = await service.balance('deepseek')
+  assert.deepEqual(asked, [], 'the key of another service went nowhere')
+  assert.equal(state.problem, 'unsupported')
+  assert.equal(state.balances, undefined)
+})
+
+test('a sign-in read with the address of DeepSeek is no key for its balance', async () => {
+  const asked: string[] = []
+  const service = new UsageService({
+    file: await tempFile(),
+    providers: async () => [DEEPSEEK],
+    keyOf: async () => ({ baseURL: DEEPSEEK.baseURL, auth: 'chatgpt', apiKey: 'a-token' }),
+    askBalance: async (key) => (asked.push(key), { is_available: true, balance_infos: [] })
+  })
+  await service.setBalance(true)
+  assert.equal((await service.balance('deepseek')).problem, 'unsupported')
+  assert.deepEqual(asked, [])
+})
+
+test('what DeepSeek said of a key is not kept where the service has another key by then', async () => {
+  const events: UsageEvent[] = []
+  const asked: string[] = []
+  let key = 'sk-first'
+  let answer: (value: unknown) => void = () => {}
+  const service = new UsageService({
+    file: await tempFile(),
+    providers: async () => [DEEPSEEK],
+    keyOf: async () => ({ baseURL: DEEPSEEK.baseURL, apiKey: key }),
+    askBalance: (sent) => (asked.push(sent), new Promise((resolve) => (answer = resolve))),
+    emit: (event) => events.push(event)
+  })
+  await service.setBalance(true)
+  await service.setAlert('deepseek', 100)
+  const pending = service.balance('deepseek')
+  // Until the look has reached DeepSeek.
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.deepEqual(asked, ['sk-first'])
+  // The person puts in the key of another account meanwhile.
+  key = 'sk-second'
+  answer({ is_available: true, balance_infos: [{ currency: 'CNY', total_balance: '5.00' }] })
+  const state = await pending
+  assert.equal(state.balances, undefined, 'the balance of the first account is not told as that of the second')
+  assert.equal(state.problem, undefined)
+  assert.equal(state.checking, undefined)
+  assert.deepEqual(
+    events.filter((e) => e.type === 'low'),
+    [],
+    'nor is anybody warned by it'
+  )
+  // The next look is not held back, and is of the key in use.
+  answer = () => {}
+  const again = service.balance('deepseek')
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.deepEqual(asked, ['sk-first', 'sk-second'])
+  answer({ is_available: true, balance_infos: [{ currency: 'CNY', total_balance: '250.00' }] })
+  assert.equal((await again).balances?.[0].total, 250)
 })
 
 test('what was counted is written to the file at once and read back by the next run', async () => {

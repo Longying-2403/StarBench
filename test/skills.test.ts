@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict'
-import { cp, mkdir, mkdtemp, writeFile } from 'node:fs/promises'
-import os from 'node:os'
+import { cp, mkdir, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { test } from 'node:test'
 import { createKernel } from '../src/main/kernel.ts'
 import { PluginManager } from '../src/main/plugins.ts'
 import { SkillStore, loadSkillTool, parseSkill, skillsPrompt } from '../src/main/skills.ts'
 import { ToolRegistry } from '../src/main/tools.ts'
+import { tempFolder } from './temp-folders.ts'
 
 const signal = new AbortController().signal
 
@@ -37,7 +37,7 @@ test('parseSkill reads the front matter forms skills use', () => {
 })
 
 test('the store lists, loads and guards skills', async () => {
-  const base = await mkdtemp(path.join(os.tmpdir(), 'starbench-skills-'))
+  const base = await tempFolder('starbench-skills-')
   const userDir = path.join(base, 'skills')
   const pluginDir = path.join(base, 'plugin-skills')
   const reviewDir = await writeSkill(userDir, 'review', '---\nname: code-review\ndescription: Review a diff\n---\nCheck the diff.', {
@@ -96,7 +96,7 @@ test('the example skill is valid', async () => {
 })
 
 test('a plugin contributes its skills folder while it is enabled', async () => {
-  const base = await mkdtemp(path.join(os.tmpdir(), 'starbench-skills-'))
+  const base = await tempFolder('starbench-skills-')
   const dir = path.join(base, 'plugins')
   // One plugin with code and skills, one with skills only.
   await cp(path.resolve('examples/plugins/hello-tool'), path.join(dir, 'with-code'), { recursive: true })

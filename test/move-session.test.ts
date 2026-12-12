@@ -6,15 +6,14 @@
 // which would save it back over the move. The real store, with a stand-in for what it has of
 // Electron; each case has a store of its own and a data folder of its own.
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { registerHooks } from 'node:module'
-import os from 'node:os'
 import path from 'node:path'
 import { after, test } from 'node:test'
+import { tempFolderSync } from './temp-folders.ts'
 
-const base = mkdtempSync(path.join(os.tmpdir(), 'starbench-move-'))
-after(() => rmSync(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }))
+const base = tempFolderSync('starbench-move-')
 
 let userData = base
 Object.assign(globalThis, { moveSessionTest: () => userData })

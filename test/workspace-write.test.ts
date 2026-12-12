@@ -1,18 +1,18 @@
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import fs from 'node:fs/promises'
-import os from 'node:os'
 import path from 'node:path'
 import type { TestContext } from 'node:test'
 import { test } from 'node:test'
 import { promisify } from 'node:util'
 import { ToolRegistry, registerBuiltinTools } from '../src/main/tools.ts'
-import { WorkspaceWrites, useWorkspaceWrites } from '../src/main/workspace-write.ts'
+import { MAX_RECOVERY_BYTES, WorkspaceWrites, useWorkspaceWrites } from '../src/main/workspace-write.ts'
 import { hold } from './hold.ts'
 import { clear } from './links.ts'
+import { tempFolder } from './temp-folders.ts'
 
 async function fixture(t: TestContext) {
-  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'sb-write-')))
+  const root = await fs.realpath(await tempFolder('starbench-write-'))
   t.after(() => clear(root))
   const folder = path.join(root, 'files')
   await fs.mkdir(folder)
@@ -137,6 +137,104 @@ for (const existing of [true, false]) {
       existing ? 'old contents' : 'complete intended contents')
   })
 }
+
+// The copy that is kept before a file is written over is a whole copy, in the app's data folder.
+test('a file too large to keep a copy of is not written over, and no copy is begun', async t => {
+  const { file, call, store } = await fixture(t)
+  // As large as it says, and written nowhere: the system only moves the end of the file.
+  await fs.truncate(file, MAX_RECOVERY_BYTES + 1)
+  const began = Date.now()
+  // The model is told why, as the answer of the tool.
+  assert.match(await call('write_file', { path: 'file.txt', content: 'short' }), /^Error: The file is 256 MB, and was not changed\..*none is kept of a file larger than 256 MB/s)
+  await assert.rejects(store.write(file, 'short', async () => file), /was not changed/)
+  assert.ok(Date.now() - began < 20_000, 'refused by its size, and not after copying it')
+  assert.equal((await fs.stat(file)).size, MAX_RECOVERY_BYTES + 1)
+  // Nothing was made for it: neither the folder of the copies nor a record in it.
+  assert.deepEqual(await fs.readdir(store.folder).catch((err: NodeJS.ErrnoException) => err.code), 'ENOENT')
+  // At the limit itself it is one that is copied.
+  const small = new WorkspaceWrites(store.folder, () => {}, { maxBytes: 12 })
+  await fs.writeFile(file, 'old contents')
+  await small.write(file, 'new', async () => file)
+  assert.equal(await fs.readFile(file, 'utf8'), 'new')
+  await fs.writeFile(file, 'old contents!')
+  await assert.rejects(small.write(file, 'new', async () => file), /was not changed/)
+  assert.equal(await fs.readFile(file, 'utf8'), 'old contents!')
+  assert.deepEqual(await fs.readdir(store.folder), [])
+})
+
+test('a file is not written over where its copy would not fit the disk of the app\'s data', async t => {
+  const { root, file } = await fixture(t)
+  const asked: string[] = []
+  let free: bigint | null = 100n
+  const folder = path.join(root, 'recovery')
+  const tight = new WorkspaceWrites(folder, () => {}, { reserveBytes: 1000, free: async (where) => (asked.push(where), free) })
+  await assert.rejects(tight.write(file, 'new', async () => file), /was not changed.*only 0\.0 MB free/s)
+  assert.equal(await fs.readFile(file, 'utf8'), 'old contents')
+  assert.deepEqual(asked, [folder], 'asked of the folder the copies are kept in')
+  assert.deepEqual(await fs.readdir(folder).catch((err: NodeJS.ErrnoException) => err.code), 'ENOENT')
+  // Room for the copy and what is to stay free beside it: written.
+  free = BigInt('old contents'.length + 1000)
+  await tight.write(file, 'new', async () => file)
+  assert.equal(await fs.readFile(file, 'utf8'), 'new')
+  // One byte less: not written.
+  free = BigInt('new'.length + 999)
+  await assert.rejects(tight.write(file, 'newer', async () => file), /was not changed/)
+  // Where the system does not say, the write is made as before.
+  free = null
+  await tight.write(file, 'newest', async () => file)
+  assert.equal(await fs.readFile(file, 'utf8'), 'newest')
+  // A file that is new has no copy to make room for.
+  free = 0n
+  const fresh = path.join(path.dirname(file), 'fresh.txt')
+  await tight.write(fresh, 'made', async () => fresh)
+  assert.equal(await fs.readFile(fresh, 'utf8'), 'made')
+})
+
+test('how much is free is told of the real disk, also before the folder of the copies is there', async t => {
+  const { root, file } = await fixture(t)
+  // With the real look at the disk, and a folder that does not exist yet: an ordinary write goes through.
+  const real = new WorkspaceWrites(path.join(root, 'not', 'made-yet'), () => {})
+  await assert.rejects(fs.stat(path.join(root, 'not')), { code: 'ENOENT' })
+  await real.write(file, 'written', async () => file)
+  assert.equal(await fs.readFile(file, 'utf8'), 'written')
+  // And it is a number that counts: no disk has this much to spare.
+  const greedy = new WorkspaceWrites(path.join(root, 'not', 'made-either'), () => {}, { reserveBytes: Number.MAX_SAFE_INTEGER })
+  await assert.rejects(greedy.write(file, 'refused', async () => file), /The file was not changed\..*has only [\d.]+ MB free/s)
+  assert.equal(await fs.readFile(file, 'utf8'), 'written')
+  await assert.rejects(fs.stat(path.join(root, 'not', 'made-either')), { code: 'ENOENT' })
+})
+
+test('the copy is as large as the file was when room was found for it, also where the file has grown since', async t => {
+  const { root, file } = await fixture(t)
+  const folder = path.join(root, 'recovery')
+  let grown = false
+  // The look at the free room is the last thing before the copy: the file grows just then.
+  const store = new WorkspaceWrites(folder, () => {}, {
+    free: async () => {
+      await fs.appendFile(file, ' and a great deal more')
+      grown = true
+      return null
+    }
+  })
+  let copied = -1
+  const open = fs.open
+  t.mock.method(fs, 'open', async (...args: Parameters<typeof fs.open>) => {
+    const handle = await open(...args)
+    if (String(args[0]).endsWith('original')) {
+      const close = handle.close.bind(handle)
+      t.mock.method(handle, 'close', async () => {
+        copied = (await handle.stat()).size
+        return close()
+      })
+    }
+    return handle
+  })
+  await assert.rejects(store.write(file, 'new', async () => file), /changed while the write was being prepared/)
+  assert.ok(grown)
+  assert.equal(copied, 'old contents'.length, 'what was copied is what was looked at')
+  assert.equal(await fs.readFile(file, 'utf8'), 'old contents and a great deal more', 'and the file that changed is left as it is')
+  assert.deepEqual(await fs.readdir(folder), [])
+})
 
 test('a busy recovery directory is logged after a successful write and cleaned at a later startup', async t => {
   const { call, file, store, notices } = await fixture(t)

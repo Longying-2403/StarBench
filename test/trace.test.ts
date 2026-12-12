@@ -1,7 +1,6 @@
 // Run with: node --test test/trace.test.ts
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, writeFile } from 'node:fs/promises'
-import os from 'node:os'
+import { mkdir, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { test } from 'node:test'
 import { createKernel } from '../src/main/kernel.ts'
@@ -9,6 +8,7 @@ import { PluginManager } from '../src/main/plugins.ts'
 import { ToolRegistry } from '../src/main/tools.ts'
 import { TraceRegistry } from '../src/main/trace.ts'
 import type { Exchange, ExchangeDraft } from '../src/main/trace.ts'
+import { tempFolder } from './temp-folders.ts'
 
 const draft = (text: string): ExchangeDraft => ({
   at: 1,
@@ -55,7 +55,7 @@ test('everyone who watches is told of each exchange, each with a copy of their o
 })
 
 test('a plugin watches through ctx.trace, for as long as it is switched on', async () => {
-  const base = await mkdtemp(path.join(os.tmpdir(), 'starbench-trace-'))
+  const base = await tempFolder('starbench-trace-')
   const dir = path.join(base, 'plugins')
   await mkdir(path.join(dir, 'watcher'), { recursive: true })
   await writeFile(path.join(dir, 'watcher', 'package.json'), JSON.stringify({ name: 'watcher', version: '1.0.0', type: 'module' }))
@@ -90,4 +90,21 @@ export function apply(ctx) {
   await manager.setEnabled('watcher', true)
   assert.deepEqual(await seen(), [], 'started anew, it has seen nothing yet')
   await kernel.dispose()
+})
+
+test('a watcher that throws keeps no other from the exchange, and is told to whoever the registry was given for that', () => {
+  const told: [string, unknown][] = []
+  const trace = new TraceRegistry((owner, err) => told.push([owner, err]))
+  const seen: string[] = []
+  const broke = new Error('broke')
+  trace.observe(() => {
+    throw broke
+  }, 'throws')
+  trace.observe((exchange) => {
+    seen.push(exchange.reply.text)
+  }, 'last')
+  trace.emit(draft('one'), 'c')
+  assert.deepEqual(seen, ['one'])
+  assert.deepEqual(told.map(([owner]) => owner), ['throws'])
+  assert.ok(told[0][1] === broke)
 })

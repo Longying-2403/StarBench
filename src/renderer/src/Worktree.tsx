@@ -8,7 +8,7 @@ import { useEffect, useRef, useState } from 'react'
 import { ui } from '../../shared/ui-text.ts'
 import { whenExact, whenText } from '../../shared/when.ts'
 import { GIT_MISSING, LINKED_FOLDER, MODULES_HELD, REFS_UNCOUNTED, REFS_UNCOUNTED_TOO, hasUnmerged, isWorktreeName, leftFiles, missedText, tidyWorktreeName, uncheckedWords, unseenText } from '../../shared/worktree.ts'
-import type { ChangedFile, GoneFolder, Kept, MergeOutcome, MergeRecord, RepoInfo, UndoOutcome, WorktreeInfo, WorktreeState } from '../../shared/worktree.ts'
+import type { ChangedFile, GoneFolder, Kept, MergeOutcome, MergeRecord, RepoInfo, UndoOutcome, Unlooked, WorktreeInfo, WorktreeState } from '../../shared/worktree.ts'
 import { BranchIcon, FolderIcon, MergeIcon, PencilIcon, ResetIcon, WarningIcon } from './icons.tsx'
 import { Notice } from './Notice.tsx'
 import type { ToastInput } from '../../shared/toasts.ts'
@@ -34,11 +34,41 @@ const GONE_WORDS: Record<GoneFolder, string> = {
   get left() { return ui('这个会话的 worktree 文件夹还在，里面的文件也都在，但 git 写在里面的 .git 文件不见了（或者指向的不是这个仓库），git 不再把它当作 worktree，所以不能再提交或合并。') }
 }
 
-/** What the person is told of a merge that did not go through. Nothing for one that did: the conversation shows that one itself. */
+/** A line of its own for why the files of a merge could not all be looked at, once git was asked to make it or to take it back. */
+const uncheckedLine = (why: Unlooked | undefined): string[] =>
+  why === undefined ? [] : [ui('应用没能检查这次合并涉及的文件现在的样子，请在主文件夹里用 git status 看一下。没能检查的原因：{0}', why.told || ui('（没有说明）'))]
+
+/**
+ * What the person is told of a merge that did not go through. Nothing for one that did: the
+ * conversation shows that one itself. Unless files of the main folder are not as the merge has
+ * them, or it could not be looked whether they are: the merge is made then as well, and nothing
+ * was done to those files.
+ */
 export function mergeNotice(outcome: MergeOutcome): ToastInput | null {
   switch (outcome.kind) {
-    case 'merged':
-      return null
+    case 'merged': {
+      const left = outcome.left ?? []
+      if (left.length === 0 && outcome.unchecked === undefined) return null
+      return {
+        kind: 'warning',
+        sticky: true,
+        title: ui('已合并，但有文件要看一下'),
+        text: [
+          ui('这个 worktree 的改动已经合并进主文件夹的 {0}。', outcome.target),
+          ...(left.length > 0 ? [ui('但这些文件没能变成合并之后的样子：{0}。它们可能正被别的程序打开着。应用没有动它们：关掉那个程序以后，在主文件夹里用 git status 看一下。', named(left))] : []),
+          ...uncheckedLine(outcome.unchecked)
+        ].join('\n')
+      }
+    }
+    case 'failed': {
+      const detail = outcome.detail || ui('（没有说明）')
+      const left = outcome.left ?? []
+      const said =
+        left.length > 0
+          ? ui('没有合并：git 中途停下了，主文件夹还在原来的提交上。但停下之前，git 已经改动了这些文件（改成了合并之后的样子、新加进来，或者删掉了）：{0}。应用没有再动它们，所以主文件夹现在和它的提交不一样。可能有文件正被别的程序打开着：关掉那个程序以后，先在主文件夹里用 git status 看一下；这些改动还在的话，再合并会被它们挡住。git 的说明：{1}', named(left), detail)
+          : ui('没有合并：git 出错停下了，主文件夹还在原来的提交上。git 的说明：{0}', detail)
+      return { kind: 'warning', sticky: true, title: left.length > 0 ? ui('没有合并，但主文件夹里有文件被改动了') : ui('没有合并'), text: [said, ...uncheckedLine(outcome.unchecked)].join('\n') }
+    }
     case 'nothing':
       return { title: ui('没有可以合并的改动'), text: ui('主文件夹已经有这个 worktree 提交过的全部内容。') }
     case 'conflict':
@@ -75,6 +105,23 @@ export function mergeNotice(outcome: MergeOutcome): ToastInput | null {
     }
     case 'detached':
       return { kind: 'warning', sticky: true, title: ui('主文件夹不在任何 git 分支上，没有合并'), text: ui('主文件夹现在是“游离的 HEAD”。先在主文件夹里切回一个分支。') }
+    case 'elsewhere':
+      return {
+        kind: 'warning',
+        sticky: true,
+        title: ui('worktree 不在它自己的分支上，没有合并'),
+        text:
+          outcome.branch !== null
+            ? ui('这个 worktree 现在在分支 {0} 上，不是应用给它建的 {1}。这里显示的提交和改动是 {1} 上的，合并过去的却会是 {0} 上的，所以没有合并，也没有提交。请在 worktree 里切回 {1}（git switch {1}），再合并。', outcome.branch, outcome.own)
+            : ui('这个 worktree 现在不在任何分支上（游离的 HEAD），它所在的提交和 {0} 上的不是一回事。这里显示的提交和改动是按 {0} 算的，合并过去的会不一样，所以没有合并，也没有提交。请在 worktree 里切回 {0} 再合并；游离时提交过的内容，切走以前先建一个分支留住。', outcome.own)
+      }
+    case 'moved':
+      return {
+        kind: 'warning',
+        sticky: true,
+        title: ui('worktree 有了变化，没有合并'),
+        text: ui('这个 worktree 所在的提交和刚才显示的不一样了：可能有别的程序在里面提交过，或者切换了分支。现在显示的是最新的状态，请看过以后再合并。')
+      }
     case 'busy':
       return { kind: 'warning', sticky: true, title: ui('主文件夹自己正合并到一半，没有合并'), text: ui('主文件夹里有一次合并、变基或类似的操作还没完成。先把它做完或放弃。') }
     case 'gone':
@@ -82,15 +129,39 @@ export function mergeNotice(outcome: MergeOutcome): ToastInput | null {
   }
 }
 
-/** What the person is told of a merge that could not be taken back. Nothing for one that was. */
-export function undoNotice(outcome: UndoOutcome): ToastInput | null {
+/**
+ * What the person is told of a merge that could not be taken back. Nothing for one that was,
+ * unless files of it are not as they were before it, or it could not be looked whether they are:
+ * the merge is taken back then as well, and nothing was done to those files. `target` is the git
+ * branch that took the merge.
+ */
+export function undoNotice(outcome: UndoOutcome, target: string): ToastInput | null {
   switch (outcome.kind) {
-    case 'undone':
-      return null
+    case 'undone': {
+      const left = outcome.left ?? []
+      if (left.length === 0 && outcome.unchecked === undefined) return null
+      return {
+        kind: 'warning',
+        sticky: true,
+        title: ui('已撤回这次合并，但有文件要看一下'),
+        text: [
+          ui('主文件夹的 {0} 回到了合并之前，worktree 里的提交没有动。', target),
+          ...(left.length > 0 ? [ui('但这些文件没能恢复成合并之前的样子：{0}。它们可能正被别的程序打开着。应用没有动它们：关掉那个程序以后，在主文件夹里用 git status 看一下。', named(left))] : []),
+          ...uncheckedLine(outcome.unchecked)
+        ].join('\n')
+      }
+    }
     case 'moved':
       return { kind: 'warning', sticky: true, title: ui('这次合并不能撤回了'), text: ui('主文件夹已经不在这次合并停下的地方：之后有了新的提交，或者换到了别的 git 分支。') }
-    case 'blocked':
-      return { kind: 'warning', sticky: true, title: ui('没有撤回'), text: ui('主文件夹里有未提交的改动挡着。git 的说明：{0}', outcome.detail || ui('（没有说明）')) }
+    case 'blocked': {
+      const detail = outcome.detail || ui('（没有说明）')
+      const left = outcome.left ?? []
+      const said =
+        left.length > 0
+          ? ui('这次合并没有撤回：git 中途停下了，主文件夹还在合并之后的提交上。但停下之前，git 已经改动了这些文件（改回合并之前的样子，或者删掉了）：{0}。应用没有再动它们。可能有文件正被别的程序打开着：关掉那个程序以后，在主文件夹里用 git status 看一下；这些改动还在的话，再点「撤回」可能会被它们挡住。git 的说明：{1}', named(left), detail)
+          : ui('主文件夹里有未提交的改动挡着。git 的说明：{0}', detail)
+      return { kind: 'warning', sticky: true, title: ui('没有撤回'), text: [said, ...uncheckedLine(outcome.unchecked)].join('\n') }
+    }
     case 'inTheWay':
       return {
         kind: 'warning',

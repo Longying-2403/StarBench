@@ -31,7 +31,7 @@ const INFO: WorktreeInfo = { repo: REPO, name: '1125-1', base: 'a'.repeat(40) }
 const HEAD_BEFORE = 'b'.repeat(40)
 const HEAD_AFTER = 'c'.repeat(40)
 const MERGED: Merged = { before: HEAD_BEFORE, after: HEAD_AFTER, target: 'main', commits: 2, files: [{ path: 'a.txt', change: 'modified' }, { path: 'b.txt', change: 'added' }] }
-const CLEAN: WorktreeState = { gone: false, uncommitted: 0, ahead: 0, behind: 0, files: [], target: 'main', conflicts: [] }
+const CLEAN: WorktreeState = { gone: false, uncommitted: 0, ahead: 0, behind: 0, files: [], target: 'main', conflicts: [], at: null }
 const ctx = { workspace: `${REPO}\\.starbench\\worktrees\\1125-1`, signal: new AbortController().signal }
 
 test("the person's yes to git in a repository is kept once, the latest first, and only for a folder they trusted", () => {
@@ -321,7 +321,9 @@ function standIn(
     stays: async (...args: unknown[]) => {
       whether.push(args)
       return answers.stays ?? null
-    }
+    },
+    // On its own branch, always (D25; test/worktrees-merge-order.test.ts tries the other): not written down either.
+    elsewhereOf: async () => null
   }
 }
 
@@ -594,9 +596,15 @@ test('the worktree of a conversation is merged for the page under the name of th
   assert.deepEqual(await ask('worktrees:state', 'tree'), CLEAN)
   assert.equal(await ask('worktrees:state', 'no-worktree'), null)
 
-  assert.deepEqual(await ask('worktrees:merge', 'tree'), { kind: 'merged', ...MERGED })
-  assert.deepEqual(worktrees.asked.at(-1), ['merge', INFO, '导轨的滚动'])
+  // With the commit the page showed the worktree at. A page that names none has shown none: that goes on as no commit at all.
+  assert.deepEqual(await ask('worktrees:merge', 'tree', HEAD_BEFORE), { kind: 'merged', ...MERGED })
+  assert.deepEqual(worktrees.asked.at(-1), ['merge', INFO, '导轨的滚动', undefined, HEAD_BEFORE])
   assert.deepEqual(log, [['merged', 'tree', { kind: 'merged', ...MERGED }]])
+  for (const none of [undefined, null, 7, { commit: HEAD_BEFORE }]) {
+    const page = ipcOver()
+    await page.ask('worktrees:merge', 'tree', none)
+    assert.deepEqual(page.worktrees.asked.at(-1), ['merge', INFO, '导轨的滚动', undefined, ''])
+  }
 
   await assert.rejects(ask('worktrees:merge', 'busy'), /at work/)
   await assert.rejects(ask('worktrees:merge', 'no-worktree'), /works in no worktree/)

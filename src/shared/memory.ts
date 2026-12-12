@@ -546,6 +546,8 @@ export function cleanMemorySettings(raw: unknown): MemorySettings {
 /** The tools the memory gives the model, and the commands it gives the person (memory-commands/). */
 export const MEMORY_TOOLS = ['remember', 'forget', 'recall'] as const
 export const MEMORY_COMMANDS = ['memory', 'memory-add', 'memory-edit', 'memory-del'] as const
+export type MemoryCommand = (typeof MEMORY_COMMANDS)[number]
+export const isMemoryCommand = (name: unknown): name is MemoryCommand => (MEMORY_COMMANDS as readonly unknown[]).includes(name)
 export const isMemoryTool = (name: string): boolean => (MEMORY_TOOLS as readonly string[]).includes(name)
 
 export interface MemoryState {

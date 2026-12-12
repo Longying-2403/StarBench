@@ -6,7 +6,7 @@
 // of a piece of work. Each piece of work is left so that nothing is lost then, and it can be
 // begun again.
 //
-// Two things hold throughout:
+// Three things hold throughout:
 //
 //   - The main folder, the one the person works in, is only ever moved forward to a commit of a
 //     worktree's (`merge --ff-only`). Where both have new commits, the main folder's are merged
@@ -22,6 +22,23 @@
 //     a new file, a file git ignores among it: git writes over those without a word unless it is
 //     told not to, and it is told (`--no-overwrite-ignore`). So does what git takes away all the
 //     same: the folder of a module, and links.
+//   - Git cannot delete or write a file that another program has open. Where it only could not
+//     delete one, it warns, leaves the file, and ends as if all was done. Where it could not write
+//     one, it ends badly, after it has deleted and written others. So the files that a merge into
+//     the main folder touches, and those that taking one back touches, are looked at once more
+//     after git was asked, whatever it ended with, and those that are not as they should be are
+//     told with the outcome (`seenAfter`). Nothing is done to them. The look hears no stop, and
+//     where it fails that is told as well: it changes nothing of what git did.
+//
+// In a worktree, a stop is heard only until git has begun to write there. A commit, an update
+// from the main folder and the settling of a file are each carried to their end from the first
+// command that writes: a stop keeps that one from being started and does not end it
+// (`RunOptions.toTheEnd`), and what follows it in the same step is given no stop to hear. Git
+// that is ended in the middle leaves its lock on the index, or files half written, and the next
+// commit or update fails on that; and a step that git had just finished would be told as stopped.
+// Each command still ends with the time that it is given. A merge into the main folder is three
+// such steps: a stop is heard between them, and what was done in the worktree by then is told
+// with it (`MergeStopped`).
 //
 // A worktree is one as long as its folder holds the `.git` file that names its repository. A
 // folder without it is what was left of one (git takes a worktree away and leaves a link to
@@ -49,18 +66,58 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { folderKey } from '../shared/folders.ts'
 import { ui } from '../shared/ui-text.ts'
 import { EXCLUDE_LINE, HISTORY_COMMITS, HISTORY_FILES, LEFT_COUNTED, LINKED_FOLDER, branchOf, hasUnmerged, isWorktreeName, readNameStatus, readRenames, readStatus, readWorktreeList, worktreeFolder, worktreesFolder } from '../shared/worktree.ts'
-import type { ChangedFile, ClashHistory, GoneFolder, Kept, KnownWorktree, MergeOutcome, MergeSide, RemoveOutcome, Renamed, ResolveOutcome, TreeUser, Unchecked, UndoOutcome, UpdateOutcome, WorktreeInfo, WorktreeState } from '../shared/worktree.ts'
+import type { UndoSeen, Unlooked } from '../shared/worktree.ts'
+import type { ChangedFile, ClashHistory, Elsewhere, GoneFolder, Kept, KnownWorktree, MergeOutcome, MergeSide, RemoveOutcome, Renamed, ResolveOutcome, TreeUser, Unchecked, UndoOutcome, UpdateOutcome, WorktreeInfo, WorktreeState } from '../shared/worktree.ts'
 import { Replaced, deleteFolder, printOf } from './delete-folder.ts'
-import { Explained, GitFailed, GitUnfiltered, foldersTo, isWorktreeOf, lineTold, linkAmong, placeIn, recordOf, recordsAt, tookTooLong, unreadable, wasHeld } from './git.ts'
+import { Explained, GitFailed, GitUnfiltered, foldersTo, isWorktreeOf, lineTold, linkAmong, placeIn, recordOf, recordsAt, saidToPerson, tookTooLong, unreadable, wasHeld } from './git.ts'
 import type { Git, GitAt, GitResult, Link, RunOptions } from './git.ts'
 import { addFolders, leadsOut, readByWindows } from './git-folder.ts'
 import { GitWork } from './git-work.ts'
 import { missedFiles } from './missed-files.ts'
-import { foundBy, isHiddenLink, isHiddenLinkSync, isOwnFolder, isOwnFolderSync, linksOnce, realPlace, samePlace, untold, wholeNames } from './real-path.ts'
+import { asWritten, foundBy, isHiddenLink, isHiddenLinkSync, isOwnFolder, isOwnFolderSync, linksOnce, realPlace, samePlace, untold, wholeNames } from './real-path.ts'
 import type { LinksTold } from './real-path.ts'
 
 /** For what writes a whole checkout or goes through many files. */
 const LONG_MS = 10 * 60_000
+
+/**
+ * What a merge into the main folder did in the worktree on its way there: the `commit` that was
+ * made of what was changed, with the number of its `files` (null and 0 where nothing was changed),
+ * and `updated`, the commit by which the commits of the main folder were merged into the worktree
+ * (null where that was not done, as it is not needed where the main folder has no commits of its own).
+ */
+export interface StepsDone {
+  commit: string | null
+  files: number
+  updated: string | null
+}
+
+/** What git.ts says of a stop, and git-work.ts of work that is asked for once the app is about to quit. */
+const STOPPED = 'Cancelled.'
+
+/** Whether `err` tells of a stop: one that kept git from being started, or that ended a command which was not to run to its end. */
+const isStop = (err: unknown): boolean => err instanceof Error && err.message === STOPPED
+
+/**
+ * A merge into the main folder that a stop ended between its steps, once one of them was done in
+ * the worktree (`StepsDone`). The main folder was not touched, and what was done stands: asked for
+ * again, the merge goes on from there. Its message is that of every stop, which is what it is to
+ * whoever asks no further.
+ */
+export class MergeStopped extends Error implements StepsDone {
+  commit: string | null
+  files: number
+  updated: string | null
+
+  constructor(done: StepsDone) {
+    super(STOPPED)
+    this.name = 'MergeStopped'
+    this.commit = done.commit
+    this.files = done.files
+    this.updated = done.updated
+  }
+}
+
 /** As much of the first line of a commit as is told of it. */
 const HISTORY_LINE = 120
 /** As many files of an open merge as git is asked about at the same time. */
@@ -197,6 +254,23 @@ interface Moved {
   is: string
 }
 
+/**
+ * What git does to the files of the main folder as it goes from one commit to another, by their
+ * paths (`touchedBy`): forward for a merge, and back to take one back.
+ */
+interface Touched {
+  /** Every file that differs between the two commits. */
+  all: Set<string>
+  /** Those that the commit gone to does not have: git deletes them on the way. */
+  goes: string[]
+  /**
+   * The files among them that the commit gone to has, and the folders above these, in small
+   * letters: what lies at such a place once git is there, to a system that takes names for one
+   * whatever their case, and where a folder comes in the place of a file.
+   */
+  stays: Set<string>
+}
+
 /** A path that differs between two commits, where nobody can tell all the folders that git goes by way of to it. */
 interface Odd extends Moved {
   /** The way to it can lead out of the folder, or to what git keeps there (`readByWindows`). */
@@ -268,15 +342,85 @@ async function filesIn(folder: string, counted = 0): Promise<number> {
   return files
 }
 
+/** As much as is read of the file that git puts branches together in (`packed-refs`), to tell whether one is in it. */
+const PACKED_BYTES = 16 * 1024 * 1024
+
+/**
+ * What the app reads itself of the git branch that the main folder of a repository is on, once
+ * git found no commit there. Git takes a file that it cannot open for one that is not there, and
+ * so says of a branch that another program holds what it says of one without a commit.
+ *
+ *   - `none`: the main folder is on a branch that is nowhere, neither in a file of its own nor in
+ *     the one that git puts branches together in. Nothing was committed there yet.
+ *   - `held`: a file that tells of it is there, and this could not open it either, as another
+ *     program has it open (EBUSY).
+ *   - `untold`: anything else, so that it cannot be told here which of the two it is: the branch is
+ *     there and can be read by now; git keeps the branches in a table (`REF_TABLE`), which is not
+ *     read here; a file cannot be opened for another reason; the main folder is on no branch; or
+ *     something there has a name or a place that nothing is read by.
+ *
+ * Only small files in `.git` are read for it, each asked what it is first, and no link is gone
+ * by, `.git` itself among them. The name of the branch is the name of its file: it is read as git
+ * writes it (UTF-8), and where it is not written so, nothing is told from it.
+ */
+async function branchRead(repo: string): Promise<'none' | 'held' | 'untold'> {
+  let held = false
+  /** What a file in `.git` holds: null where there is none. Throws where that cannot be told. */
+  const bytesOf = async (git: string, names: readonly string[]): Promise<Buffer | null> => {
+    const full = path.join(git, ...names)
+    if (!asWritten(full) || !wholeNames(names)) throw new Error('a name')
+    if (await linkAmong([git, ...names.map((_name, depth) => path.join(git, ...names.slice(0, depth + 1)))])) throw new Error('a link')
+    const stat = await fs.lstat(full).catch((err: unknown) => {
+      if (notThere(err)) return null
+      throw err
+    })
+    if (stat === null) return null
+    if (!stat.isFile() || stat.size > PACKED_BYTES) throw new Error('no file to read')
+    return fs.readFile(full).catch((err: unknown) => {
+      held = (err as NodeJS.ErrnoException).code === 'EBUSY'
+      throw err
+    })
+  }
+  try {
+    const git = path.join(await fs.realpath(repo), '.git')
+    if ((await linkAmong([git])) || (await lies(path.join(git, REF_TABLE)))) return 'untold'
+    const head = await bytesOf(git, ['HEAD'])
+    const ref = head === null ? undefined : /^ref: (refs\/heads\/\S+)\s*$/.exec(new TextDecoder('utf-8', { fatal: true }).decode(head))?.[1]
+    const names = ref?.split('/') ?? []
+    if (!ref || !names.every((name) => /^[^.\\:][^\\:]*$/.test(name))) return 'untold'
+    if ((await bytesOf(git, names)) !== null) return 'untold'
+    const packed = await bytesOf(git, ['packed-refs'])
+    return packed !== null && packed.toString('utf8').split(/\r?\n/).some((line) => line.endsWith(` ${ref}`)) ? 'untold' : 'none'
+  } catch {
+    return held ? 'held' : 'untold'
+  }
+}
+
 /**
  * Why a repository has no commit that a worktree could start from, told from how git ended when
  * it was asked for one. Asked quietly, it says nothing and ends with 1 where there is none yet;
  * anything else is a failure of its own. (A repository git does not trust never gets this far:
  * main/git.ts says that of every command.)
+ *
+ * Git ends that way as well where it could not open the file of the branch. So "no commit yet" is
+ * said only where the app reads for itself that there is no such branch (`branchRead`), and
+ * "cannot be read right now" only where the app could not open a file either. Where neither can
+ * be told, both are named. No worktree is made in any of the three.
  */
-function noCommit(asked: GitResult): Error {
+async function noCommit(repo: string, asked: GitResult): Promise<Error> {
   if (asked.code !== 1 || asked.stderr.trim()) return new GitFailed(['rev-parse'], asked)
-  return new Explained('This repository has no commit yet, and a worktree starts from one. Commit something first.', ui('这个仓库还没有任何提交，而 worktree 要从一个提交出发。先在仓库里提交一次，再试。'))
+  const read = await branchRead(repo)
+  if (read === 'none') return new Explained('This repository has no commit yet, and a worktree starts from one. Commit something first.', ui('这个仓库还没有任何提交，而 worktree 要从一个提交出发。先在仓库里提交一次，再试。'))
+  if (read === 'held') {
+    return new Explained(
+      'The git branch that the main folder is on cannot be read right now: another program has a file in the .git folder of this repository open. No worktree was made. Try again in a moment.',
+      ui('暂时读不到主文件夹所在的 git 分支，所以没有建 worktree：有别的程序正开着仓库 .git 文件夹里的文件。稍后再试一次。')
+    )
+  }
+  return new Explained(
+    'Git found no commit in this repository that a worktree could start from. Either nothing was committed there yet, or git could not read the git branch that the main folder is on: another program can have its file open just now. Commit something first where there is no commit yet, and try again in a moment otherwise.',
+    ui('git 在这个仓库里没有找到提交，而 worktree 要从一个提交出发。可能是仓库还没有任何提交，也可能是主文件夹所在的 git 分支暂时读不到，比如有别的程序正开着它的文件。还没有提交的话，先在仓库里提交一次；不是的话，稍后再试一次。')
+  )
 }
 
 /** A lock of the person's on a worktree (`git worktree lock`): what they wrote, empty where they wrote nothing, and the path git knows it by. */
@@ -693,6 +837,29 @@ function notToldByLink({ at, to }: Link): Explained {
   )
 }
 
+/** What a commit in a worktree came to. `elsewhere`: nothing was committed, as the worktree does not stand where its state is counted. */
+export interface Committed {
+  commit: string | null
+  files: number
+  unfinished: string[]
+  undecided: string[]
+  elsewhere?: Elsewhere
+}
+
+/** Where a worktree stands: the git branch it is on, by its whole name, or null on none, and the commit it is at, or null at none. */
+interface Place {
+  branch: string | null
+  commit: string | null
+}
+
+/** Nor where the file has another name as well: one file, which is also the file of whoever has the other name. */
+function notToldByNames(file: string): Explained {
+  return new Explained(
+    `The worktree was not made: ${file} has another name as well (a hard link). The line ${EXCLUDE_LINE} has to be in it, so that git leaves the folder of the worktrees alone. StarBench does not add to a file that has other names: it is one file under each of them, and may be used elsewhere under another. Add that line to the file yourself, and try again.`,
+    ui('没有建这个 worktree：{0} 还有别的名字（硬链接）。它里面要有 {1} 这一行，git 才不会去管放 worktree 的文件夹。应用不会去改有别的名字的文件：改了它，别的名字下看到的也跟着变，那可能是别处在用的。请你自己在这个文件里加上这一行，再试一次。', file, EXCLUDE_LINE)
+  )
+}
+
 /** Nor where the file that tells it cannot be read or written. */
 function notToldIn(file: string): Explained {
   return new Explained(
@@ -1093,7 +1260,7 @@ export class Worktrees {
 
       const git = this.git.at(repo, repo)
       const head = await git.run(['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'], { signal })
-      if (head.code !== 0) throw noCommit(head)
+      if (head.code !== 0) throw await noCommit(repo, head)
       const base = head.stdout.trim()
       await this.requireRepresentableNames(git, base, signal)
       const branch = branchOf(name)
@@ -1184,7 +1351,8 @@ export class Worktrees {
    * Has git leave the app's folder alone in this repository (`EXCLUDE_LINE`). The file is the
    * repository's own and is not committed. It is the person's as well: it is only added to, and
    * nothing that is there changes by it, whatever encoding it is written in. It is not written by
-   * way of a link. Where it lies behind one, on this computer, the line can be there already.
+   * way of a link, nor where it has another name as well (a hard link): what is added would be
+   * added to the file of somebody else. Either way the line can be there already.
    */
   private async keepOutOfSight(repo: string): Promise<void> {
     const home = await fs.realpath(repo)
@@ -1197,13 +1365,30 @@ export class Worktrees {
       const kind = place === null ? null : await fs.lstat(place).catch((err: unknown) => (notThere(err) ? null : Promise.reject(err)))
       // Asked before it is opened: a pipe would be waited for.
       if (kind && !kind.isFile()) throw notToldIn(file)
-      const bytes = place !== null && kind ? await fs.readFile(place) : Buffer.alloc(0)
-      if (keepsOut(bytes)) return
+      // Where it says it already, nothing is written, and it need not be one that can be written.
+      if (place !== null && kind && keepsOut(await fs.readFile(place))) return
       if (link) throw notToldByLink(link)
-      const eol = bytes.includes('\r\n') ? '\r\n' : '\n'
-      const gap = bytes.length > 0 && !bytes.subarray(-1).equals(Buffer.from('\n')) ? eol : ''
       await fs.mkdir(path.dirname(file), { recursive: true })
-      await fs.appendFile(file, `${gap}# Added by StarBench: the worktrees it makes lie in this folder.${eol}${EXCLUDE_LINE}${eol}`, 'utf8')
+      // Opened once, and read, looked at and added to by what was opened: between a look at a
+      // name and a write by that name, something else can come to lie there.
+      const handle = await fs.open(file, 'a+')
+      try {
+        const opened = await handle.stat()
+        if (!opened.isFile()) throw notToldIn(file)
+        const bytes = await handle.readFile()
+        if (keepsOut(bytes)) return
+        // Nor by a link that has come to lie there since it was looked for.
+        const since = await linkAmong([path.dirname(file), file])
+        if (since) throw notToldByLink(since)
+        // One file under two names (a hard link) is also the file of whoever has the other name.
+        // A drive that tells of no other names is believed.
+        if (opened.nlink > 1) throw notToldByNames(file)
+        const eol = bytes.includes('\r\n') ? '\r\n' : '\n'
+        const gap = bytes.length > 0 && !bytes.subarray(-1).equals(Buffer.from('\n')) ? eol : ''
+        await handle.appendFile(`${gap}# Added by StarBench: the worktrees it makes lie in this folder.${eol}${EXCLUDE_LINE}${eol}`, 'utf8')
+      } finally {
+        await handle.close().catch(() => {})
+      }
     } catch (err) {
       throw err instanceof Explained ? err : notToldIn(file)
     }
@@ -1345,13 +1530,13 @@ export class Worktrees {
   /**
    * The commits that a worktree has by what git keeps of it (its record), and that no git branch
    * has to have. One is what it is at: it can be on no branch (a detached `HEAD`), and what was
-   * committed there would go with it. Others are what was put aside (`PUT_ASIDE`). Where one
-   * cannot be told, that is thrown.
+   * committed there would go with it. Others are what was put aside (`PUT_ASIDE`), which are told
+   * in `aside` as well, where that is given. Where one cannot be told, that is thrown.
    *
    * It can also be on a branch without a commit, or on one that is broken, or that another program
    * holds. Then git finds no commit. What a branch has is not lost with the worktree.
    */
-  private async ownCommits(info: WorktreeInfo, main: GitAt, gone: GoneFolder | null, signal?: AbortSignal): Promise<string[]> {
+  private async ownCommits(info: WorktreeInfo, main: GitAt, gone: GoneFolder | null, signal?: AbortSignal, aside?: Set<string>): Promise<string[]> {
     const folder = this.folderOf(info)
     const paths = await this.pathsOf(folder)
     // Git was run in the repository by now, so no link in a record is gone by.
@@ -1369,6 +1554,7 @@ export class Worktrees {
       for (const name of PUT_ASIDE) {
         const id = await putAside(path.join(record, ...name.split('/')))
         if (id !== null) own.push(id)
+        if (id !== null) aside?.add(id)
       }
       own.push(...(await beganAt(record)))
       // What its refs of its own name: a commit, or the one a tag comes to. A tree or a blob keeps none.
@@ -1378,6 +1564,39 @@ export class Worktrees {
       }
     }
     return own
+  }
+
+  /**
+   * How many of the commits that are counted for a worktree alone only stand behind changes that
+   * git put aside (`aside`), and are no work of their own. Git keeps such changes in one commit
+   * that has others behind it: what the changes were made on, then one that holds what was staged,
+   * and one more for files that git did not know, where there were any. Those two are counted with
+   * it, as nothing else has them, so one piece of work would be told as two commits, or three.
+   * They are taken off the number only: what is kept from being lost is all of it, as before. One
+   * is taken off only where it stands as git makes it: the commit of what was staged right on what
+   * the changes were made on, and the one of the files git did not know on nothing. One that is
+   * work of the worktree itself (`own`) is not taken off either.
+   */
+  private async behindAside(main: GitAt, aside: readonly string[], own: readonly string[], unread: () => Error, signal?: AbortSignal): Promise<number> {
+    /** What git answers about one commit. One that cannot be read is told as where all of them are counted, and not passed over. */
+    const asked = async (args: string[]): Promise<string> => {
+      const told = await main.run(['rev-list', ...args], { signal })
+      if (/bad object/.test(told.stderr)) throw unread()
+      if (told.code !== 0) throw new GitFailed(['rev-list'], told)
+      return told.stdout.trim()
+    }
+    /** What a commit stands on. */
+    const under = async (id: string): Promise<string[]> => (await asked(['--parents', '-n', '1', id, '--'])).split(' ').slice(1)
+    const behind = new Set<string>()
+    for (const id of aside) {
+      const [base, staged, unknown] = await under(id)
+      if (staged && !own.includes(staged) && String(await under(staged)) === base) behind.add(staged)
+      if (unknown && !own.includes(unknown) && (await under(unknown)).length === 0) behind.add(unknown)
+    }
+    let counted = 0
+    // Only one that was counted: nothing else has it.
+    for (const one of behind) counted += Number(await asked(['--count', '-n', '1', one, '--ignore-missing', '--not', ...ANYWHERE])) || 0
+    return counted
   }
 
   /** How a worktree stands against the main folder. */
@@ -1397,6 +1616,11 @@ export class Worktrees {
     const branch = `refs/heads/${branchOf(info.name)}`
     const target = await this.targetOf(main, signal)
     const folder = this.folderOf(info)
+    // Asked before anything is counted. Should the worktree be moved while it is, what is counted is
+    // not all this commit's, and a merge that goes with this commit is not made any more. Not asked
+    // for the looks before a worktree is taken away (`last`): nothing is merged by those, and what
+    // git is asked there, and in which order, stays as it is.
+    const at = gone || last ? null : await this.commitAt(this.git.at(info.repo, folder), signal)
 
     // Asked of the main folder, so that it is known for a worktree whose folder is gone as well, and
     // all by the commit that was found: the branch can move on meanwhile.
@@ -1409,17 +1633,20 @@ export class Worktrees {
     if (lost && !gone) throw unreadable(path.join(info.repo, '.git', 'objects'))
     if (last) last.tip = tip
     if (tip !== null) {
-      const counted = await main.read(['rev-list', '--left-right', '--count', `HEAD...${tip}`], { signal })
+      // Each range with `--` after it: git looks for a file by its name too otherwise, and stops
+      // where that path is too long for Windows ("Filename too long").
+      const counted = await main.read(['rev-list', '--left-right', '--count', `HEAD...${tip}`, '--'], { signal })
       const [left, right] = counted.split(/\s+/).map(Number)
       behind = left || 0
       ahead = right || 0
       // Three dots: what the branch changed since the two parted, whatever the main folder did meanwhile.
-      const listed = await main.run(['diff', '--name-status', '-z', ...PLAIN, `HEAD...${tip}`], { signal, apart: true })
+      const listed = await main.run(['diff', '--name-status', '-z', ...PLAIN, `HEAD...${tip}`, '--'], { signal, apart: true })
       if (listed.code !== 0) throw new GitFailed(['diff'], listed)
       committed = readNameStatus(listed.stdout)
     }
     if (!last?.discard) {
-      const own = await this.ownCommits(info, main, gone, signal)
+      const aside = new Set<string>()
+      const own = await this.ownCommits(info, main, gone, signal, aside)
       if (last) last.own = own
       // What the branch has is counted by now.
       const others = own.filter((id) => id !== tip)
@@ -1433,18 +1660,22 @@ export class Worktrees {
       const counted = others.length > 0 ? await main.run(['rev-list', '--count', ...others, '--ignore-missing', '--not', ...ANYWHERE], { signal }) : null
       if (counted && /bad object/.test(counted.stderr)) throw unreadable(path.join(info.repo, '.git', 'objects'))
       if (counted && counted.code !== 0) throw new GitFailed(['rev-list'], counted)
-      const lone = Number(counted?.stdout ?? 0)
+      const all = Number(counted?.stdout ?? 0)
+      // What was put aside is one piece of work each: the commits that only stand behind it are not told on top of it.
+      // Only of what was counted here: the commit the worktree is at was counted with its branch.
+      const put = others.filter((id) => aside.has(id))
+      const lone = all > 0 && put.length > 0 ? Math.max(0, all - (await this.behindAside(main, put, own, () => unreadable(path.join(info.repo, '.git', 'objects')), signal))) : all
       ahead += lone
       for (const id of lone > 0 ? others : []) {
         // It has nothing in common with the main folder where that fails. It is asked about all the same.
-        const listed = await main.run(['diff', '--name-status', '-z', ...PLAIN, `HEAD...${id}`], { signal, apart: true })
+        const listed = await main.run(['diff', '--name-status', '-z', ...PLAIN, `HEAD...${id}`, '--'], { signal, apart: true })
         if (listed.code === 0) committed.push(...readNameStatus(listed.stdout))
       }
     }
     await last?.before()
     const files = new Map(committed.map((file) => [file.path, file]))
     const inOrder = (): ChangedFile[] => [...files.values()].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
-    if (gone) return { gone, uncommitted: 0, ahead, behind, files: inOrder(), target, conflicts: [] }
+    if (gone) return { gone, uncommitted: 0, ahead, behind, files: inOrder(), target, conflicts: [], at: null }
 
     const git = this.git.at(info.repo, folder)
     let loose: ChangedFile[]
@@ -1461,8 +1692,65 @@ export class Worktrees {
       behind,
       files: inOrder(),
       target,
-      conflicts: loose.filter((file) => file.conflict).map((file) => file.path)
+      conflicts: loose.filter((file) => file.conflict).map((file) => file.path),
+      at
     }
+  }
+
+  /**
+   * Where a worktree stands: the git branch it is on, by its whole name, or null on none (a
+   * detached `HEAD`), and the commit it is at, or null at none. Asked of git as the app runs it
+   * (git.ts), which goes by no link.
+   */
+  private async placeOf(git: GitAt, signal?: AbortSignal): Promise<Place> {
+    const named = await git.run(['symbolic-ref', '--quiet', 'HEAD'], { signal })
+    // 1: on no branch, which it says without a word when asked to be quiet.
+    if (named.code !== 0 && named.code !== 1) throw new GitFailed(['symbolic-ref'], named)
+    return { branch: named.code === 0 ? named.stdout.trim() || null : null, commit: await this.commitAt(git, signal) }
+  }
+
+  /** The commit that a worktree is at, or that `what` names there. Null where git finds none. */
+  private async commitAt(git: GitAt, signal?: AbortSignal, what = 'HEAD'): Promise<string | null> {
+    const found = await git.run(['rev-parse', '--verify', '--quiet', `${what}^{commit}`], { signal })
+    return found.code === 0 ? found.stdout.trim() || null : null
+  }
+
+  /**
+   * What is to be said of a worktree that does not stand where its state is counted, and null of
+   * one that does: on its own git branch, or on none at commits that are its own (`onlyItsOwn`).
+   * Asked before anything is committed in it, brought into it or merged from it.
+   */
+  private async elsewhere(info: WorktreeInfo, main: GitAt, place: Place, signal?: AbortSignal): Promise<Elsewhere | null> {
+    const own = branchOf(info.name)
+    if (place.branch !== null) return place.branch === `refs/heads/${own}` ? null : { kind: 'elsewhere', branch: place.branch.replace(/^refs\/heads\//, ''), own }
+    return place.commit === null || (await this.onlyItsOwn(info, main, place.commit, signal)) ? null : { kind: 'elsewhere', branch: null, own }
+  }
+
+  /**
+   * Whether what a worktree on no branch would bring to the main folder is what its state counts:
+   * all of its own branch, and on top of that only commits that nothing else has (`ownCommits`).
+   * Moved back on its own branch, it would bring less than is shown. Moved to what another branch
+   * or a tag has, it would bring that.
+   */
+  private async onlyItsOwn(info: WorktreeInfo, main: GitAt, commit: string, signal?: AbortSignal): Promise<boolean> {
+    const { tip, lost } = await this.tipOf(info.repo, main, `refs/heads/${branchOf(info.name)}`, signal)
+    if (lost) throw unreadable(path.join(info.repo, '.git', 'objects'))
+    if (tip !== null) {
+      const within = await main.run(['merge-base', '--is-ancestor', tip, commit], { signal })
+      // 1: it is not. Anything else is no answer.
+      if (within.code !== 0 && within.code !== 1) throw new GitFailed(['merge-base'], within)
+      if (within.code === 1) return false
+    }
+    const count = async (args: string[]): Promise<number> => {
+      // `--` ends what is asked: git looks for no file by these names then.
+      const counted = await main.run(['rev-list', '--count', ...args, '--'], { signal })
+      if (/bad object/.test(counted.stderr)) throw unreadable(path.join(info.repo, '.git', 'objects'))
+      if (counted.code !== 0) throw new GitFailed(['rev-list'], counted)
+      return Number(counted.stdout) || 0
+    }
+    // Beyond the main folder and its own branch, and of those, the ones that no ref has (as its state counts them).
+    const beyond = await count([commit, '--not', 'HEAD', ...(tip === null ? [] : [tip])])
+    return beyond === 0 || beyond === (await count([commit, '--ignore-missing', '--not', ...ANYWHERE]))
   }
 
   /**
@@ -1509,16 +1797,38 @@ export class Worktrees {
    * Commits everything that is changed in a worktree, with `message`. Resolves with the commit,
    * or with none where nothing was changed. A merge that is open in the worktree is finished by
    * it, unless files of it are not solved (`unsolved`): those are named and nothing is committed.
+   * Nor is anything where the worktree does not stand where its state is counted (`elsewhere`).
+   *
+   * A stop (`signal`) is heard until git is started to stage what is changed, and nothing is
+   * changed by then. From there on the commit is made to its end, and told as made.
    */
-  commit(info: WorktreeInfo, message: string, signal?: AbortSignal): Promise<{ commit: string | null; files: number; unfinished: string[]; undecided: string[] }> {
+  commit(info: WorktreeInfo, message: string, signal?: AbortSignal): Promise<Committed> {
     return this.queued(info.repo, () => this.commitNow(info, message, signal))
   }
 
-  private async commitNow(info: WorktreeInfo, message: string, signal?: AbortSignal): Promise<{ commit: string | null; files: number; unfinished: string[]; undecided: string[] }> {
+  /**
+   * What `merge` says first of a worktree that does not stand where its state is counted
+   * (`elsewhere`); null where it does, or where it is gone. It only looks, as `merge` does before
+   * it commits anything. A tool that would refuse for another reason asks it before that: told
+   * the other reason first, a model would be refused twice, for one thing after the other (D25).
+   */
+  elsewhereOf(info: WorktreeInfo, signal?: AbortSignal): Promise<Elsewhere | null> {
+    return this.queued(info.repo, async () => {
+      if (await this.howGone(info)) return null
+      const git = this.git.at(info.repo, this.folderOf(info))
+      return this.elsewhere(info, this.git.at(info.repo, info.repo), await this.placeOf(git, signal), signal)
+    })
+  }
+
+  private async commitNow(info: WorktreeInfo, message: string, signal?: AbortSignal): Promise<Committed> {
     const folder = this.folderOf(info)
     const gone = await this.howGone(info)
     if (gone) throw new Error(`Not committed. ${goneText(gone)}`)
     const git = this.git.at(info.repo, folder)
+    // On another git branch than its own, the commit would be made on that one. On none, at commits
+    // that are not its own, on top of those. What is shown of the worktree would not be what it has.
+    const elsewhere = await this.elsewhere(info, this.git.at(info.repo, info.repo), await this.placeOf(git, signal), signal)
+    if (elsewhere) return { commit: null, files: 0, unfinished: [], undecided: [], elsewhere }
     const { files: loose, told } = await this.changesToCommit(git, folder, signal)
     const { marked, undecided } = await this.unsolved(git, folder, loose, signal)
     if (marked.length > 0 || undecided.length > 0) return { commit: null, files: 0, unfinished: marked, undecided }
@@ -1529,18 +1839,19 @@ export class Worktrees {
     await this.requireRepresentableNames(git, 'HEAD', signal)
     await this.requireRepresentableNames(git, null, signal)
     const said = await this.stage(git, folder, loose, signal)
+    // Git has begun to write. Nothing below is given the stop to hear: the commit is made to its end.
     // Where another program held rules for what to ignore as git staged, what git took in then and
     // the look before did not tell of comes out of the index again.
     const { held } = await rulesNotRead(folder, said)
-    if (held.length > 0) await this.unstageUntold(git, told, path.join(folder, held[0]), signal)
+    if (held.length > 0) await this.unstageUntold(git, told, path.join(folder, held[0]))
     // What is changed can come to nothing: line ends, for one. Told to commit that, git would look at
     // all there is once more to say so, and go into the modules for it. Where a module is counts,
     // whatever the settings say of modules: the person can have staged it.
-    const staged = await git.run(['diff', '--cached', '--quiet', '--no-ext-diff', '--no-textconv', '--ignore-submodules=dirty'], { signal })
+    const staged = await git.run(['diff', '--cached', '--quiet', '--no-ext-diff', '--no-textconv', '--ignore-submodules=dirty'])
     if (staged.code !== 0 && staged.code !== 1) throw new GitFailed(['diff'], staged)
-    if (staged.code === 0 && !(await this.merging(git, folder, signal))) return { commit: null, files: 0, unfinished: [], undecided: [] }
-    await git.read(['commit', '-q', '-F', '-'], { signal, timeoutMs: LONG_MS, input: `${text}\n` })
-    return { commit: await git.read(['rev-parse', 'HEAD'], { signal }), files: loose.length, unfinished: [], undecided: [] }
+    if (staged.code === 0 && !(await this.merging(git, folder))) return { commit: null, files: 0, unfinished: [], undecided: [] }
+    await git.read(['commit', '-q', '-F', '-'], { timeoutMs: LONG_MS, input: `${text}\n` })
+    return { commit: await git.read(['rev-parse', 'HEAD']), files: loose.length, unfinished: [], undecided: [] }
   }
 
   /**
@@ -1553,20 +1864,26 @@ export class Worktrees {
    * changed (`loose`). It would take in what a link leads to, and the link would be gone from the
    * index. Or it would take in nothing at all, as it does not take such a name.
    *
+   * This is where a commit begins to write. A stop (`signal`) is heard until git is started for it,
+   * and does not end it then: ended as it stages, git leaves its lock on the index, and the next
+   * commit fails on that. Where git is started once more, that one hears of no stop.
+   *
    * Resolves with what git said as it staged: it only warns where it cannot read rules for what to ignore.
    */
   private async stage(git: GitAt, folder: string, loose: readonly ChangedFile[], signal?: AbortSignal): Promise<string> {
     await this.refuseNoIndex(git, folder, signal)
     const said: string[] = []
     const out = new Set([...(await this.modulesIn(git, signal)), ...(await misread(folder, loose))])
+    let heard: RunOptions = { signal, toTheEnd: true }
     if (out.size === 0) {
-      await this.add(git, ['-A'], { signal }, said)
+      await this.add(git, ['-A'], heard, said)
       return said.join('\n')
     }
     for (;;) {
       // Given to git to read, as there can be more of them than fit into a command. Each name is taken as it stands.
       const input = [':(top)', ...[...out].map((name) => `${LEFT_OUT}${name}`)].join('\0')
-      const failed = await this.notAdded(git, ['-A', '--pathspec-from-file=-', '--pathspec-file-nul'], { signal, input }, said)
+      const failed = await this.notAdded(git, ['-A', '--pathspec-from-file=-', '--pathspec-file-nul'], { ...heard, input }, said)
+      heard = {}
       if (!failed) return said.join('\n')
       // Git goes by no symbolic link, and takes no path that does. It names one at a time. So without
       // that, it does not go there either: what it knew there is gone to it, such as a module.
@@ -1642,6 +1959,10 @@ export class Worktrees {
    * the same lines, the merge is left open in the worktree with its marks in the files, for
    * whoever works there to solve and commit; with `giveUp` it is taken back instead, and the
    * worktree is as it was.
+   *
+   * A stop (`signal`) is heard until git is started for the merge, and nothing is changed by
+   * then. From there on the update is carried to its end: the merge is made, or left open whole,
+   * or taken back whole, and told as that.
    */
   update(info: WorktreeInfo, opts: { giveUp?: boolean } = {}, signal?: AbortSignal): Promise<UpdateOutcome> {
     return this.queued(info.repo, () => this.updateNow(info, opts, signal))
@@ -1653,16 +1974,19 @@ export class Worktrees {
     if (gone) return { kind: 'gone', folder: gone }
     const git = this.git.at(info.repo, folder)
     const main = this.git.at(info.repo, info.repo)
-    /** The files of the open merge that both sides have something to say of, and those of them that wait for a side to be chosen. */
-    const clash = async (): Promise<{ files: string[]; undecided: string[] }> => {
-      const listed = await git.run(['diff', '--name-only', '--diff-filter=U', '-z', ...PLAIN], { signal })
-      const { undecided } = await this.unsolved(git, folder, await this.changes(git, signal), signal)
+    /** The files of the open merge that both sides have something to say of, and those of them that wait for a side to be chosen. `heard`: the stop that ends the look, which is none once the merge was begun here. */
+    const clash = async (heard?: AbortSignal): Promise<{ files: string[]; undecided: string[] }> => {
+      const listed = await git.run(['diff', '--name-only', '--diff-filter=U', '-z', ...PLAIN], { signal: heard })
+      const { undecided } = await this.unsolved(git, folder, await this.changes(git, heard), heard)
       return { files: listed.stdout.split('\0').filter(Boolean), undecided }
     }
     // Asked before anything else: without an index, all files are changed to git, and none is in conflict.
     await this.refuseNoIndex(git, folder, signal)
+    // On another git branch than its own, that branch would take the merge. On none, at commits that are not its own, those would.
+    const elsewhere = await this.elsewhere(info, main, await this.placeOf(git, signal), signal)
+    if (elsewhere) return elsewhere
     // A merge that was left open before is the one to finish.
-    if (await this.merging(git, folder, signal)) return { kind: 'conflict', ...(await clash()), open: true }
+    if (await this.merging(git, folder, signal)) return { kind: 'conflict', ...(await clash(signal)), open: true }
     const loose = await this.changes(git, signal)
     if (loose.length > 0) return { kind: 'dirty', files: loose.length }
 
@@ -1684,19 +2008,22 @@ export class Worktrees {
     await this.requireRepresentableNames(git, head, signal)
     await this.requireRepresentableNames(git, 'HEAD', signal)
     await this.requireRepresentableNames(git, null, signal)
+    // The first command here that writes. A stop keeps it from being started, and does not end it: half of the merge would be left in
+    // the worktree, with git's lock on the index. Nothing below is given the stop to hear: the update is carried to its end.
     const merged = await git.run(['merge', '--no-edit', '--no-stat', '--no-overwrite-ignore', '-m', `Merge ${from} into ${branchOf(info.name)}`, head], {
       signal,
+      toTheEnd: true,
       timeoutMs: LONG_MS,
       folders: ways
     })
-    if (merged.code === 0) return { kind: 'updated', commit: await git.read(['rev-parse', 'HEAD'], { signal }) }
-    if (!(await this.merging(git, folder, signal))) {
+    if (merged.code === 0) return { kind: 'updated', commit: await git.read(['rev-parse', 'HEAD']) }
+    if (!(await this.merging(git, folder))) {
       const kept = keptFromMerge(merged.stderr)
       if (kept.length === 0) throw new GitFailed(['merge'], merged)
       throw /Your local changes/.test(merged.stderr) ? wouldBeWrittenOver(kept) : wouldBeLost(kept)
     }
     const found = await clash()
-    if (opts.giveUp) await git.read(['merge', '--abort'], { signal, timeoutMs: LONG_MS })
+    if (opts.giveUp) await git.read(['merge', '--abort'], { timeoutMs: LONG_MS })
     return { kind: 'conflict', ...found, open: !opts.giveUp }
   }
 
@@ -1704,23 +2031,62 @@ export class Worktrees {
    * Brings a worktree's work into the main folder. What is not committed in the worktree is
    * committed first, with `message`. See the top of this file for what is looked at before the
    * main folder is touched. A stop (`signal`) is heard until git is started there. From then on the
-   * merge is made, and told as made: nothing is asked of git after it.
+   * merge is made, and told as made: what is asked of git after it only looks at the files of the
+   * merge (`seenAfter`), hears no stop, and changes nothing of that where it fails. The commit in
+   * the worktree and the merge that brings the main folder's commits into it are each carried to
+   * their end as well, once git has begun to write for them (`commit`, `update`). Where the stop
+   * is heard after one of them was done, this rejects with what was done (`MergeStopped`): the
+   * main folder was not touched.
+   *
+   * What comes over is what the worktree is at. Its state is counted by its own git branch, and by
+   * the commits that only the worktree has. So nothing is committed or merged where the person
+   * has moved it to another branch, or to no branch at commits that are not all its own
+   * (`elsewhere`). With `shown`, the commit its state was shown at, nor where it is at another by
+   * now (`moved`). It is looked at again once what was changed is committed: that commit has to lie
+   * on top of the one looked at, as has a merge that brings the main folder's commits in. The merge
+   * into the main folder is made by the commit found then, not by a name.
+   *
+   * Git cannot delete or write a file that another program has open. Where it only could not
+   * delete one, it warns, leaves the file, and makes the merge. Where it could not write one, it
+   * makes none and ends badly, after it has deleted, brought and written the others. So the files
+   * of the merge are looked at once more after the step, whatever git ended with (`seenAfter`),
+   * and those that are not as they should be are told with the outcome. Nothing is done to them
+   * here.
    */
-  merge(info: WorktreeInfo, message: string, signal?: AbortSignal): Promise<MergeOutcome> {
-    return this.queued(info.repo, async () => {
+  merge(info: WorktreeInfo, message: string, signal?: AbortSignal, shown?: string): Promise<MergeOutcome> {
+    /** What was done in the worktree on the way, for a stop that is heard after it. */
+    const done: StepsDone = { commit: null, files: 0, updated: null }
+    return this.queued<MergeOutcome>(info.repo, async () => {
       const folder = this.folderOf(info)
       const gone = await this.howGone(info)
       if (gone) return { kind: 'gone', folder: gone }
-      const pending = await this.commitNow(info, message, signal)
-      if (pending.unfinished.length > 0 || pending.undecided.length > 0) return { kind: 'unfinished', files: pending.unfinished, undecided: pending.undecided }
-
       const main = this.git.at(info.repo, info.repo)
       const git = this.git.at(info.repo, folder)
+      const before = await this.placeOf(git, signal)
+      const elsewhere = await this.elsewhere(info, main, before, signal)
+      if (elsewhere) return elsewhere
+      if (shown !== undefined && before.commit !== shown) return { kind: 'moved' }
+      const pending = await this.commitNow(info, message, signal)
+      done.commit = pending.commit
+      done.files = pending.files
+      if (pending.elsewhere) return pending.elsewhere
+      if (pending.unfinished.length > 0 || pending.undecided.length > 0) return { kind: 'unfinished', files: pending.unfinished, undecided: pending.undecided }
+      // Looked at again: still on that branch, or on none as before, and at the commit that was made
+      // of what was changed, on top of the one it was at, or at that one where nothing was changed.
+      const after = await this.placeOf(git, signal)
+      if (after.branch !== before.branch || after.commit !== (pending.commit ?? before.commit)) return { kind: 'moved' }
+      if (pending.commit !== null && (await this.commitAt(git, signal, `${pending.commit}^1`)) !== before.commit) return { kind: 'moved' }
+      if (after.commit === null) {
+        // At no commit that git can tell, as before: asked the way it always was here, for what git says of that.
+        await git.read(['rev-parse', '--verify', 'HEAD^{commit}'], { signal })
+        return { kind: 'moved' }
+      }
+
       const target = await this.targetOf(main, signal)
       if (!target) return { kind: 'detached' }
       if (await this.busy(info.repo)) return { kind: 'busy' }
       const head = await main.read(['rev-parse', '--verify', 'HEAD^{commit}'], { signal })
-      let tip = await git.read(['rev-parse', '--verify', 'HEAD^{commit}'], { signal })
+      let tip: string = after.commit
       const within = async (older: string, newer: string): Promise<boolean> => (await main.run(['merge-base', '--is-ancestor', older, newer], { signal })).code === 0
       if (await within(tip, head)) return { kind: 'nothing' }
 
@@ -1728,7 +2094,11 @@ export class Worktrees {
         // Both have moved on: the main folder's commits go into the worktree first, and a clash is found there.
         const updated = await this.updateNow(info, { giveUp: true }, signal)
         if (updated.kind === 'conflict') return { kind: 'conflict', files: updated.files }
+        if (updated.kind === 'elsewhere') return updated
         if (updated.kind !== 'updated') throw new Error(`The worktree could not take the commits of the main folder (${updated.kind}).`)
+        done.updated = updated.commit
+        // Made on top of the commit that was looked at, and of no other.
+        if ((await this.commitAt(git, signal, `${updated.commit}^1`)) !== tip) return { kind: 'moved' }
         tip = updated.commit
       }
       // Counted before the main folder is touched: what fails after the merge, or is stopped then,
@@ -1762,14 +2132,28 @@ export class Worktrees {
       await this.requireRepresentableNames(main, tip, signal)
       await this.requireRepresentableNames(main, head, signal)
       await this.requireRepresentableNames(main, null, signal)
+      // What the merge does to the files, and which of them are not as committed by now, is read before anything is done:
+      // they are looked at again once git was asked to make it.
+      const touched = await this.touchedBy(main, head, tip, signal)
+      const was = await this.notAsCommitted(main, touched.all, signal)
       const moved = await main.run(['merge', '--ff-only', '--no-stat', '--no-overwrite-ignore', tip], { signal, toTheEnd: true, timeoutMs: LONG_MS })
-      if (moved.code !== 0) {
-        const kept = keptFromMerge(moved.stderr)
-        if (kept.length > 0) return { kind: 'blocked', files: kept }
-        throw new GitFailed(['merge'], moved)
-      }
-      // The merge is made, and nothing is asked of git any more: whoever asked is told of it, and keeps what takes it back.
-      return { kind: 'merged', before: head, after: tip, target, files, commits }
+      // What git keeps, it names before it writes anything: nothing was touched then.
+      const kept = moved.code === 0 ? [] : keptFromMerge(moved.stderr)
+      if (kept.length > 0) return { kind: 'blocked', files: kept }
+      // From here on no stop is heard, and nothing is done but to look: whatever fails in it changes nothing of what git did.
+      // Where git ended badly, the commit that the main folder is at tells whether the merge was made all the same.
+      const now = moved.code === 0 ? tip : await main.read(['rev-parse', '--verify', 'HEAD^{commit}']).catch(() => null)
+      if (now !== tip && now !== head) throw new GitFailed(['merge'], moved)
+      const seen = await this.seenAfter(main, info.repo, touched, was, now === tip)
+      // The merge is made: whoever asked is told of it, and keeps what takes it back.
+      if (now === tip) return { kind: 'merged', before: head, after: tip, target, files, commits, ...seen }
+      // Git made none. Where it had changed files by then, or that cannot be told, it is said with them.
+      if (seen.left === undefined && seen.unchecked === undefined) throw new GitFailed(['merge'], moved)
+      return { kind: 'failed', detail: (moved.stderr.trim() || moved.stdout.trim()).slice(-1000), ...seen }
+    }).catch((err: unknown) => {
+      // A stop is told as that only where it kept git from being started, or ended a command that reads. So the main folder was not
+      // touched, and each step in the worktree was either not begun or carried to its end.
+      throw signal?.aborted && isStop(err) && (done.commit !== null || done.updated !== null) ? new MergeStopped(done) : err
     })
   }
 
@@ -1808,6 +2192,12 @@ export class Worktrees {
    * leave the merge where it is. What is changed in the main folder and not committed stays, and
    * stops the step where it is in the way. So does what git ignores there, which git would write
    * over, or delete. The worktree keeps its commits.
+   *
+   * Git cannot delete or write a file that another program has open. Where it only could not
+   * delete one, it warns, leaves the file, and ends as if all was done. Where it could not write
+   * one, it ends badly, after it has deleted and written others. So the files of the merge are
+   * looked at once more after the step, whatever git ended with (`seenAfter`), and those that
+   * are not as they should be are told with the outcome. Nothing is done to them here.
    */
   undo(repo: string, merged: { before: string; after: string; target: string }, signal?: AbortSignal): Promise<UndoOutcome> {
     return this.queued(repo, async () => {
@@ -1825,9 +2215,115 @@ export class Worktrees {
       if (others.length > 0) return { kind: 'inTheWay', files: others }
       if (links.length > 0) return { kind: 'linked', folders: links }
       await this.requireRepresentableNames(main, merged.before, signal)
-      const back = await main.run(['reset', '--keep', merged.before], { signal, timeoutMs: LONG_MS })
-      return back.code === 0 ? { kind: 'undone' } : { kind: 'blocked', detail: (back.stderr.trim() || back.stdout.trim()).slice(-1000) }
+      // What going back does to the files, and which of them are not as committed by now, is read before anything is done:
+      // they are looked at again once git was asked to go back.
+      const touched = await this.touchedBy(main, merged.after, merged.before, signal)
+      const was = await this.notAsCommitted(main, touched.all, signal)
+      // The one command here that writes. A stop keeps it from being started, and does not end it: half of the step back
+      // would be left in the main folder. Nothing after it is given the stop to hear.
+      const back = await main.run(['reset', '--keep', merged.before], { signal, toTheEnd: true, timeoutMs: LONG_MS })
+      const seen = await this.seenAfter(main, repo, touched, was, back.code === 0)
+      if (back.code !== 0) return { kind: 'blocked', detail: (back.stderr.trim() || back.stdout.trim()).slice(-1000), ...seen }
+      return { kind: 'undone', ...seen }
     })
+  }
+
+  /** What git does to the files as it goes from the commit `from` to the commit `to`: read from the two. Modules are no files of the main folder. */
+  private async touchedBy(git: GitAt, from: string, to: string, signal?: AbortSignal): Promise<Touched> {
+    const listed = await git.run([...COMPARED, from, to, '--'], { signal, apart: true })
+    if (listed.code !== 0) throw new GitFailed(['diff'], listed)
+    const touched: Touched = { all: new Set(), goes: [], stays: new Set() }
+    // For each: a colon and the two kinds, the two objects, and a letter. After that, the path.
+    const told = listed.stdout.split('\0')
+    for (let i = 1; i < told.length; i += 2) {
+      const [was, is] = told[i - 1].slice(1).split(' ')
+      if (was === MODULE || is === MODULE) continue
+      const name = told[i]
+      touched.all.add(name)
+      if (is === NOTHING) touched.goes.push(name)
+      else for (let at = name.toLowerCase(); at; at = aboveOf(at)) touched.stays.add(at)
+    }
+    return touched
+  }
+
+  /** The paths among some that are not as the last commit has them, each with the two letters that `git status` has for it. */
+  private async notAsCommitted(git: GitAt, among: ReadonlySet<string>, signal?: AbortSignal): Promise<Map<string, string>> {
+    const listed = await git.run(STATUS, { signal, only: (_entry, bytes) => among.has(bytes.subarray(3).toString('utf8')) })
+    if (listed.code !== 0) throw new GitFailed(STATUS, listed)
+    const found = new Map<string, string>()
+    for (const entry of listed.stdout.split('\0')) if (entry.length >= 4) found.set(entry.slice(3), entry.slice(0, 2))
+    return found
+  }
+
+  /**
+   * What is seen of the files that a step of the main folder touches (`touched`), once git was
+   * asked to make it: a merge, or the going back that takes one away. They are only looked at:
+   * nothing is done to any, and no stop is heard, as this belongs to the step that git has just
+   * made.
+   *
+   * Where git made the step (`done`), every file of it that git tells as changed, or as not its
+   * own, is not as the commit gone to has it. Nor is what that commit does not have and still
+   * lies there: git tells nothing of it where a rule ignores it, so that each such place is
+   * looked at. Not where that commit has something at the place, a file whose name differs in the
+   * case of its letters alone, or a folder: that is what lies there. Nor by a name that Windows
+   * reads in a way of its own, by which git wrote nothing (`core.protectNTFS`, which every
+   * command is given). Only what is plainly not there is taken for gone.
+   *
+   * Where git did not make it, it had touched nothing, or it ended half-way: the files that it
+   * tells of otherwise than before the step (`was`) are those that it had changed by then.
+   *
+   * Nothing is looked for behind a link, and nothing that git tells of behind one is told as a
+   * file of the step: it lies in another folder, and somebody who is told its name could delete
+   * it there. The folders on the way are asked now what they are, not as they were before the
+   * step. Where it cannot be looked, that is told instead of nothing (`unchecked`), in English
+   * for a model that asked for the step and in the language of the app for the person.
+   */
+  private async seenAfter(main: GitAt, repo: string, touched: Touched, was: ReadonlyMap<string, string>, done: boolean): Promise<UndoSeen> {
+    const left = new Set<string>()
+    let unchecked: Unlooked | undefined
+    const lying = lyingIn(repo)
+    let looks = 0
+    /** Each look holds everything else up. */
+    const pause = async (): Promise<void> => {
+      if (++looks % 200 === 0) await new Promise((resolve) => setImmediate(resolve))
+    }
+    /** What is said of a place on the way to a file that is no folder of the main folder, or cannot be told. */
+    const unseen = (at: string, what: Lying): void => {
+      const place = lineTold(at, 200)
+      unchecked ??=
+        what === 'unknown'
+          ? { said: `It cannot be told what ${place} is by now.`, told: ui('看不出 {0} 现在是什么。', place) }
+          : { said: `${place} is a link or the like by now, and the app does not look for files behind it.`, told: ui('{0} 现在是链接或类似的东西，应用不经过它去看里面的文件。', place) }
+    }
+    try {
+      for (const [name, letters] of await this.notAsCommitted(main, touched.all)) {
+        if (!done && was.get(name) === letters) continue
+        await pause()
+        const at = reachedOn(name, lying)
+        const what = at === name ? null : lying(at)
+        if (what === 'something' || what === 'unknown') unseen(at, what)
+        else left.add(name)
+      }
+    } catch (err) {
+      // In English for a model that asked for the step, and in the error's own words for the person, where it has some.
+      const words = (said: unknown): string => lineTold(said instanceof Error ? said.message : String(said), 400)
+      unchecked = { said: words(err), told: words(saidToPerson(err)) }
+    }
+    if (done) {
+      for (const name of touched.goes) {
+        if (left.has(name) || leadsOut(name) || touched.stays.has(name.toLowerCase())) continue
+        await pause()
+        const at = reachedOn(name, lying)
+        const what = lying(at)
+        if (what === 'nothing' || (at !== name && what === 'file')) continue
+        if (at === name && what !== 'unknown') left.add(name)
+        else unseen(at, what)
+      }
+    }
+    return {
+      ...(left.size > 0 ? { left: [...left].sort().map((name) => lineTold(name, 200)) } : {}),
+      ...(unchecked === undefined ? {} : { unchecked })
+    }
   }
 
   /**
@@ -2467,6 +2963,14 @@ export class Worktrees {
    * one that git knows is not the one that is found among what it keeps (`recordsAt`). What only
    * that tells of was not looked for there.
    *
+   * Where git cannot list its worktrees, it is asked by the path the app has, and can take that
+   * for no worktree of its own while it keeps one by another spelling of the same place: with the
+   * folders above it gone, it has only the letters to compare, and a repository that was opened
+   * by a short name or through a link is written otherwise there. So what git keeps is looked at
+   * once more then (`recordsAt`, which knows both spellings): the worktree is forgotten only where
+   * nothing of it is left. Git is not asked a second time by the other spelling: it would take
+   * away by a path that nobody chose.
+   *
    * Resolves with whether git does not know it any more.
    */
   private async forget(main: GitAt, folder: string, paths: readonly string[], signal?: AbortSignal, counted: readonly string[] | null = null): Promise<boolean> {
@@ -2488,8 +2992,13 @@ export class Worktrees {
     if ((await linkAmong(foldersTo(folder)).catch(() => true)) || (await lies(folder))) return false
     // By the path git knows it by, it is found where the folders above it are gone as well.
     const gone = await main.run(['worktree', 'remove', known?.[0].path ?? folder], { signal })
-    if (gone.code !== 0 && !(known === null && /is not a working tree/.test(gone.stderr))) throw new GitFailed(['worktree', 'remove'], gone)
-    return true
+    if (gone.code === 0) return true
+    if (!(known === null && /is not a working tree/.test(gone.stderr))) throw new GitFailed(['worktree', 'remove'], gone)
+    // Git knows none by this path. Whether it keeps one of this place all the same is read, not asked: where that cannot be read, nobody says that it is gone.
+    return records().then(
+      (left) => left.length === 0,
+      () => false
+    )
   }
 
   /**
@@ -2564,6 +3073,10 @@ export class Worktrees {
    * no more; nothing is committed. This is how a file is settled that holds no marks to edit
    * away, and it is done here, by the app's own git, so that no program the repository's
    * settings name is started on the way (a filter runs when a file is checked out or added).
+   *
+   * A stop (`signal`) is heard until git is started to write the file, or to delete it. From there
+   * on the file is settled to the end: one that is written and not given to git as the answer
+   * would look like one that somebody edited into its result.
    */
   resolve(info: WorktreeInfo, file: string, keep: MergeSide, signal?: AbortSignal): Promise<ResolveOutcome> {
     return this.queued(info.repo, async () => {
@@ -2605,10 +3118,10 @@ export class Worktrees {
       // Where a file lies above it, none is left to be deleted.
       if (what !== 'nothing' && !own && (what !== 'file' || (at !== named && has))) throw notAsItWas(named, what === 'folder' ? `${at}/` : at)
       if (has) {
-        await git.read(['checkout', keep === 'worktree' ? '--ours' : '--theirs', '--', spec], { signal, timeoutMs: LONG_MS })
-        await this.add(git, ['--', spec], { signal })
+        await git.read(['checkout', keep === 'worktree' ? '--ours' : '--theirs', '--', spec], { signal, toTheEnd: true, timeoutMs: LONG_MS })
+        await this.add(git, ['--', spec], {})
       } else {
-        await git.read(['rm', '-q', '-f', '--', spec], { signal, timeoutMs: LONG_MS })
+        await git.read(['rm', '-q', '-f', '--', spec], { signal, toTheEnd: true, timeoutMs: LONG_MS })
       }
       return { kind: 'settled', file: named, keep, deleted: !has }
     })

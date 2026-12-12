@@ -2,9 +2,8 @@
 // Only Electron and the model transport are stand-ins. The record and the HTTP body are the real ones.
 import assert from 'node:assert/strict'
 import { EventEmitter, once } from 'node:events'
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
+import { mkdir, writeFile } from 'node:fs/promises'
 import { registerHooks } from 'node:module'
-import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 import { forInterface } from '../src/main/interface-language.ts'
@@ -13,10 +12,10 @@ import { ChatRegistry } from '../src/main/plugin-chat.ts'
 import type { SessionEvent } from '../src/shared/types.ts'
 import { UI_LANGUAGES } from '../src/shared/ui-language.ts'
 import { currentUiLanguage } from '../src/shared/ui-text.ts'
+import { tempFolder } from './temp-folders.ts'
 
 test('turn preparation, plugin events, title requests and manual compaction keep the original language from page IPC', { timeout: 30_000 }, async (t) => {
-  const profile = await mkdtemp(path.join(os.tmpdir(), 'starbench-turn-'))
-  t.after(() => rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }))
+  const profile = await tempFolder('starbench-turn-', t)
   const workspace = path.join(profile, 'work')
   await mkdir(workspace)
   await writeFile(path.join(profile, 'settings.json'), JSON.stringify({
@@ -36,7 +35,7 @@ test('turn preparation, plugin events, title requests and manual compaction keep
   const app = { isPackaged: false, on: noop, setPath: noop, getPath: () => profile, getAppPath: () => profile,
     getVersion: () => '0.1.0', whenReady: () => Promise.resolve(), requestSingleInstanceLock: () => true }
   class BrowserWindow extends EventEmitter {
-    webContents = { on: noop, setWindowOpenHandler: noop, session: { setPermissionRequestHandler: noop },
+    webContents = { on: noop, setWindowOpenHandler: noop, session: { setPermissionRequestHandler: noop, setPermissionCheckHandler: noop },
       send: (channel: string, payload?: SessionEvent) => {
         if (channel === 'agent:event' && payload?.event.type === 'titled') page.emit('titled', payload)
         if (channel === 'agent:event' && payload?.event.type === 'error') page.emit('error', new Error(payload.event.message))

@@ -1,17 +1,16 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
-import os from 'node:os'
+import { realpath, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { test } from 'node:test'
 import type { TestContext } from 'node:test'
 import { registerBuiltinTools, ToolRegistry } from '../src/main/tools.ts'
 import { estimateTokens } from '../src/shared/stats.ts'
 import { isWhole } from '../src/shared/well-formed.ts'
+import { tempFolder } from './temp-folders.ts'
 
 /** Reads a real workspace file through the same registry as the agent. */
 async function reader(t: TestContext, contents: string | Buffer) {
-  const workspace = await realpath(await mkdtemp(path.join(os.tmpdir(), 'starbench-read-')))
-  t.after(() => rm(workspace, { recursive: true, force: true }))
+  const workspace = await realpath(await tempFolder('starbench-read-', t))
   await writeFile(path.join(workspace, 'file.txt'), contents)
   const tools = new ToolRegistry()
   registerBuiltinTools(tools)
@@ -93,4 +92,18 @@ test('the shorter EOF marker lets the last complete line fit at the character bo
   const output = await read({ limit: 2 })
   assert.equal(output, `1\t${first}\n2\tx\n[EOF]`)
   assert.equal(output.length, 30_000)
+})
+
+test('a file in UTF-16 is paged by its words as they read, and a cut line keeps every character whole (D23)', async (t) => {
+  // A line too long for one result, of characters that each take two UTF-16 units, through the tool itself.
+  const line = `a${'\u{1F600}'.repeat(40_000)}`
+  const read = await reader(t, Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(`${line}\nnext\n`, 'utf16le')]))
+  const page = await read()
+  assert.ok(page.startsWith('[This file is UTF-16 text, not UTF-8'), 'it says first what the file is')
+  assert.ok(isWhole(page), 'no character is cut in two')
+  const shown = /^1\t(.*)$/m.exec(page)?.[1] ?? ''
+  // The note counts what was shown, and points to nothing the model did not see.
+  assert.match(page, new RegExp(`Line 1 of 2 is partial: ${shown.length} of ${line.length} characters shown`))
+  assert.match(page, /Continue read_file with offset=2 for later lines\./)
+  assert.equal(await read({ offset: 2 }), '[This file is UTF-16 text, not UTF-8: it is shown as it reads. Do not change it with edit_file, and do not write it back with write_file from what is shown here: write_file writes UTF-8, so the file would no longer be the same file.]\n2\tnext\n[EOF]')
 })

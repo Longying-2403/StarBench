@@ -1,4 +1,5 @@
-// Some diagnostics were originally English. Their default presentation stays verbatim.
+// Some diagnostics were originally English. Their default presentation stays verbatim: code, tools,
+// models, logs and files get it. For a person who reads 简体中文, simplified.ts can give one its words.
 export const diagnostics = [
   ['对话没有保存', '對話沒有儲存', 'Conversation changes have not been saved'],
   ['这些对话的最新消息还没有保存：{0}。下次保存时会再写一次。关闭应用前，请先复制需要保留的消息。', '這些對話的最新訊息還沒有儲存：{0}。下次儲存時會再寫一次。關閉應用程式前，請先複製需要保留的訊息。', 'The latest messages in these conversations have not been saved: {0}. The next save will try again. Before closing the app, copy any messages you want to keep.'],
@@ -46,7 +47,6 @@ export const diagnostics = [
   ["This is not one of the kinds of notes.", "不支援這個記憶類型。", "This is not one of the kinds of notes."],
   ["A note of a workspace needs its folder.", "工作區記憶需要指定工作資料夾。", "A note of a workspace needs its folder."],
   ["{0} must be an object whose values are strings", "{0} 必須是物件，而且每個值都必須是字串", "{0} must be an object whose values are strings"],
-  ["Not valid JSON: {0}", "JSON 格式無效：{0}", "Not valid JSON: {0}"],
   ["The configuration must be an object with an \"mcpServers\" object", "設定必須是含有 \"mcpServers\" 物件的物件", "The configuration must be an object with an \"mcpServers\" object"],
   ["Server names must not be empty", "伺服器名稱不能留白", "Server names must not be empty"],
   ["{0} must be an object", "{0} 必須是物件", "{0} must be an object"],

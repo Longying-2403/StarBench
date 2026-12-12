@@ -5,19 +5,18 @@
 // as if the app had just been started, and a data folder of its own.
 // Run with: node --test test/kept-settings.test.ts
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, promises, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, promises, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { registerHooks } from 'node:module'
-import os from 'node:os'
 import path from 'node:path'
-import { after, afterEach, test } from 'node:test'
+import { afterEach, test } from 'node:test'
 import { startAttempt } from '../src/main/chatgpt/login.ts'
 import { FILE_WAITS } from '../src/main/json-file.ts'
 import { NOT_SAVED, SESSION_BROKEN, SESSION_HELD, notKept, notRead, notSaved } from '../src/shared/own-files.ts'
 import { startFakeChatGpt } from './fake-chatgpt.ts'
 import { hold, onlyWindows, watchWrites } from './kept-hold.ts'
+import { tempFolderSync } from './temp-folders.ts'
 
-const base = mkdtempSync(path.join(os.tmpdir(), 'starbench-kept-'))
-after(() => rmSync(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }))
+const base = tempFolderSync('starbench-kept-')
 
 let userData = base
 Object.assign(globalThis, { keptSettingsTest: () => userData })
@@ -25,7 +24,8 @@ const electron = `
 export const app = { getPath: () => globalThis.keptSettingsTest() }
 export const safeStorage = {
   isAsyncEncryptionAvailable: async () => true,
-  encryptStringAsync: async (text) => Buffer.from(text),
+  // A test can have the sealing of a key take as long as it likes, as the system can.
+  encryptStringAsync: async (text) => (await globalThis.keptSettingsSealing?.(), Buffer.from(text)),
   decryptStringAsync: async (bytes) => ({ result: Buffer.from(bytes).toString('utf8'), shouldReEncrypt: false })
 }`
 registerHooks({
@@ -645,4 +645,106 @@ test('a conversation that could not be deleted is saved as ever, and one that wa
   await store.deleteSession('one')
   await store.saveSession(session)
   assert.equal(await store.loadSession('one'), null)
+})
+
+test('a message goes to the model of the conversation that was just opened, though the switch to it still waits its turn', async () => {
+  const profile = new Profile()
+  profile.write()
+  const store = await profile.start()
+  assert.equal((await store.getConnection())?.provider, 'two')
+  // A change that takes its time: a key is sealed, which the system does when it gets to it.
+  let sealed = (): void => {}
+  Object.assign(globalThis, { keptSettingsSealing: () => new Promise<void>((resolve) => (sealed = resolve)) })
+  try {
+    const saving = store.saveProvider({ id: 'two', name: 'Service two', kind: 'openai-chat', baseURL: 'https://two.example/v1', model: 'two-model', apiKey: 'another key' })
+    // Meanwhile a conversation is opened, which asks for its own model, and a message is sent in it at once.
+    const resumed = store.resumeModel({ provider: 'one', model: 'of the conversation' })
+    const asked = store.getConnection()
+    // One that is asked for by its id is that one whatever is in use, and waits for nothing.
+    assert.equal((await store.getConnection('two'))?.provider, 'two')
+    assert.equal(await Promise.race([asked.then(() => 'answered'), sleep(200).then(() => 'waited for')]), 'waited for', 'not answered with the model of the conversation before it')
+    sealed()
+    const connection = await asked
+    assert.deepEqual([connection?.provider, connection?.model], ['one', 'of the conversation'])
+    await Promise.all([saving, resumed])
+    // A new chat is given the one picked last, in its turn as well.
+    const back = store.resumeModel(null)
+    assert.equal((await store.getConnection())?.provider, 'two')
+    await back
+    // A change that is refused holds nothing up for good, and the model in use stays.
+    await assert.rejects(store.resumeModel({ provider: 'gone', model: 'x' }))
+    assert.equal((await store.getConnection())?.provider, 'two')
+  } finally {
+    Object.assign(globalThis, { keptSettingsSealing: undefined })
+    sealed()
+  }
+})
+
+test('a conversation is deleted though another program holds a file it kept, and what is left can be deleted later', onlyWindows, async () => {
+  const profile = new Profile()
+  profile.write()
+  const file = profile.session('one')
+  const pictures = path.join(profile.dir, 'attachments', 'one')
+  mkdirSync(pictures, { recursive: true })
+  const picture = path.join(pictures, `${'a'.repeat(64)}.png`)
+  writeFileSync(picture, 'a picture')
+  writeFileSync(path.join(pictures, `${'b'.repeat(64)}.pdf`), 'a document')
+  const store = await profile.start()
+  assert.equal(await store.hasSessionFile('one'), true)
+  // Opened from the conversation in another program, which holds it.
+  const free = hold(picture)
+  try {
+    assert.equal(await store.deleteSession('one'), false, 'deleted, with something of it left')
+    assert.equal(existsSync(file), false)
+    assert.equal(await store.loadSession('one'), null)
+    assert.equal(await store.hasSessionFile('one'), false)
+    assert.ok(existsSync(picture), 'the file that is held is still there')
+    await assert.rejects(store.dropSessionPictures('one'))
+  } finally {
+    free()
+  }
+  await store.dropSessionPictures('one')
+  assert.equal(existsSync(pictures), false)
+  // Nothing there any more is no failure, and a conversation that kept no such files leaves nothing.
+  await store.dropSessionPictures('one')
+  profile.session('two')
+  assert.equal(await store.deleteSession('two'), true)
+  // What is no id of a conversation names no file to look for, or to delete.
+  for (const none of ['..\\two', '../two', 'a/b', '']) {
+    await assert.rejects(store.hasSessionFile(none))
+    await assert.rejects(store.dropSessionPictures(none))
+  }
+})
+
+/** Waits until something holds, for up to `ms`; whether it does is for the test to say. */
+async function within(ms: number, holds: () => boolean): Promise<boolean> {
+  for (const end = Date.now() + ms; !holds() && Date.now() < end; ) await sleep(20)
+  return holds()
+}
+
+test('settings that are gone for a moment as the app starts are shown once they are back, and nothing is written meanwhile (D16)', async () => {
+  const profile = new Profile()
+  const store = await profile.start()
+  store.tellOfFiles({ broken: () => {}, missing: () => {}, listable: () => {}, read: () => profile.told.push('read') })
+  assert.deepEqual((await store.getSettings()).trustedFolders, [], 'what a first start has')
+  assert.throws(() => profile.read(), { code: 'ENOENT' }, 'nothing is written for that')
+  // Another program writes the file anew a moment later.
+  profile.write()
+  assert.ok(await within(5000, () => profile.told.includes('read')), 'the page is told to ask again')
+  const later = await store.getSettings()
+  assert.equal(later.theme, 'dark')
+  assert.deepEqual(names(later.trustedFolders), ['kept'])
+  assert.deepEqual(profile.read(), profile.chosen(), 'the file is as the other program wrote it')
+  await sleep(700)
+  assert.deepEqual(profile.told, ['read'], 'told once, and the file is no longer looked for')
+})
+
+test('at a real first start, once something is chosen and written, the file is no longer looked for (D16)', async () => {
+  const profile = new Profile()
+  const store = await profile.start()
+  store.tellOfFiles({ broken: () => {}, missing: () => {}, listable: () => {}, read: () => profile.told.push('read') })
+  await store.getSettings()
+  await store.setTheme('dark')
+  assert.equal(await within(1700, () => profile.told.length > 0), false, 'nobody is told to ask again')
+  assert.equal(profile.read().theme, 'dark')
 })

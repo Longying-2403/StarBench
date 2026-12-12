@@ -17,7 +17,7 @@ import { foldersTo, linkAmong, withGitSetting } from './git.ts'
 import type { Link } from './git.ts'
 import { LOOKED_AT_BYTES, notTextKind, notTextResult } from './not-text.ts'
 import { PATH_ONLY, system32, windowsPowerShell } from './program-path.ts'
-import { readFilePage } from './read-file.ts'
+import { readFilePage, utf16Text } from './read-file.ts'
 import { writeWorkspaceFile } from './workspace-write.ts'
 import { NotFollowed, NotWhole, asWritten, follow, leadsThere, leadsTo, within } from './real-path.ts'
 
@@ -360,18 +360,21 @@ const UTF8_ONLY = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
 /**
  * What a file of the workspace says. `utf8` is false where the file is not UTF-8 throughout (GBK,
  * Big5 or UTF-16, say): `text` then has U+FFFD for each piece that could not be read, and nothing
- * is to be written back from it.
+ * is to be written back from it. A file in UTF-16 that says so by its mark is read as it reads
+ * (`utf16`, D23); it is no UTF-8 file all the same, and nothing is written back from it either.
  */
-async function readTextFile(full: string): Promise<{ text: string; utf8: boolean }> {
+async function readTextFile(full: string): Promise<{ text: string; utf8: boolean; utf16: boolean }> {
   const stat = await fs.stat(full)
   if (stat.size > MAX_FILE_BYTES) {
     throw new Error(`File is too large to read (${stat.size} bytes, limit ${MAX_FILE_BYTES})`)
   }
   const bytes = await fs.readFile(full)
+  const utf16 = utf16Text(bytes)
+  if (utf16 !== null) return { text: utf16, utf8: false, utf16: true }
   try {
-    return { text: UTF8_ONLY.decode(bytes), utf8: true }
+    return { text: UTF8_ONLY.decode(bytes), utf8: true, utf16: false }
   } catch {
-    return { text: bytes.toString('utf8'), utf8: false }
+    return { text: bytes.toString('utf8'), utf8: false, utf16: false }
   }
 }
 
@@ -598,10 +601,10 @@ const BUILTIN_TOOLS: Record<string, Omit<ToolSpec, 'name'>> = {
       // A PDF, a Word file, an archive or a picture comes back as what it is, and none of its bytes (GitHub issue #5).
       const kind = notTextKind(await headOf(full))
       if (kind) throw new Error(notTextResult(str(args, 'path'), kind, ctx.commandsRun !== false))
-      const { text, utf8 } = await readTextFile(full)
+      const { text, utf8, utf16 } = await readTextFile(full)
       const offset = Math.max(1, Math.trunc(Number(args.offset) || 1))
       const limit = Math.max(1, Math.trunc(Number(args.limit) || 2000))
-      return readFilePage(text, utf8, offset, limit, MAX_OUTPUT_CHARS, ctx.resultTokens)
+      return readFilePage(text, utf16 ? 'utf-16' : utf8, offset, limit, MAX_OUTPUT_CHARS, ctx.resultTokens)
     }
   },
 

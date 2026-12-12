@@ -71,6 +71,7 @@ import path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { folderKey } from '../shared/folders.ts'
 import { cutAt } from '../shared/well-formed.ts'
+import { oldGitForWindows } from '../shared/git-version.ts'
 import { GIT_MISSING, worktreeOfFolder } from '../shared/worktree.ts'
 import { decodeOutput } from './decode.ts'
 import { OddFolder, addFolders, astray, foldersTold, leadsOut, lookAtFolders, lookForLinks, lookInto, recordedBy, recordedIn, writtenWhole } from './git-folder.ts'
@@ -807,6 +808,8 @@ export class Git {
   private plain = new Map<string, { found: string; folders: readonly string[]; odd: string | null }>()
   /** The repositories that kept changing for a whole while, each with until when none is waited for so long again (`patience`). */
   private restless = new Map<string, number>()
+  /** Whether each program is a Git for Windows that is too old, and which (`outdated`). */
+  private old = new Map<string, Promise<string | null>>()
 
   constructor(opts: GitOptions) {
     this.opts = opts
@@ -819,6 +822,28 @@ export class Git {
   /** The program, by its full path; null when PATH has none. */
   program(): string | null {
     return gitProgram(this.opts.env ?? process.env, this.opts.platform ?? process.platform)
+  }
+
+  /**
+   * The version of the git that would be run, where it is a Git for Windows with the security
+   * problems told of in November 2026 (shared/git-version.ts), as it names itself; null for any
+   * other, where there is no git, and where it does not say. It is asked for its version in the
+   * app's own empty folder, as it is for what it knows (`knownTo`): no repository is gone by,
+   * and none has to be allowed for this. Each program is asked once.
+   */
+  outdated(): Promise<string | null> {
+    if (!this.windows) return Promise.resolve(null)
+    const program = this.program()
+    if (!program) return Promise.resolve(null)
+    let asked = this.old.get(program)
+    if (!asked) {
+      asked = this.startNowhere(program, ['version']).then(
+        (said) => (said.code === 0 ? oldGitForWindows(said.stdout) : null),
+        () => null
+      )
+      this.old.set(program, asked)
+    }
+    return asked
   }
 
   /**

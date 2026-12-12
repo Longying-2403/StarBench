@@ -21,6 +21,7 @@ import { fetchModelInfo, fetchPlanModelInfo, listModels, listPlanModels } from '
 import { DocumentsRefused, ImagesRefused, carriesDocuments, carriesImages, imageUrl, pdfUrl, refusesDocuments, refusesImages, userDocuments, userImages } from './attachments.ts'
 import { refusesEffort } from './effort.ts'
 import { newReply, replayOf, userText, withSearchNote, withToolResults } from './history.ts'
+import { openaiClient } from './sdk-clients.ts'
 import { ProviderFailure, ServiceError, stopReason } from './types.ts'
 import type { Connection, ModelReply, ModelRequest, ProviderAdapter } from './types.ts'
 import { WebLog, responsesActivity } from './web-search.ts'
@@ -179,8 +180,7 @@ function tierRefused(err: unknown): boolean {
 }
 
 function clientFor({ connection, once }: Pick<ModelRequest, 'connection' | 'once'>): OpenAI {
-  return new OpenAI({
-    fetchOptions: { redirect: 'manual' },
+  return openaiClient({
     apiKey: connection.apiKey,
     baseURL: connection.baseURL,
     // An error of plan usage means stop; trying again by itself is exactly what must not happen.

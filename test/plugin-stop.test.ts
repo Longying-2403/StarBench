@@ -4,8 +4,7 @@
 // (main/kernel.ts).
 
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
-import os from 'node:os'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { test } from 'node:test'
 import type { TestContext } from 'node:test'
@@ -21,6 +20,7 @@ import type { ExchangeDraft } from '../src/main/trace.ts'
 import { Uncaught } from '../src/main/uncaught.ts'
 import type { PluginInfo } from '../src/shared/types.ts'
 import { WAITED_MS, until } from './waiting.ts'
+import { tempFolder } from './temp-folders.ts'
 
 /** What the plugins here reach by name: where they write down what they do, whose code is running, and gates they wait at until the test opens them. */
 interface Shared {
@@ -42,7 +42,7 @@ async function setup(
   plugins: Record<string, string>,
   { waits, enabled = [], tellFails = false }: { waits?: PluginManagerOptions['waits']; enabled?: string[]; /** Telling the page fails, as where it is gone. */ tellFails?: boolean } = {}
 ) {
-  const base = await mkdtemp(path.join(os.tmpdir(), 'starbench-stop-'))
+  const base = await tempFolder('starbench-stop-')
   for (const [id, code] of Object.entries(plugins)) {
     await mkdir(path.join(base, 'plugins', id), { recursive: true })
     await writeFile(path.join(base, 'plugins', id, 'package.json'), JSON.stringify({ name: id, version: '1.0.0', type: 'module' }))

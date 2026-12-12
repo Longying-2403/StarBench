@@ -41,6 +41,7 @@ import {
 import type { MemoryHistorySetting } from '../shared/memory-history.ts'
 import type {
   MemoryChange,
+  MemoryCommand,
   MemoryEntry,
   MemoryEvent,
   MemoryInput,
@@ -54,11 +55,13 @@ import type {
   MemoryUse,
   ProviderMemoryMode
 } from '../shared/memory.ts'
-import { noteHeldText, NOTE_MOVE_ERRORS, notSaved } from '../shared/own-files.ts'
+import { noteHeldText, noteNotKeptBackText, NOTE_MOVE_ERRORS, notSaved } from '../shared/own-files.ts'
 import { ui } from '../shared/ui-text.ts'
 import type { TurnOptions } from './agent.ts'
 import { KeptFile, isHeld, look, lookAtJson, writeJson, writeTextFile } from './json-file.ts'
 import type { KeptFileTold } from './json-file.ts'
+import { Tightenings } from './memory-tightened.ts'
+import type { TightenedNotes } from './memory-tightened.ts'
 import type { SkillStore } from './skills.ts'
 import { ToolRegistry } from './tools.ts'
 import type { CallContext, ToolSpec } from './tools.ts'
@@ -82,6 +85,8 @@ export interface MemoryServiceOptions {
   emit(event: MemoryEvent): void
   /** The clock, for tests. */
   now?: () => number
+  /** How many notes that were made private are kept by name (memory-tightened.ts); for tests. */
+  tightenedMax?: number
 }
 
 /** The model a turn talks to, as far as the memory needs to know it. */
@@ -94,12 +99,16 @@ export interface MemoryTurn {
   /** How many tokens the model's context holds, where that is known. */
   window?: number
   /**
-   * The person picked one of the memory's own commands for this message (/memory-add, /memory-edit,
-   * /memory-del): what the model keeps, changes or removes in this turn is what they asked for.
+   * The command of the memory's own that the person picked for this message, where they picked
+   * one. What the model does to the notes in such a turn is what they asked for, as far as the
+   * command goes. /memory only looks: the model is given nothing to change a note with. With the
+   * others it need not ask before it changes or removes a note the person wrote, as it stood when
+   * the message was sent; and what it keeps holds everywhere at once with /memory-add and
+   * /memory-edit, the two that are for keeping something.
    */
-  command?: boolean
-  /** Mark the current turn before a note reaches a model request or a stored tool result. */
-  onMemoryRead?(visibility: 'shared' | 'local'): void
+  command?: MemoryCommand
+  /** Mark the current turn before a note reaches a model request or a stored tool result. `ids` are the notes that reach it. */
+  onMemoryRead?(visibility: 'shared' | 'local', ids: readonly string[]): void
 }
 
 /** The model a list is drawn up for on the page. */
@@ -132,6 +141,9 @@ interface Notes {
   entries: MemoryEntry[]
   unread: string[]
 }
+
+/** What a model is told of a note that it cannot make private just now: that could not be written down (memory-tightened.ts). */
+const NOT_KEPT_BACK = 'The note was not changed: what the app keeps of the notes that were made private cannot be read right now; another program may be holding its file. Try again later.'
 
 /** What a model is told of a note that cannot be read for now. */
 const cannotRead = (id: string): Error => new Error(`Note #${id} is there, but its file cannot be read right now: another program may be holding it. Try again later.`)
@@ -169,6 +181,8 @@ export class MemoryService {
   /** Off until it is known what the person chose. */
   private settings: MemorySettings = { ...MEMORY_DEFAULTS, enabled: false, providers: {} }
   private readonly file: KeptFile
+  /** Which notes could be shared once and are kept to this computer now (memory-tightened.ts). */
+  private readonly tightenings: Tightenings
   private removeCommands: (() => void) | undefined
   private done = new Map<string, Done>()
   /** A destination we created but could not roll back, e.g. while both files were locked. */
@@ -181,6 +195,12 @@ export class MemoryService {
 
   constructor(opts: MemoryServiceOptions) {
     this.opts = opts
+    this.tightenings = new Tightenings({
+      file: path.join(opts.dir, 'tightened.json'),
+      now: () => this.now(),
+      unwritten: () => this.anyKeptBack(),
+      ...(opts.tightenedMax === undefined ? {} : { max: opts.tightenedMax })
+    })
     this.file = new KeptFile(path.join(opts.dir, 'settings.json'), {
       ...opts.kept,
       initial: () => firstSettings(opts.dir),
@@ -199,6 +219,27 @@ export class MemoryService {
 
   get folder(): string {
     return this.opts.dir
+  }
+
+  /** The notes that were kept to this computer after turns may have read them; 'unknown' while that cannot be told. */
+  tightened(): Promise<TightenedNotes | 'unknown'> {
+    return this.tightenings.told()
+  }
+
+  /**
+   * Whether a note is kept to this computer now, everywhere or in the folder of any workspace, or
+   * one cannot be read for now, which may be such a one. Asked where nothing is written down yet
+   * of the notes that were kept back (memory-tightened.ts): one of these may have been shared before.
+   */
+  private async anyKeptBack(): Promise<boolean> {
+    const folders: [dir: string, scope: MemoryScope][] = [[this.globalDir(), 'global']]
+    const root = path.join(this.opts.dir, 'workspaces')
+    for (const dir of await this.listDir(root)) if (dir.isDirectory()) folders.push([path.join(root, dir.name), 'workspace'])
+    for (const [dir, scope] of folders) {
+      const notes = await this.readNotes(dir, scope)
+      if (notes.unread.length > 0 || notes.entries.some((entry) => entry.localOnly)) return true
+    }
+    return false
   }
 
   private now(): number {
@@ -359,7 +400,27 @@ export class MemoryService {
     return current ? writeEntryFile(current) : null
   }
 
+  /**
+   * Puts a note in the place of what it was. Where it could be shared and is kept to this computer
+   * from now on, that is written down first (memory-tightened.ts): turns that read it while it
+   * could be shared count by that. Where it cannot be written down, the note stays as it is. Where
+   * it is written down and the note cannot be changed after all, it stays written down: nobody can
+   * tell then how far the change got. The turns that read the note count for longer than they may
+   * have to then, until the note is let be shared again.
+   */
   private async replace(before: MemoryEntry, after: MemoryEntry, audience: keyof typeof NOTE_MOVE_ERRORS = 'page'): Promise<void> {
+    if (!before.localOnly && after.localOnly === true) {
+      await this.tightenings.note(after.id).catch((err: unknown) => {
+        console.error('[memory] a note was not made private, as that could not be written down:', err instanceof Error ? err.message : err)
+        throw new Error(audience === 'model' ? NOT_KEPT_BACK : noteNotKeptBackText())
+      })
+    }
+    await this.replaceNow(before, after, audience)
+    // Shared again: nothing of it has to be kept back any more.
+    if (before.localOnly && !after.localOnly) await this.tightenings.lift(after.id)
+  }
+
+  private async replaceNow(before: MemoryEntry, after: MemoryEntry, audience: keyof typeof NOTE_MOVE_ERRORS): Promise<void> {
     const source = this.fileOf(before)
     const target = this.fileOf(after)
     if (folderKey(source, this.opts.windows) === folderKey(target, this.opts.windows)) return this.write(after)
@@ -410,18 +471,22 @@ export class MemoryService {
   }
 
   /** History follows the settings we could read, even if preparing the notes themselves failed. */
-  async forRequest(turn: MemoryTurn, base: TurnTools, plain = false): Promise<{ tools: TurnTools; prompt?: string; memoryHistory: MemoryHistorySetting }> {
+  async forRequest(
+    turn: MemoryTurn, base: TurnTools, plain = false
+  ): Promise<{ tools: TurnTools; prompt?: string; memoryHistory: MemoryHistorySetting; memoryTightened: TightenedNotes | 'unknown' }> {
+    // Whatever becomes of the notes for this turn: earlier turns read theirs, and count by this.
+    const memoryTightened = await this.tightened()
     try {
       if (plain) await this.init()
       else {
         const prepared = await this.forTurn(turn, base)
-        return { ...prepared, memoryHistory: this.historySetting(turn.provider.id) }
+        return { ...prepared, memoryHistory: this.historySetting(turn.provider.id), memoryTightened }
       }
     } catch (err) {
       console.error('[memory] left out of this request:', err instanceof Error ? err.message : err)
-      if (plain) return { tools: base, memoryHistory: 'unknown' }
+      if (plain) return { tools: base, memoryHistory: 'unknown', memoryTightened }
     }
-    return { tools: base, memoryHistory: this.historySetting(turn.provider.id) }
+    return { tools: base, memoryHistory: this.historySetting(turn.provider.id), memoryTightened }
   }
 
   /**
@@ -446,13 +511,16 @@ export class MemoryService {
     const prompt = memoryPrompt(shown, { mode, local: turn.provider.local, limit: listLimit(this.settings.budget, turn.window, turn.provider.local) })
     if (prompt.listed.length) {
       const local = shown.some((entry) => entry.localOnly && prompt.listed.includes(entry.id))
-      turn.onMemoryRead?.(local ? 'local' : 'shared')
+      turn.onMemoryRead?.(local ? 'local' : 'shared', prompt.listed)
     }
     // The notes the person wrote or changed on the page: theirs, which a model asks before it changes
     // or removes. One that cannot be read now may be theirs, and may be there to change in a moment.
-    // A memory command authorizes the version present when the person sent it.
-    const requested = turn.command ? new Map(notes.map((entry) => [entry.id, entry])) : undefined
-    return { ...(prompt.text ? { prompt: prompt.text } : {}), tools: this.toolsFor({ ...turn, requested }, mode, base) }
+    // A memory command authorizes the version present when the person sent it. The one that only
+    // looks does not: the person asked for nothing to be changed, so the model is given nothing to
+    // change a note with, whatever a file, a page or a note it reads meanwhile tells it to do.
+    const looks = turn.command === 'memory'
+    const requested = turn.command && !looks ? new Map(notes.map((entry) => [entry.id, entry])) : undefined
+    return { ...(prompt.text ? { prompt: prompt.text } : {}), tools: this.toolsFor({ ...turn, requested }, looks ? 'ro' : mode, base) }
   }
 
   /** Forgets what was kept of a conversation that was deleted. */
@@ -603,8 +671,10 @@ export class MemoryService {
       const now = this.now()
       // A global note a model keeps or changes holds where it was kept until the person lets it
       // hold everywhere: a file or a page it read may have asked for it. Kept at the person's
-      // own asking, with a command of the memory's, it holds everywhere at once.
-      const waits = scope === 'global' && !turn.command ? { pending: true, origin: turn.workspace } : {}
+      // own asking, with the command that keeps a note or the one that changes one, it holds
+      // everywhere at once. Not with the command that removes notes: nothing was to be kept then.
+      const asked = turn.command === 'memory-add' || turn.command === 'memory-edit'
+      const waits = scope === 'global' && !asked ? { pending: true, origin: turn.workspace } : {}
       const where = (entry: { pending?: boolean }): string => (entry.pending ? 'global once the user confirms it; until then only in this workspace' : scope)
       if (before) {
         const after: MemoryEntry = {
@@ -672,7 +742,7 @@ export class MemoryService {
     const { entries: visible, unread } = await this.visibleTo(turn)
     const id = memoryIdOf(args.name)
     const describe = (entry: MemoryEntry): string => {
-      turn.onMemoryRead?.(entry.localOnly ? 'local' : 'shared')
+      turn.onMemoryRead?.(entry.localOnly ? 'local' : 'shared', [entry.id])
       return [
         `#${entry.id} [${entry.kind}] (${entry.scope === 'global' ? 'holds everywhere' : 'this workspace'}), saved ${dayOf(entry.created)}${entry.updated !== entry.created ? `, changed ${dayOf(entry.updated)}` : ''}`,
         entry.text,

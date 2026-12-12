@@ -1,9 +1,8 @@
 // The three ways of talking to a model service, each against a fake server that speaks its format.
 import assert from 'node:assert/strict'
-import { mkdtemp, writeFile } from 'node:fs/promises'
+import { writeFile } from 'node:fs/promises'
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
-import os from 'node:os'
 import path from 'node:path'
 import { after, test } from 'node:test'
 import { runTurn } from '../src/main/agent.ts'
@@ -21,6 +20,7 @@ import type { StepMeasure } from '../src/shared/stats.ts'
 import { routesByConversation, usualEfforts } from '../src/shared/types.ts'
 import type { AgentEvent, ChatMessage, ProviderKind } from '../src/shared/types.ts'
 import { keptReply } from './kept-reply.ts'
+import { tempFolder } from './temp-folders.ts'
 
 interface Seen {
   method: string
@@ -72,7 +72,7 @@ const connection = (kind: ProviderKind, baseURL: string, extra: Partial<Connecti
  * request's measure is put there. `more` is whatever else the turn is to be told.
  */
 async function turn(conn: Connection, messages: ChatMessage[], measured?: StepMeasure[], more: Partial<TurnOptions> = {}) {
-  const workspace = await mkdtemp(path.join(os.tmpdir(), 'starbench-providers-'))
+  const workspace = await tempFolder('starbench-providers-')
   await writeFile(path.join(workspace, 'a.txt'), 'hello from the file')
   const tools = new ToolRegistry()
   registerBuiltinTools(tools)
@@ -679,7 +679,7 @@ test('a reply that is stopped while it streams keeps its text and thinking, and 
   }
   /** Runs one turn; with `stop`, it is stopped a moment after the first piece of the reply was shown, when all the server wrote has arrived. */
   const run = async (baseURL: string, messages: ChatMessage[], stop: boolean) => {
-    const workspace = await mkdtemp(path.join(os.tmpdir(), 'starbench-stop-'))
+    const workspace = await tempFolder('starbench-stop-')
     const tools = new ToolRegistry()
     registerBuiltinTools(tools)
     const controller = new AbortController()

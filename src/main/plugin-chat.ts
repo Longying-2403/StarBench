@@ -62,6 +62,16 @@ export class ChatRegistry {
   private port: ChatPort | undefined
   /** When each plugin wrote into each conversation within the last minute, by `plugin\nconversation`. */
   private written = new Map<string, number[]>()
+  private readonly failed: ((owner: string, err: unknown) => void) | undefined
+
+  /**
+   * `failed` is told of a listener that threw, or whose promise was rejected, and of the plugin it
+   * is of. Such a failure is that plugin's: it is caught here only so that the others still hear.
+   * With nobody to tell, it is written to the console.
+   */
+  constructor(failed?: (owner: string, err: unknown) => void) {
+    this.failed = failed
+  }
 
   /** Tells the registry where conversations are. Until it has been told, a plugin's message is refused. */
   connect(port: ChatPort): void {
@@ -85,7 +95,10 @@ export class ChatRegistry {
    */
   emit(event: ChatEvent): void {
     for (const { see, owner } of [...this.observers]) {
-      const failed = (err: unknown): void => console.error(`[chat] ${owner} failed: ${err instanceof Error ? err.message : String(err)}`)
+      const failed = (err: unknown): void => {
+        if (this.failed) this.failed(owner, err)
+        else console.error(`[chat] ${owner} failed: ${err instanceof Error ? err.message : String(err)}`)
+      }
       try {
         const result = see(structuredClone(event))
         if (result && typeof (result as Promise<void>).then === 'function') (result as Promise<void>).then(undefined, failed)

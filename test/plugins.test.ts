@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict'
-import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
-import os from 'node:os'
+import { cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { test } from 'node:test'
 import { forInterface, installInterfaceLanguage, setInterfaceLanguage } from '../src/main/interface-language.ts'
@@ -9,11 +8,12 @@ import { ChatRegistry } from '../src/main/plugin-chat.ts'
 import { PluginManager } from '../src/main/plugins.ts'
 import { ToolRegistry, registerBuiltinTools } from '../src/main/tools.ts'
 import { noteHeldText } from '../src/shared/own-files.ts'
+import { tempFolder } from './temp-folders.ts'
 
 const signal = new AbortController().signal
 
 async function setup(plugins: Record<string, Record<string, string>> = {}, chat?: ChatRegistry) {
-  const base = await mkdtemp(path.join(os.tmpdir(), 'starbench-plugins-'))
+  const base = await tempFolder('starbench-plugins-')
   const dir = path.join(base, 'plugins')
   for (const [id, files] of Object.entries(plugins)) {
     await mkdir(path.join(dir, id), { recursive: true })
@@ -95,7 +95,7 @@ test('the host folder identifies a tool even when two plugins use the same manif
     'index.js': "export const inject = ['tools']; export function apply(ctx) { ctx.tools.register({ name: 'note', description: 'note', run: () => 'ok' }) }"
   }
   const { base, tools, manager, kernel } = await setup({ first: files, second: files })
-  t.after(async () => { await kernel.dispose(); await rm(base, { recursive: true, force: true }) })
+  t.after(() => kernel.dispose())
   const keys: string[] = []
   for (const id of ['first', 'second', 'first']) {
     await manager.setEnabled(id, true)
@@ -158,7 +158,6 @@ test('a plugin gets the same original app text at startup and when enabled or re
     await kernel.dispose()
     await first.manager.dispose()
     await first.kernel.dispose()
-    await rm(first.base, { recursive: true, force: true })
   })
   const received = (manager: PluginManager, registry: ToolRegistry) => forInterface(async () => {
     const info = await only(manager, 'reader')

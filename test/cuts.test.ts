@@ -4,7 +4,7 @@
 // with a letter in front, so that one of the two has the cut fall inside a character whatever the
 // length is.
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
@@ -19,6 +19,7 @@ import { TEXT_MAX, lineOf } from '../src/shared/memory.ts'
 import { estimateTokens } from '../src/shared/stats.ts'
 import { CUSTOM_PROMPT_LIMIT } from '../src/shared/types.ts'
 import { isWhole } from '../src/shared/well-formed.ts'
+import { tempFolder } from './temp-folders.ts'
 
 const EMOJI = String.fromCodePoint(0x1f389)
 /** Two texts of at least `units` units each, in which every place but the first is half of an emoji: at even places in one, at odd ones in the other. */
@@ -81,8 +82,7 @@ test('the reason a turn failed is kept cut between characters', () => {
 })
 
 test('the description of a skill and a prompt of the person are cut between characters', async (t) => {
-  const root = await mkdtemp(path.join(os.tmpdir(), 'starbench cuts '))
-  t.after(() => rm(root, { recursive: true, force: true }))
+  const root = await tempFolder('starbench cuts ', t)
   const [even, odd] = both(700)
   for (const [name, description] of [['even', even], ['odd', odd]] as const) {
     await mkdir(path.join(root, name))

@@ -7,7 +7,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import fs from 'node:fs/promises'
-import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 import type { TestContext } from 'node:test'
@@ -20,13 +19,14 @@ import { findNamed, howToOpen, readImage } from '../src/main/workspace-files.ts'
 import { repoKind, takenNames } from '../src/main/worktrees.ts'
 import { worktreeFolder } from '../src/shared/worktree.ts'
 import { clear, dropLink, linkKinds } from './links.ts'
+import { tempFolder } from './temp-folders.ts'
 
 const windowsOnly = { skip: process.platform === 'win32' ? false : 'Windows only' }
 const SHARE = '\\\\localhost\\starbench-no-such-share'
 
 /** A folder for a test, by where it really is, and gone again after it. */
 async function scratch(t: TestContext): Promise<string> {
-  const base = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'starbench real ')))
+  const base = await fs.realpath(await tempFolder('starbench real '))
   t.after(() => clear(base))
   return base
 }

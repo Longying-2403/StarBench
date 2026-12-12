@@ -5,7 +5,7 @@
 // of the list fits; what looks sensitive; the tools a model gets, by what the person let its
 // service do; and the commands that come with it (memory-commands/).
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, readdir, writeFile, mkdir } from 'node:fs/promises'
+import { readFile, readdir, writeFile, mkdir } from 'node:fs/promises'
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
 import os from 'node:os'
@@ -35,6 +35,7 @@ import type { MemoryEntry, MemoryEvent, SnapshotEntry } from '../src/shared/memo
 import { VIEW_ONLY_RESULT } from '../src/shared/permissions.ts'
 import { estimateTokens } from '../src/shared/stats.ts'
 import type { AgentEvent, ToolCall } from '../src/shared/types.ts'
+import { tempFolder } from './temp-folders.ts'
 
 const signal = new AbortController().signal
 
@@ -218,7 +219,7 @@ test('what only looks like it at a glance is not taken for sensitive', () => {
 
 /** A memory in a fresh folder, with what it tells the page. */
 async function freshMemory(options: { now?: () => number; workspaces?: string[] } = {}) {
-  const dir = await mkdtemp(path.join(os.tmpdir(), 'starbench-memory-'))
+  const dir = await tempFolder('starbench-memory-')
   const events: MemoryEvent[] = []
   const added: string[] = []
   const skills = {
@@ -566,7 +567,7 @@ test('a skill only the person picks is a command: listed for them, kept from the
   assert.equal(parseSkill('---\nname: a\ndescription: d\nuser-only: true\n---\nB').userOnly, true)
   assert.equal(parseSkill('---\nname: a\ndescription: d\ndisable-model-invocation: true\n---\nB').userOnly, true)
   assert.equal(parseSkill('---\nname: a\ndescription: d\n---\nB').userOnly, undefined)
-  const root = await mkdtemp(path.join(os.tmpdir(), 'starbench-commands-'))
+  const root = await tempFolder('starbench-commands-')
   await mkdir(path.join(root, 'cmd'), { recursive: true })
   await writeFile(path.join(root, 'cmd', 'SKILL.md'), '---\nname: cmd\ndescription: A command.\nuser-only: true\n---\nDo it.')
   await mkdir(path.join(root, 'skill'), { recursive: true })
@@ -595,7 +596,7 @@ test('the commands that come with the memory are commands, found under their nam
   const dir = path.resolve('memory-commands')
   const folders = (await readdir(dir)).sort()
   assert.deepEqual(folders, ['memory', 'memory-add', 'memory-del', 'memory-edit'])
-  const listed = await new SkillStore(path.join(await mkdtemp(path.join(os.tmpdir(), 'starbench-none-')), 'skills'), dir).list()
+  const listed = await new SkillStore(path.join(await tempFolder('starbench-none-'), 'skills'), dir).list()
   assert.deepEqual(listed.map((s) => s.name).sort(), folders)
   for (const skill of listed) {
     assert.equal(skill.userOnly, true, `${skill.name} is only the person's to pick`)

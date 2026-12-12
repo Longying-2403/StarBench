@@ -3,10 +3,9 @@
 // function calling, Grounding with Google Search, URL context and the combination of the service's
 // own tools with the app's (tool-combination).
 import assert from 'node:assert/strict'
-import { mkdtemp, writeFile } from 'node:fs/promises'
+import { writeFile } from 'node:fs/promises'
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
-import os from 'node:os'
 import path from 'node:path'
 import { after, test } from 'node:test'
 import { compactConversation, runTurn } from '../src/main/agent.ts'
@@ -25,6 +24,7 @@ import { COMPACTION_DEFAULTS, SUMMARY_OPEN } from '../src/shared/compaction.ts'
 import { normalizeUsage } from '../src/shared/stats.ts'
 import { PROVIDER_PRESETS, geminiSearchesWithTools, webSearchService } from '../src/shared/types.ts'
 import type { AgentEvent, ChatMessage, CompactionMark, StoredMessage, ToolCall, WebActivity } from '../src/shared/types.ts'
+import { tempFolder } from './temp-folders.ts'
 
 type Assistant = Extract<ChatMessage, { role: 'assistant' }>
 
@@ -106,7 +106,7 @@ async function asGoogle<T>(service: { baseURL: string }, work: () => Promise<T>)
 
 /** Runs one turn with the built-in tools in a folder that holds a.txt, and reports what happened. */
 async function turn(conn: Connection, messages: ChatMessage[], more: Partial<TurnOptions> = {}) {
-  const workspace = await mkdtemp(path.join(os.tmpdir(), 'starbench-gemini-'))
+  const workspace = await tempFolder('starbench-gemini-')
   await writeFile(path.join(workspace, 'a.txt'), 'hello from the file')
   const tools = new ToolRegistry()
   registerBuiltinTools(tools)
@@ -841,7 +841,7 @@ async function compactionOptions(conn: Connection, messages: StoredMessage[], ev
   registerBuiltinTools(tools)
   return {
     connection: conn,
-    workspace: await mkdtemp(path.join(os.tmpdir(), 'starbench-gemini-compact-')),
+    workspace: await tempFolder('starbench-gemini-compact-'),
     messages,
     signal: new AbortController().signal,
     tools,

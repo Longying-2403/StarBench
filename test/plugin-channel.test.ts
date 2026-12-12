@@ -1,13 +1,13 @@
 // Run with: node --test test/plugin-channel.test.ts
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, writeFile } from 'node:fs/promises'
-import os from 'node:os'
+import { mkdir, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { test } from 'node:test'
 import { createKernel } from '../src/main/kernel.ts'
 import { PluginChannel } from '../src/main/plugin-channel.ts'
 import { PluginManager } from '../src/main/plugins.ts'
 import { ToolRegistry } from '../src/main/tools.ts'
+import { tempFolder } from './temp-folders.ts'
 
 test('a question reaches the plugin it is asked of, and the answer comes back', async () => {
   const channel = new PluginChannel()
@@ -66,7 +66,7 @@ test('what a plugin tells its interface is carried to the page, and dropped when
 })
 
 test('a plugin reaches its interface through ctx.ui, for as long as it is switched on', async () => {
-  const base = await mkdtemp(path.join(os.tmpdir(), 'starbench-plugin-channel-'))
+  const base = await tempFolder('starbench-plugin-channel-')
   const dir = path.join(base, 'plugins')
   const plugin = async (id: string, code: string): Promise<void> => {
     await mkdir(path.join(dir, id), { recursive: true })

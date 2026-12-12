@@ -126,6 +126,9 @@ export async function askDeepSeekBalance(apiKey: string, options: AskBalanceOpti
 /** What the service needs to know of a model service. */
 export type UsageProvider = Pick<ProviderInfo, 'id' | 'name' | 'baseURL' | 'auth' | 'hasApiKey'>
 
+/** The key of a model service with the address it is used at, both of one reading of the settings. */
+export type KeyInUse = Pick<ProviderInfo, 'baseURL' | 'auth'> & { apiKey: string }
+
 export interface UsageServiceOptions {
   /** Where the record and the person's lines are kept: a file in the app's data folder. */
   file: string
@@ -133,8 +136,12 @@ export interface UsageServiceOptions {
   kept?: KeptFileTold
   /** The model services as they are set up now. */
   providers: () => Promise<readonly UsageProvider[]>
-  /** The key of one of them, as the requests use it. Null when it has none. */
-  keyOf: (providerId: string) => Promise<string | null>
+  /**
+   * The key of one of them, as the requests use it, and the address it goes to with them: read
+   * together, so that the key of one address is never taken for that of another the service was
+   * changed to between two readings. Null when it has none.
+   */
+  keyOf: (providerId: string) => Promise<KeyInUse | null>
   /** Asks DeepSeek. Tests put an answer in its place. */
   askBalance?: (apiKey: string) => Promise<unknown>
   emit?: (event: UsageEvent) => void
@@ -357,10 +364,21 @@ export class UsageService {
     try {
       provider = (await this.opts.providers()).find((p) => p.id === providerId)
       if (!provider || !balanceServiceOf(provider)) throw new BalanceError('unsupported', 'This service does not tell its balance.')
-      const key = provider.hasApiKey ? await this.opts.keyOf(providerId).catch(() => null) : null
-      if (!key) throw new BalanceError('key', 'No API key is stored for this service.')
-      const told = readDeepSeekBalance(await (this.opts.askBalance ?? askDeepSeekBalance)(key))
-      this.states.set(providerId, { provider: providerId, at: this.now(), available: told.available, balances: told.balances })
+      const held = provider.hasApiKey ? await this.opts.keyOf(providerId).catch(() => null) : null
+      if (!held) throw new BalanceError('key', 'No API key is stored for this service.')
+      // The list above is of an earlier reading: the service can lead elsewhere by now, with another
+      // key. Only the address that was read with the key says whose key it is.
+      if (!balanceServiceOf(held)) throw new BalanceError('unsupported', 'This service does not tell its balance.')
+      const told = readDeepSeekBalance(await (this.opts.askBalance ?? askDeepSeekBalance)(held.apiKey))
+      // Changed while DeepSeek was asked: what it said is of the key before, and is not kept as this one's.
+      const now = await this.opts.keyOf(providerId).catch(() => null)
+      if (!now || now.apiKey !== held.apiKey || now.baseURL !== held.baseURL || now.auth !== held.auth) {
+        // Nothing is known of the service as it is now, and the next look is not held back.
+        this.states.delete(providerId)
+        this.lastAsked.delete(providerId)
+      } else {
+        this.states.set(providerId, { provider: providerId, at: this.now(), available: told.available, balances: told.balances })
+      }
     } catch (err) {
       console.error('[usage] the balance could not be had:', describe(err))
       // What was known stays, with why this look came to nothing.

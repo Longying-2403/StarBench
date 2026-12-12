@@ -9,6 +9,11 @@ import type { Settings } from '../shared/types.ts'
 
 const api: HarnessApi = {
   getSettings: () => ipcRenderer.invoke('settings:get'),
+  onSettingsRead: (listener) => {
+    const handler = (): void => listener()
+    ipcRenderer.on('settings:read', handler)
+    return () => ipcRenderer.removeListener('settings:read', handler)
+  },
   appInfo: () => ipcRenderer.invoke('app:info'),
   updateState: () => ipcRenderer.invoke('updates:state'),
   checkForUpdate: () => ipcRenderer.invoke('updates:check'),
@@ -19,6 +24,8 @@ const api: HarnessApi = {
     ipcRenderer.on('updates:event', handler)
     return () => ipcRenderer.removeListener('updates:event', handler)
   },
+  newsState: () => ipcRenderer.invoke('news:state'),
+  newsSeen: (place) => ipcRenderer.invoke('news:seen', place),
   saveProvider: (input) => ipcRenderer.invoke('providers:save', input),
   removeProvider: (id) => ipcRenderer.invoke('providers:remove', id),
   startSignIn: (options) => ipcRenderer.invoke('signin:start', options),
@@ -55,6 +62,7 @@ const api: HarnessApi = {
     ipcRenderer.on('plugins:changed', handler)
     return () => ipcRenderer.removeListener('plugins:changed', handler)
   },
+  oldGit: () => ipcRenderer.invoke('git:old'),
   takeUncaught: () => ipcRenderer.invoke('uncaught:take'),
   onUncaught: (listener) => {
     const handler = (): void => listener()
@@ -71,6 +79,7 @@ const api: HarnessApi = {
   listSkills: () => ipcRenderer.invoke('skills:list'),
   openSkillsFolder: () => ipcRenderer.invoke('skills:openFolder'),
   getMcp: () => ipcRenderer.invoke('mcp:get'),
+  showMcpFile: () => ipcRenderer.invoke('mcp:showFile'),
   saveMcp: (config) => ipcRenderer.invoke('mcp:save', config),
   reconnectMcp: () => ipcRenderer.invoke('mcp:reconnect'),
   mcpStatus: () => ipcRenderer.invoke('mcp:status'),
@@ -80,6 +89,11 @@ const api: HarnessApi = {
   reconnectMcpServer: (name) => ipcRenderer.invoke('mcp:reconnectServer', name),
   readPastedMcp: (text) => ipcRenderer.invoke('mcp:readPasted', text),
   addPastedMcp: (text, names) => ipcRenderer.invoke('mcp:addPasted', text, names),
+  connectorsState: () => ipcRenderer.invoke('connectors:state'),
+  connectConnector: (id, token) => ipcRenderer.invoke('connectors:connect', id, token),
+  retryConnector: (id) => ipcRenderer.invoke('connectors:retry', id),
+  setConnectorEnabled: (id, enabled) => ipcRenderer.invoke('connectors:setEnabled', id, enabled),
+  disconnectConnector: (id) => ipcRenderer.invoke('connectors:disconnect', id),
   pickWorkspace: () => ipcRenderer.invoke('workspace:pick'),
   folderTrust: (folder) => ipcRenderer.invoke('workspace:standing', folder),
   trustFolder: (folder, leads) => ipcRenderer.invoke('workspace:trust', folder, leads),
@@ -190,7 +204,7 @@ const worktrees: WorktreeApi<Settings> = {
   allow: (folder) => ipcRenderer.invoke('worktrees:allow', folder),
   forget: (folder) => ipcRenderer.invoke('worktrees:forget', folder),
   state: (sessionId) => ipcRenderer.invoke('worktrees:state', sessionId),
-  merge: (sessionId) => ipcRenderer.invoke('worktrees:merge', sessionId),
+  merge: (sessionId, shown) => ipcRenderer.invoke('worktrees:merge', sessionId, shown),
   undo: (sessionId, mergeId) => ipcRenderer.invoke('worktrees:undo', sessionId, mergeId),
   remove: (sessionId, opts) => ipcRenderer.invoke('worktrees:remove', sessionId, opts)
 }

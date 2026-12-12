@@ -138,7 +138,7 @@ export function isHeld(err: unknown): boolean {
  * Writes a file that was just opened, down to the disk, and closes it. Were it left to the system
  * when to do that, a computer that loses its power could leave the file empty, or full of zeros.
  */
-async function writeThrough(handle: FileHandle, data: string | Buffer): Promise<void> {
+async function writeThrough(handle: FileHandle, data: string | Uint8Array): Promise<void> {
   try {
     await handle.writeFile(data)
     await handle.sync().catch((err: NodeJS.ErrnoException) => {
@@ -183,7 +183,7 @@ export function writeJsonText(file: string, text: string): Promise<void> {
 }
 
 /** Install a new file without overwriting another writer's destination. */
-async function installNewText(tmp: string, file: string, text: string): Promise<void> {
+async function installNewText(tmp: string, file: string, text: string | Uint8Array): Promise<void> {
   try {
     await fs.link(tmp, file)
     return
@@ -202,6 +202,16 @@ async function installNewText(tmp: string, file: string, text: string): Promise<
 
 /** Publish a complete text file. A new destination must never replace an existing file. */
 export function writeTextFile(file: string, text: string, createOnly = false): Promise<void> {
+  return writeWholeFile(file, text, createOnly)
+}
+
+/**
+ * `writeTextFile` for bytes as well: a picture or a PDF of a conversation (A14). The file is
+ * written beside its place under a name of its own, made anew, and down to the disk before it
+ * takes the name: a computer that loses its power leaves the old file or the new one, never half
+ * of one or one full of zeros. A link that has the name is replaced itself, not followed.
+ */
+export function writeWholeFile(file: string, text: string | Uint8Array, createOnly = false): Promise<void> {
   return queued(`write ${keyOf(file)}`, async () => {
     await fs.mkdir(path.dirname(file), { recursive: true })
     // Write to a temp file first so a crash mid-write cannot corrupt the original.
@@ -225,6 +235,21 @@ export function writeTextFile(file: string, text: string, createOnly = false): P
       await fs.rm(tmp, { force: true }).catch(() => {})
     }
   })
+}
+
+/**
+ * Has the folder's list of names down on the disk, as a file that was renamed into it changed it.
+ * Windows writes that list with the file's own handle; Node cannot open a folder there to flush it
+ * (as in workspace-write.ts), so this does nothing on Windows.
+ */
+export async function syncFolder(dir: string): Promise<void> {
+  if (process.platform === 'win32') return
+  const folder = await fs.open(dir, 'r')
+  try {
+    await folder.sync()
+  } finally {
+    await folder.close()
+  }
 }
 
 const two = (n: number): string => String(n).padStart(2, '0')

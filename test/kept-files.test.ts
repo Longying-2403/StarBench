@@ -6,7 +6,6 @@
 // Run with: node --test test/kept-files.test.ts
 import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
-import os from 'node:os'
 import path from 'node:path'
 import { after, afterEach, test } from 'node:test'
 import { FILE_WAITS } from '../src/main/json-file.ts'
@@ -29,9 +28,9 @@ import { releasesIn } from '../src/shared/update.ts'
 import { mergeLogs } from '../src/shared/usage.ts'
 import type { UsageEvent, UsageLog } from '../src/shared/usage.ts'
 import { hold, onlyWindows, watchWrites } from './kept-hold.ts'
+import { tempFolderSync } from './temp-folders.ts'
 
-const base = mkdtempSync(path.join(os.tmpdir(), 'starbench-kept-files-'))
-after(() => rmSync(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }))
+const base = tempFolderSync('starbench-kept-files-')
 const place = (): string => mkdtempSync(path.join(base, 'p'))
 
 const NOTE_HELD = '这条记忆还在，只是它的文件暂时打不开，可能正被别的程序占用，比如杀毒、备份或同步软件。文件没有改动，请稍后再试。'
@@ -625,7 +624,7 @@ test('an mcp.json that is held is neither shown as empty nor written over, and i
   await connecting
   assert.deepEqual([late.status(), json(file)], [[], config])
   await until(() => told.length === 3)
-  assert.deepEqual([told, manager.loadError, JSON.parse(await manager.readConfigText())], [[true, true, false], undefined, config])
+  assert.deepEqual([told, manager.loadError, JSON.parse((await manager.readConfigText()) ?? '')], [[true, true, false], undefined, config])
   await until(() => manager.status().length === 1)
   assert.deepEqual(given.status(), [])
 
@@ -634,7 +633,7 @@ test('an mcp.json that is held is neither shown as empty nor written over, and i
   const again = hold(file)
   await assert.rejects(asked.init())
   again()
-  assert.deepEqual(JSON.parse(await asked.readConfigText()), config)
+  assert.deepEqual(JSON.parse((await asked.readConfigText()) ?? ''), config)
   assert.deepEqual([asked.loadError, asked.status().length, told.slice(3)], [undefined, 1, [true, false]])
   await asked.dispose()
 

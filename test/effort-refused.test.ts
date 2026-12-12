@@ -2,10 +2,8 @@
 // chose as it is; a model that takes none refuses every request that names one. The request is
 // then made again without it, the person is told, and the choice is taken back.
 import assert from 'node:assert/strict'
-import { mkdtemp } from 'node:fs/promises'
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
-import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 import OpenAI from 'openai'
@@ -16,6 +14,7 @@ import * as model from '../src/main/settings-model.ts'
 import { ToolRegistry, registerBuiltinTools } from '../src/main/tools.ts'
 import { itemsReducer } from '../src/renderer/src/items.ts'
 import type { AgentEvent, ChatMessage } from '../src/shared/types.ts'
+import { tempFolder } from './temp-folders.ts'
 
 /** What xAI answered a request that named a level for a model that takes none (seen 2026-11-25). Its `error` is the text itself. */
 const XAI_SAID = 'Model grok-4.20-0309-non-reasoning does not support parameter reasoningEffort.'
@@ -65,7 +64,7 @@ async function turn(connection: Connection, messages: ChatMessage[]) {
   let takenBack = 0
   await runTurn({
     connection,
-    workspace: await mkdtemp(path.join(os.tmpdir(), 'starbench-effort-')),
+    workspace: await tempFolder('starbench-effort-'),
     messages,
     signal: new AbortController().signal,
     tools,

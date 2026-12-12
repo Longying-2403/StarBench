@@ -13,7 +13,7 @@ import { test } from 'node:test'
 import type { WorktreeInfo } from '../src/shared/worktree.ts'
 import { hold } from './hold.ts'
 import { dropLink, linkKinds } from './links.ts'
-import { exists, inTable, refused, scratch, windowsGit, withGit, worktreesOf } from './worktree-scratch.ts'
+import { began, exists, inTable, refused, scratch, windowsGit, withGit, worktreesOf } from './worktree-scratch.ts'
 import type { Scratch } from './worktree-scratch.ts'
 
 const BRANCH = 'starbench/one'
@@ -74,6 +74,7 @@ for (const fscache of [true, false]) {
         s.raw(folder, 'checkout', '-q', '--detach')
         await commit(s, folder, 'a1.txt')
         assert.throws(() => s.raw(folder, 'rebase', '-q', '-x', 'false', 'HEAD~1'))
+        await began(s, 'rebase')
         s.raw(folder, 'reset', '-q', '--hard', 'main')
       }
     }
@@ -99,6 +100,7 @@ test('what a bisect began at on no git branch counts; what began on a branch, an
   const first = await commit(s, folder, 'a1.txt')
   await commit(s, folder, 'a2.txt')
   s.raw(folder, 'bisect', 'start', first, 'main~1')
+  await began(s, 'bisect')
   s.raw(folder, 'checkout', '-q', '--detach', 'main')
   await counts(s, info, ['a1.txt', 'a2.txt'], 'begun on no branch')
 
@@ -106,6 +108,7 @@ test('what a bisect began at on no git branch counts; what began on a branch, an
   s = await scratch(t)
   ;({ info, folder } = await merged(s))
   s.raw(folder, 'bisect', 'start', 'HEAD', 'main~1')
+  await began(s, 'bisect')
   assert.equal((await s.worktrees.state(info)).ahead, 0)
 
   // What ORIG_HEAD alone names goes with the worktree, as with git itself.
@@ -121,6 +124,7 @@ test('what a bisect began at on no git branch counts; what began on a branch, an
   ;({ info, folder } = await merged(s))
   await commit(s, folder, 'a1.txt')
   assert.throws(() => s.raw(folder, 'rebase', '-q', '-x', 'false', 'HEAD~1'))
+  await began(s, 'rebase')
   s.raw(folder, 'reset', '-q', '--hard', 'main')
   assert.equal((await s.worktrees.state(info)).ahead, 1)
 })

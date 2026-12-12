@@ -1,10 +1,9 @@
 // What a conversation's permission mode lets a model do without asking: the rule itself, how the
 // tools are told apart for it, and the agent loop going by it against a fake streaming server.
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { readFile } from 'node:fs/promises'
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
-import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 import { runTurn } from '../src/main/agent.ts'
@@ -15,6 +14,7 @@ import { ToolRegistry, registerBuiltinTools } from '../src/main/tools.ts'
 import { DEFAULT_PERMISSION_MODE, PERMISSION_MODES, VIEW_ONLY_RESULT, isPermissionMode, rulingFor } from '../src/shared/permissions.ts'
 import type { PermissionMode } from '../src/shared/permissions.ts'
 import type { ChatMessage, PermissionDecision } from '../src/shared/types.ts'
+import { tempFolder } from './temp-folders.ts'
 
 test('a mode says of each kind of tool whether it runs, is asked about, or is not run', () => {
   // What only reads runs in every mode.
@@ -93,8 +93,7 @@ test('an MCP grant belongs to one registration, including while its permission d
     }, 'mcp:service')
   }
   register(0)
-  const dir = await mkdtemp(path.join(os.tmpdir(), 'sb-grant-'))
-  t.after(() => rm(dir, { recursive: true, force: true }))
+  const dir = await tempFolder('starbench-grant-', t)
   const memory = new MemoryService({ dir, windows: false, emit() {} })
   const { tools } = await memory.forTurn({ session: 'grant', workspace: dir, provider: { id: 'mock', local: true }, model: 'mock' }, registry)
   const messages: ChatMessage[] = [{ role: 'user', content: 'use the tool' }]
@@ -123,8 +122,7 @@ test('a plugin grant survives its reload and another plugin needs its own grant 
     ...[1, 2, 3].map((i) => [call(0, `p${i}`, name, {})]), [chunk({ content: 'done' })]
   ])
   t.after(model.close)
-  const workspace = await mkdtemp(path.join(os.tmpdir(), 'sb-plugin-grant-'))
-  t.after(() => rm(workspace, { recursive: true, force: true }))
+  const workspace = await tempFolder('starbench-plugin-grant-', t)
   const grants = new Set<string>()
   const tools = new ToolRegistry((key) => grants.delete(key))
   const asked: string[] = []
@@ -184,7 +182,7 @@ async function turnIn(mode: PermissionMode | (() => PermissionMode) | undefined,
   const model = await fakeModel(STEPS)
   const tools = new ToolRegistry()
   registerBuiltinTools(tools)
-  const workspace = await mkdtemp(path.join(os.tmpdir(), 'starbench-mode-'))
+  const workspace = await tempFolder('starbench-mode-')
   const messages: ChatMessage[] = [{ role: 'user', content: 'go' }]
   const asked: string[] = []
   const connection: Connection = { provider: 'test', kind: 'openai-chat', apiKey: 'test', baseURL: model.baseURL, model: 'fake', reasoningEffort: 'default' }

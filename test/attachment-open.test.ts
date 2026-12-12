@@ -1,11 +1,11 @@
 // A file the person put with a message of theirs, pressed in the conversation: which places count as
 // such a file, and what is done with one (workspace-files.ts, the 'attachments:open' handler in index.ts).
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
-import os from 'node:os'
+import { mkdir, readFile, realpath, writeFile } from 'node:fs/promises'
 import path from 'node:path'
-import { after, test } from 'node:test'
+import { test } from 'node:test'
 import { attachedIn, openAttached } from '../src/main/workspace-files.ts'
+import { tempFolder } from './temp-folders.ts'
 
 /** A shell that only notes what it was asked to do. */
 function noted() {
@@ -49,8 +49,7 @@ test('only a place the person put a file from, with a message of theirs, counts 
 })
 
 test('a file put with a message is opened where it only shows what is in it, and else pointed out in its folder', async () => {
-  const dir = await mkdtemp(path.join(os.tmpdir(), 'starbench-attached-'))
-  after(() => rm(dir, { recursive: true, force: true }))
+  const dir = await tempFolder('starbench-attached-')
   for (const name of ['notes.txt', 'report.PDF', 'photo.png', 'letter.docx', 'sheet.xlsx', 'run.cmd', 'tool.exe', 'page.html', 'link.lnk']) await writeFile(path.join(dir, name), 'x')
   await mkdir(path.join(dir, 'folder.txt'))
   // What is opened is where the file is as the system writes it: the temporary folder may be named by a short name.

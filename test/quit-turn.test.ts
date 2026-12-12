@@ -5,10 +5,9 @@
 // Nothing here waits for a set time: a call is held until the test lets it end.
 
 import assert from 'node:assert/strict'
-import { mkdtemp, readdir, rm } from 'node:fs/promises'
+import { readdir } from 'node:fs/promises'
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
-import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 import type { TestContext } from 'node:test'
@@ -20,6 +19,7 @@ import { ToolRegistry, registerBuiltinTools } from '../src/main/tools.ts'
 import type { PermissionMode } from '../src/shared/permissions.ts'
 import type { AgentEvent, ChatMessage, PermissionDecision } from '../src/shared/types.ts'
 import { GOES_ON_MS, over } from './waiting.ts'
+import { tempFolder } from './temp-folders.ts'
 
 const chunk = (delta: object): string => `data: ${JSON.stringify({ id: 'x', object: 'chat.completion.chunk', choices: [{ index: 0, delta }] })}\n\n`
 const call = (index: number, id: string, name: string, args: object): string =>
@@ -74,8 +74,7 @@ async function turn(
   opts: { mode?: PermissionMode; quitting?: TurnOptions['quitting']; during?: () => unknown; answer?: () => PermissionDecision | Promise<PermissionDecision> }
 ): Promise<Told> {
   const model = await fakeModel(t, STEPS)
-  const workspace = await mkdtemp(path.join(os.tmpdir(), 'starbench-quit-'))
-  t.after(() => rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }))
+  const workspace = await tempFolder('starbench-quit-', t)
   const told: Told = { results: {}, asked: [], ran: [], requests: 0, files: [], events: [], stopped: false }
   const tools = new ToolRegistry()
   registerBuiltinTools(tools)

@@ -15,7 +15,7 @@ export const ABOUT = {
    * (`buildLabel` below writes it). It is counted by the author and written here by hand;
    * nothing works it out.
    */
-  revision: 16,
+  revision: 17,
   /**
    * The word after the revision of a build given out to try before the revision is done:
    * "preview" names it "0.1.0-r.16-preview" (`runningLabel` below writes it). Empty for a revision

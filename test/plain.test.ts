@@ -2,10 +2,8 @@
 // A plain chat: a turn that takes no tools and nothing of the app's along. What it is sent of a
 // conversation that had tools in it, in every format, and that nothing in its reply is run.
 import assert from 'node:assert/strict'
-import { mkdtemp } from 'node:fs/promises'
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
-import os from 'node:os'
 import path from 'node:path'
 import { after, test } from 'node:test'
 import { runTurn } from '../src/main/agent.ts'
@@ -23,6 +21,7 @@ import { ToolRegistry, registerBuiltinTools } from '../src/main/tools.ts'
 import { estimateTokens } from '../src/shared/stats.ts'
 import type { AgentEvent, ChatMessage, ProviderKind, StoredMessage } from '../src/shared/types.ts'
 import { keptReply } from './kept-reply.ts'
+import { tempFolder } from './temp-folders.ts'
 
 type Assistant = Extract<ChatMessage, { role: 'assistant' }>
 
@@ -373,7 +372,7 @@ async function turn(baseURL: string, messages: StoredMessage[], more: Partial<Tu
   const asked: string[] = []
   await runTurn({
     connection: { provider: 'local', kind: 'openai-chat', apiKey: 'test', baseURL, model: 'fake', reasoningEffort: 'default', ...link },
-    workspace: await mkdtemp(path.join(os.tmpdir(), 'starbench-plain-')),
+    workspace: await tempFolder('starbench-plain-'),
     messages,
     signal: new AbortController().signal,
     tools,

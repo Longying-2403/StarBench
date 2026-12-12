@@ -1,13 +1,13 @@
 // Run with: node --test test/mcp-secrets.test.ts
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
-import os from 'node:os'
+import { readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { test } from 'node:test'
 import type { TestContext } from 'node:test'
 import { McpManager } from '../src/main/mcp.ts'
 import type { SecretBox } from '../src/main/mcp.ts'
 import { ToolRegistry } from '../src/main/tools.ts'
+import { tempFolder } from './temp-folders.ts'
 
 const fixture = path.resolve('test/fixtures/mcp-server.mjs')
 
@@ -22,8 +22,7 @@ const box: SecretBox = {
 }
 
 async function managerWith(t: TestContext, fileContent?: unknown): Promise<{ configFile: string; tools: ToolRegistry; manager: McpManager }> {
-  const dir = await mkdtemp(path.join(os.tmpdir(), 'starbench mcp secrets '))
-  t.after(() => rm(dir, { recursive: true, force: true }))
+  const dir = await tempFolder('starbench mcp secrets ', t)
   const configFile = path.join(dir, 'mcp.json')
   if (fileContent !== undefined) await writeFile(configFile, JSON.stringify(fileContent))
   const tools = new ToolRegistry()
@@ -40,7 +39,7 @@ test('secrets are sealed on disk, never shown to the page, and used opened', asy
   const onDisk = await readFile(configFile, 'utf8')
   assert.ok(!onDisk.includes('secret-token'), 'the token is not on disk as it was written')
   assert.match(onDisk, /"FIXTURE_VALUE": "starbench-sealed:/)
-  const shown = await manager.readConfigText()
+  const shown = (await manager.readConfigText()) ?? ''
   assert.ok(!shown.includes('secret-token') && !shown.includes('starbench-sealed'), 'the page sees neither the value nor its sealed form')
   assert.match(shown, /"FIXTURE_VALUE": "<已加密>"/)
   await manager.settled()
@@ -76,7 +75,8 @@ test('a secret sealed on another computer stops only its own server, and says wh
   assert.match(status.foreign.error ?? '', /Enter it again/)
   assert.equal(status.fine.state, 'connected')
   // The page shows the placeholder for it too, and the form replaces it with a value typed anew.
-  assert.ok(!(await manager.readConfigText()).includes(foreign))
+  const read = await manager.readConfigText()
+  assert.ok(read !== null && !read.includes(foreign))
   await manager.saveServer('foreign', { name: 'foreign', command: process.execPath, args: [fixture], secrets: [{ key: 'FIXTURE_VALUE', value: 'typed-again' }] })
   await manager.settled()
   assert.equal(Object.fromEntries(manager.status().map((s) => [s.name, s])).foreign.state, 'connected')

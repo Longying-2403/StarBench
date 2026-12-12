@@ -3,10 +3,13 @@
 import Anthropic from '@anthropic-ai/sdk'
 import type { ModelChoice, ModelInfo, ToolCall } from '../../shared/types.ts'
 import type { WebActivity } from '../../shared/types.ts'
+import { ui } from '../../shared/ui-text.ts'
+import { InterfaceError } from '../interface-language.ts'
 import { DocumentsRefused, ImagesRefused, carriesDocuments, carriesImages, refusesDocuments, refusesImages, userDocuments, userImages } from './attachments.ts'
 import { isErrorResult, newReply, replayOf, searchNote, userText, withSearchNote, withToolResults } from './history.ts'
+import { anthropicClient } from './sdk-clients.ts'
 import { stopReason } from './types.ts'
-import type { AssistantMessage, Connection, ModelReply, ModelRequest, ProviderAdapter } from './types.ts'
+import type { AssistantMessage, Connection, ListOptions, ModelReply, ModelRequest, ProviderAdapter } from './types.ts'
 import { CLAUDE_SEARCH_BLOCKS, WebLog, claudeCall, claudeResult } from './web-search.ts'
 
 type MessageParam = Anthropic.Beta.BetaMessageParam
@@ -17,6 +20,18 @@ type StreamParams = Parameters<Anthropic['beta']['messages']['stream']>[0]
 
 const OFFICIAL_API = 'https://api.anthropic.com'
 const TIMEOUT_MS = 8000
+
+/**
+ * The list of models comes in pages, and only the service says whether there is another. One that
+ * always does, a gateway gone wrong or one that means to, would keep the app asking for as long as
+ * it runs: each page has its own time, and the client fetches the next by itself. So the list is
+ * held to limits, as the list of an MCP server's tools is (`listTools` in mcp.ts), and one that
+ * goes past them is not used at all.
+ */
+export const MAX_MODEL_PAGES = 50
+export const MAX_MODELS = 5000
+/** How long the whole list is given. */
+const LIST_TIMEOUT_MS = 30_000
 /** Room for the answer and the thinking of one step; every current model can write more than this. */
 const MAX_OUTPUT_TOKENS = 64_000
 /** The levels `output_config.effort` takes. */
@@ -58,14 +73,10 @@ const baseURLOf = (connection: Connection): string => connection.baseURL.trim().
 const isOfficial = (connection: Connection): boolean => baseURLOf(connection) === OFFICIAL_API
 
 function clientFor(connection: Connection, timeout?: number, once = false): Anthropic {
-  return new Anthropic({
-    fetchOptions: { redirect: 'manual' },
+  // Nothing set in the environment of whoever starts the app is used with it (sdk-clients.ts).
+  return anthropicClient({
     apiKey: connection.apiKey,
-    // Both given explicitly, so nothing set in the environment of whoever starts the app is used instead.
-    authToken: null,
     baseURL: baseURLOf(connection),
-    // It would write a piece of a reply that it cannot read to the console, and the key with it where the service said it back.
-    logLevel: 'off',
     ...(timeout ? { timeout } : {}),
     ...(timeout || once ? { maxRetries: 0 } : {})
   })
@@ -362,12 +373,37 @@ export const anthropicAdapter: ProviderAdapter = {
     }
   },
 
-  async listModels(connection: Connection): Promise<ModelChoice[]> {
+  async listModels(connection: Connection, options: ListOptions = {}): Promise<ModelChoice[]> {
     const choices: ModelChoice[] = []
-    for await (const model of clientFor(connection, TIMEOUT_MS).models.list()) {
-      if (model.lifecycle !== 'retired') choices.push({ id: model.id, name: model.display_name })
+    const client = clientFor(connection, TIMEOUT_MS)
+    const whole = options.timeoutMs ?? LIST_TIMEOUT_MS
+    const until = Date.now() + whole
+    const late = (): Error => new InterfaceError(() => ui('这个服务在 {0} 秒内没有列完它的模型。', Math.round(whole / 1000)))
+    /** Where the pages asked for so far began. */
+    const asked = new Set<string>()
+    let listed = 0
+    let after: string | undefined
+    // One page at a time, asked for here: the client would go on to the next by itself, for as long as there is one.
+    for (let page = 1; ; page++) {
+      const left = until - Date.now()
+      if (left <= 0) throw late()
+      const found = await client.models.list(after ? { after_id: after } : undefined, { timeout: Math.min(TIMEOUT_MS, left), ...(options.signal ? { signal: options.signal } : {}) }).catch((err: unknown) => {
+        // The page that ran into the end of the list's time is told as that, and not as a service that does not answer.
+        throw !options.signal?.aborted && Date.now() >= until ? late() : err
+      })
+      listed += found.data.length
+      if (listed > MAX_MODELS) throw new InterfaceError(() => ui('这个服务列出的模型超过 {0} 个。', MAX_MODELS))
+      for (const model of found.data) {
+        if (model.lifecycle !== 'retired') choices.push({ id: model.id, name: model.display_name })
+      }
+      // Whether there is another page, and where it begins, as the client itself tells it (core/pagination.js).
+      const next = found.hasNextPage() ? found.last_id : null
+      if (!next) return choices
+      if (asked.has(next)) throw new InterfaceError(() => ui('这个服务的模型列表没有尽头：它两次指向同一个下一页。'))
+      if (page >= MAX_MODEL_PAGES) throw new InterfaceError(() => ui('这个服务的模型列表超过 {0} 页。', MAX_MODEL_PAGES))
+      asked.add(next)
+      after = next
     }
-    return choices
   },
 
   async modelInfo(connection: Connection): Promise<ModelInfo | null> {

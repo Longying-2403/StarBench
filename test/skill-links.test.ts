@@ -1,14 +1,13 @@
 // Run with: node --test test/skill-links.test.ts
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
-import os from 'node:os'
+import { mkdir, symlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { test } from 'node:test'
 import { SkillStore } from '../src/main/skills.ts'
+import { tempFolder } from './temp-folders.ts'
 
 test('a skill folder does not lead out of itself through a link', async (t) => {
-  const base = await mkdtemp(path.join(os.tmpdir(), 'starbench skill links '))
-  t.after(() => rm(base, { recursive: true, force: true }))
+  const base = await tempFolder('starbench skill links ', t)
   const skillsDir = path.join(base, 'skills')
   const skillDir = path.join(skillsDir, 'linked')
   const outside = path.join(base, 'outside')

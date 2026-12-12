@@ -17,6 +17,8 @@ export function namesFile(address: string): boolean {
   if (DRIVE_PATH.test(address) || /^file:/i.test(address)) return true
   // A place on the page itself, or an address on the web that left out "https:".
   if (/^(?:#|\?|\/\/)/.test(address)) return false
+  // A file named with the line that is meant, "index.ts:42" (`lineOf`), which would read as an address with a scheme.
+  if (/^[^\s/\\:?#]+\.[a-z0-9]{1,10}:[1-9]\d{0,8}(?::\d{1,9})?$/i.test(address)) return true
   // Whatever has a scheme leads elsewhere: https, mailto and the like.
   return !/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(address)
 }
@@ -78,6 +80,20 @@ export function isSite(value: unknown): value is string {
 /** Whether a picture can be fetched from an address: over https, which is all the page lets through. */
 export function fetchablePicture(address: string): boolean {
   return /^https:\/\//i.test(address)
+}
+
+/**
+ * The line that the address of a file names at its end, as answers write one (D11):
+ * `src/a.ts:12`, `src/a.ts:12:5` (a line and a column) or `src/a.ts#L12` and `#L12-L20` (as
+ * GitHub writes them). It is taken off before anything is looked for on the disk: what is left is
+ * the address of the file. On Windows a colon after a name would name a stream of data in that
+ * file. Only digits count, and a drive letter is no file. Null where the address ends in no line.
+ */
+export function lineOf(address: string): { address: string; line: number } | null {
+  const colon = /^(.*?[^\s:\\/]):([1-9]\d{0,8})(?::\d{1,9})?$/.exec(address)
+  if (colon && !/^[a-zA-Z]$/.test(colon[1])) return { address: colon[1], line: Number(colon[2]) }
+  const hash = /^(.*?[^\s#\\/])#L([1-9]\d{0,8})(?:-L?\d{1,9})?$/.exec(address)
+  return hash ? { address: hash[1], line: Number(hash[2]) } : null
 }
 
 /** The address as the model wrote it, with the spaces and the letters that the Markdown reader percent-encoded. */

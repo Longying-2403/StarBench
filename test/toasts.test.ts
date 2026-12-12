@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { test } from 'node:test'
 import type { TestContext } from 'node:test'
-import { TOAST_LIMIT, TOAST_MS, ToastStore } from '../src/shared/toasts.ts'
+import { DrawnToasts, TOAST_CLOSE_MS, TOAST_IN_MS, TOAST_LIMIT, TOAST_MS, TOAST_OUT_MS, TOAST_STILL_MS, ToastStore } from '../src/shared/toasts.ts'
 
 /** A store whose clock is the test's: time passes when the test says so. */
 function store(t: TestContext) {
@@ -136,6 +136,224 @@ test('only so many are shown at once: the oldest that would have left anyway mak
   assert.deepEqual(titles(), ['提示 4', '出错 4', '出错 3'])
 })
 
+/** How long a notice that has gone is still drawn: sliding away, then the room it took closing up. */
+const LEAVE_MS = TOAST_OUT_MS + TOAST_CLOSE_MS
+
+/** What is drawn of such a store: the titles from the top, those on their way out in brackets. */
+function drawing(t: TestContext) {
+  const { toasts, pass } = store(t)
+  const drawn = new DrawnToasts(toasts)
+  let changes = 0
+  drawn.subscribe(() => changes++)
+  const seen = (): string[] => drawn.snapshot().map((row) => (row.leaving ? `(${row.toast.title})` : row.toast.title))
+  return { toasts, drawn, pass, seen, changes: () => changes }
+}
+
+test('a notice that goes is drawn a moment longer, where it stood: its time up, or closed', (t) => {
+  const { toasts, drawn, pass, seen } = drawing(t)
+  const first = toasts.add({ kind: 'error', title: '出错' })
+  toasts.add({ title: '提示' })
+  toasts.add({ kind: 'warning', title: '提醒', sticky: true })
+  assert.deepEqual(seen(), ['提醒', '提示', '出错'])
+  // Its time is up: gone from the notices on show, and still drawn, between the two it stood between.
+  pass(TOAST_MS)
+  assert.deepEqual(toasts.snapshot().map((toast) => toast.title), ['提醒', '出错'])
+  assert.deepEqual(seen(), ['提醒', '(提示)', '出错'])
+  // Until it has slid away and the room it took has closed.
+  pass(LEAVE_MS - 1)
+  assert.deepEqual(seen(), ['提醒', '(提示)', '出错'])
+  pass(1)
+  assert.deepEqual(seen(), ['提醒', '出错'])
+  // Closed by hand: the same.
+  toasts.dismiss(first)
+  assert.deepEqual(toasts.snapshot().map((toast) => toast.title), ['提醒'])
+  assert.deepEqual(seen(), ['提醒', '(出错)'])
+  // One that comes meanwhile comes in at the top; the one going stays where it was.
+  toasts.add({ title: '又一条' })
+  assert.deepEqual(seen(), ['又一条', '提醒', '(出错)'])
+  pass(LEAVE_MS)
+  assert.deepEqual(seen(), ['又一条', '提醒'])
+  // The same list until something changes, as React wants it.
+  assert.equal(drawn.snapshot(), drawn.snapshot())
+  // And what is drawn from the start is what is on show then.
+  assert.deepEqual(new DrawnToasts(toasts).snapshot().map((row) => [row.toast.title, row.leaving]), [['又一条', false], ['提醒', false]])
+})
+
+test('one whose place a newer notice of the same thing takes is not drawn going; one taken away or pushed out is', (t) => {
+  const { toasts, pass, seen } = drawing(t)
+  toasts.add({ kind: 'error', key: 'save', title: '没有保存 1' })
+  toasts.add({ kind: 'error', key: 'save', title: '没有保存 2' })
+  // The same notice, said anew: nothing slides away.
+  assert.deepEqual(seen(), ['没有保存 2'])
+  // Taken away by what it is of: seen going.
+  toasts.dismissKey('save')
+  assert.deepEqual(seen(), ['(没有保存 2)'])
+  // Said again while that one is still going: the one going gives way at once.
+  toasts.add({ kind: 'error', key: 'save', title: '没有保存 3' })
+  assert.deepEqual(seen(), ['没有保存 3'])
+  pass(LEAVE_MS)
+  assert.deepEqual(seen(), ['没有保存 3'])
+  // Pushed out by one more than there is room for: seen going too, so one more is drawn for a moment.
+  toasts.add({ title: '提示 1' })
+  toasts.add({ title: '提示 2' })
+  toasts.add({ title: '提示 3' })
+  assert.equal(toasts.snapshot().length, TOAST_LIMIT)
+  assert.deepEqual(seen(), ['提示 3', '提示 2', '(提示 1)', '没有保存 3'])
+  pass(LEAVE_MS)
+  assert.deepEqual(seen(), ['提示 3', '提示 2', '没有保存 3'])
+})
+
+test('what is drawn follows the notices on show, and one that is going is not held by being looked at', (t) => {
+  const { toasts, drawn, pass, seen, changes } = drawing(t)
+  const id = toasts.add({ title: '看着它' })
+  toasts.pause(id)
+  assert.deepEqual([drawn.snapshot()[0].toast.paused, drawn.snapshot()[0].leaving], [true, false])
+  toasts.dismiss(id)
+  assert.deepEqual(seen(), ['(看着它)'])
+  // The pointer may still be on it as it slides away: that changes nothing and tells nobody anything.
+  const told = changes()
+  toasts.pause(id)
+  toasts.resume(id)
+  assert.equal(changes(), told)
+  pass(LEAVE_MS)
+  assert.deepEqual(seen(), [])
+  assert.equal(changes(), told + 1)
+  // Taking away what is not there draws nothing anew.
+  toasts.dismiss(id)
+  pass(LEAVE_MS)
+  assert.equal(changes(), told + 1)
+})
+
+test('a press of the pointer counts only on a notice that has stood still for a moment', (t) => {
+  const { toasts, drawn, pass } = drawing(t)
+  const presses = (...ids: number[]): boolean[] => ids.map((id) => drawn.takesPress(id))
+  // Just come: it may have come under a pointer that was aimed at something else.
+  const lower = toasts.add({ kind: 'error', title: '下面的' })
+  assert.deepEqual(presses(lower), [false])
+  pass(TOAST_IN_MS + TOAST_STILL_MS - 1)
+  assert.deepEqual(presses(lower), [false])
+  pass(1)
+  assert.deepEqual(presses(lower), [true])
+  // Another comes in above it: the one that was there has moved down at once, and the new one is on its way in.
+  const upper = toasts.add({ kind: 'error', title: '上面的' })
+  assert.deepEqual(presses(upper, lower), [false, false])
+  pass(TOAST_STILL_MS)
+  assert.deepEqual(presses(upper, lower), [false, true])
+  pass(TOAST_IN_MS)
+  assert.deepEqual(presses(upper, lower), [true, true])
+  // The upper one is closed. It takes no press as it goes: a second press meant for it lands on nothing.
+  // The one below moves up into its place, and takes none until it has stood there for a moment.
+  toasts.dismiss(upper)
+  assert.deepEqual(presses(upper, lower), [false, false])
+  pass(LEAVE_MS + TOAST_STILL_MS - 1)
+  assert.deepEqual(presses(upper, lower), [false, false])
+  pass(1)
+  assert.deepEqual(presses(upper, lower), [false, true])
+  // The lower one of two is closed: the upper one has not moved, and goes on taking presses.
+  const timed = toasts.add({ title: '会自己走的' })
+  pass(TOAST_IN_MS + TOAST_STILL_MS)
+  assert.deepEqual(presses(timed, lower), [true, true])
+  toasts.dismiss(lower)
+  assert.deepEqual(presses(timed, lower), [true, false])
+  // Looking at a notice holds its time and moves nothing.
+  toasts.pause(timed)
+  assert.deepEqual(presses(timed), [true])
+  // One said anew comes in like any other, and what stood below the one it took the place of has moved.
+  const keyed = toasts.add({ kind: 'error', key: 'save', title: '没有保存 1' })
+  pass(TOAST_IN_MS + TOAST_STILL_MS)
+  assert.deepEqual(presses(keyed, timed), [true, true])
+  const anew = toasts.add({ kind: 'error', key: 'save', title: '没有保存 2' })
+  assert.deepEqual(presses(anew, keyed, timed), [false, false, false])
+  pass(TOAST_STILL_MS)
+  assert.deepEqual(presses(anew, timed), [false, true])
+  pass(TOAST_IN_MS)
+  assert.deepEqual(presses(anew, timed), [true, true])
+  // A notice nobody knows of takes none.
+  assert.deepEqual(presses(999), [false])
+})
+
+test('where less movement is asked for, a notice is gone at once, and one that has come or moved still takes no press for a moment', (t) => {
+  const { toasts, pass } = store(t)
+  let less = true
+  const drawn = new DrawnToasts(toasts, () => !less)
+  const seen = (): string[] => drawn.snapshot().map((row) => (row.leaving ? `(${row.toast.title})` : row.toast.title))
+  const presses = (...ids: number[]): boolean[] => ids.map((id) => drawn.takesPress(id))
+  const lower = toasts.add({ kind: 'error', title: '下面的' })
+  const upper = toasts.add({ kind: 'error', title: '上面的' })
+  // There at once: they stand from the moment they came, and are not to be pressed until that has lasted.
+  pass(TOAST_STILL_MS - 1)
+  assert.deepEqual(presses(upper, lower), [false, false])
+  pass(1)
+  assert.deepEqual(presses(upper, lower), [true, true])
+  // The upper one is closed: it is not drawn going, and the lower one is under the pointer at once.
+  toasts.dismiss(upper)
+  assert.deepEqual(seen(), ['下面的'])
+  // The quicker it jumps there, the likelier a second press meant for the other lands on it: it takes none for a moment.
+  assert.deepEqual(presses(upper, lower), [false, false])
+  pass(TOAST_STILL_MS - 1)
+  assert.deepEqual(presses(lower), [false])
+  pass(1)
+  assert.deepEqual(presses(lower), [true])
+  // One that goes by itself is gone at once too.
+  toasts.add({ title: '会自己走的' })
+  pass(TOAST_MS)
+  assert.deepEqual(seen(), ['下面的'])
+  // Movement asked for again: the next one that goes is seen going.
+  less = false
+  toasts.dismiss(lower)
+  assert.deepEqual(seen(), ['(下面的)'])
+  pass(LEAVE_MS)
+  assert.deepEqual(seen(), [])
+  // And asked for less while one is going: it is gone with the next change.
+  const last = toasts.add({ kind: 'error', title: '最后一条' })
+  const other = toasts.add({ kind: 'error', title: '另一条' })
+  toasts.dismiss(last)
+  assert.deepEqual(seen(), ['另一条', '(最后一条)'])
+  less = true
+  toasts.dismiss(other)
+  assert.deepEqual(seen(), [])
+})
+
+test('a notice comes in from the right and goes out to the right, and one that is going can be neither pressed nor read out', async () => {
+  const css = await readFile(new URL('../src/renderer/src/styles.css', import.meta.url), 'utf8')
+  const page = await readFile(new URL('../src/renderer/src/Toasts.tsx', import.meta.url), 'utf8')
+  // In: from beyond its own right edge, leftwards to where it stands.
+  assert.match(css, /@keyframes toast-in \{\s*from \{\s*opacity: 0;\s*transform: translateX\(calc\(100% \+ 12px\)\);\s*\}\s*\}/)
+  // Out: the way it came.
+  assert.match(css, /@keyframes toast-out \{\s*to \{\s*opacity: 0;\s*transform: translateX\(calc\(100% \+ 12px\)\);\s*\}\s*\}/)
+  // Then the room it took closes up, and with it the gap that stood between it and the next: the 8px between the notices.
+  const close = /@keyframes toast-close \{\s*to \{([^}]*)\}\s*\}/.exec(css)
+  assert.ok(close, 'the room closes up')
+  assert.match(close[1], /\n\s*height: 0;/)
+  assert.match(close[1], /\n\s*margin-bottom: -8px;/)
+  const all = /\n\.toasts \{[^}]*\}/.exec(css)
+  assert.ok(all, 'the notices have their rule')
+  assert.match(all[0], /\n\s*gap: 8px;/)
+  // Sliding in and out is cut off at the right edge of the conversation's column, 12px from the notices: a plugin panel's column stays clear.
+  assert.match(all[0], /\n\s*right: calc\(12px \+ var\(--plugin-panel, 0px\)\);/)
+  assert.match(all[0], /\n\s*clip-path: inset\(-\d+px -12px -\d+px -\d+px\);/)
+  const going = /\n\.toast\[data-leaving\] \{[^}]*\}/.exec(css)
+  assert.ok(going, 'one that is going has its rule')
+  assert.match(going[0], /\n\s*pointer-events: none;/)
+  assert.match(going[0], /\n\s*interpolate-size: allow-keywords;/)
+  assert.match(going[0], /\n\s*animation-name: toast-out, toast-close;/)
+  assert.match(going[0], /\n\s*animation-fill-mode: forwards;/)
+  // With less movement asked for, a notice is there at once, and one that has gone is gone at once.
+  assert.match(css, /@media \(prefers-reduced-motion: reduce\) \{\s*\.toast,\s*\.toast-warning::before,\s*\.toast-error::before \{\s*animation: none;/)
+  assert.match(css, /@media \(prefers-reduced-motion: reduce\) \{[^@]*\n\s*\.toast\[data-leaving\] \{\s*display: none;\s*\}/)
+  // Where it is drawn: what is drawn comes from DrawnToasts, the steps take as long as it says, and one that is going is inert.
+  // Asked as a notice comes or goes: the file also loads where there is no window to ask (the tests that draw pages under Node).
+  assert.match(page, /\nconst lessMovement = \(\): boolean => window\.matchMedia\('\(prefers-reduced-motion: reduce\)'\)\.matches\r?\n/)
+  assert.match(page, /\nconst drawn = new DrawnToasts\(toasts, \(\) => !lessMovement\(\)\)\r?\n/)
+  assert.match(page, /useSyncExternalStore\(drawn\.subscribe, drawn\.snapshot\)/)
+  assert.match(page, /const COMING = \{ animationDuration: `\$\{TOAST_IN_MS\}ms` \}/)
+  assert.match(page, /const GOING = \{ animationDuration: `\$\{TOAST_OUT_MS\}ms, \$\{TOAST_CLOSE_MS\}ms`, animationDelay: `0ms, \$\{TOAST_OUT_MS\}ms` \}/)
+  assert.match(page, /data-leaving=\{leaving \? '' : undefined\}\s*aria-hidden=\{leaving \|\| undefined\}\s*inert=\{leaving\}\s*style=\{leaving \? GOING : COMING\}/)
+  // And a press of the pointer on one that has not stood still is stopped before it reaches a button or a link; the keyboard's counts.
+  assert.match(page, /if \(event\.detail === 0 \|\| drawn\.takesPress\(id\)\) return\s*event\.preventDefault\(\)\s*event\.stopPropagation\(\)/)
+  assert.match(page, /onClickCapture=\{heldBack\(toast\.id\)\}\s*onAuxClickCapture=\{heldBack\(toast\.id\)\}/)
+})
+
 test('the band of a notice blinks a few times for what is to be minded or has failed, and for nothing else', async () => {
   // Read as it is in the checkout, whichever way its lines end.
   const css = await readFile(new URL('../src/renderer/src/styles.css', import.meta.url), 'utf8')
@@ -148,4 +366,29 @@ test('the band of a notice blinks a few times for what is to be minded or has fa
   assert.doesNotMatch(css, /\.toast-(?:info|success)::before/)
   // And nothing blinks for someone whose system is set to less movement.
   assert.match(css, /@media \(prefers-reduced-motion: reduce\) \{\s*\.toast,\s*\.toast-warning::before,\s*\.toast-error::before \{\s*animation: none;/)
+})
+
+test('the notices have room for a sentence or two, give way in a narrow column, and never lie over the sidebar or a plugin panel', async () => {
+  const css = await readFile(new URL('../src/renderer/src/styles.css', import.meta.url), 'utf8')
+  const rule = /\n\.toasts \{[^}]*\}/.exec(css)
+  assert.ok(rule, 'the notices have their rule')
+  // The room there is for them: the window less the sidebar and less an open plugin panel's column.
+  assert.match(rule[0], /\n\s*--toast-room:\s*calc\(100vw - var\(--sidebar\) - var\(--plugin-panel, 0px\)\);/)
+  const width = /\n\s*width:\s*min\((\d+)px,\s*max\((\d+)px,\s*var\(--toast-room\) - (\d+)px\),\s*var\(--toast-room\) - (\d+)px\);/.exec(rule[0])
+  assert.ok(width, 'their width goes by the room there is')
+  const [widest, narrowest, keptFree, margins] = width.slice(1).map(Number)
+  // Wider than the narrow card they were, which broke a sentence into four or five lines.
+  assert.ok(widest >= 400, `${widest}px wide`)
+  // In a narrow column they are the card they were, and no narrower: nothing gets worse in a small window.
+  assert.equal(narrowest, 320)
+  // What they leave free at the column's top left is more than a page's way back and its title take there,
+  // and the smallest window (760px, less a sidebar of 240px) is where they are back at that card.
+  assert.ok(keptFree >= 180 && keptFree <= 760 - 240 - narrowest, `${keptFree}px kept free`)
+  // Never wider than the column: 12px on either side of them.
+  assert.equal(margins, 24)
+  // They hang from the right edge of the conversation's column: growing wider takes room on the left alone.
+  assert.match(rule[0], /\n\s*right:\s*calc\(12px \+ var\(--plugin-panel, 0px\)\);/)
+  // The sidebar's width is known where they are placed, folded or not.
+  assert.match(css, /\n\s*--sidebar:\s*clamp\(/)
+  assert.match(css, /:root\[data-sidebar-folded\] \{\s*--sidebar:\s*\d+px;/)
 })

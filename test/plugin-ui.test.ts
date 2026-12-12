@@ -1,7 +1,6 @@
 // Run with: node --test test/plugin-ui.test.ts
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
-import os from 'node:os'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { test } from 'node:test'
 import { createKernel } from '../src/main/kernel.ts'
@@ -22,6 +21,7 @@ import {
   setupOf,
   slotsOf
 } from '../src/shared/plugin-ui.ts'
+import { tempFolder } from './temp-folders.ts'
 
 test('the address of a file of a plugin interface is read back as it was written', () => {
   assert.equal(pluginUiUrl('debug'), 'starbench-plugin://ui/debug/index.js')
@@ -123,7 +123,7 @@ test('what a plugin wants done at the end is taken from what its setup gave back
 })
 
 test('a plugin started again is told apart from one that kept running', async () => {
-  const base = await mkdtemp(path.join(os.tmpdir(), 'starbench-plugin-ui-'))
+  const base = await tempFolder('starbench-plugin-ui-')
   const dir = path.join(base, 'plugins')
   for (const id of ['one', 'two']) {
     await mkdir(path.join(dir, id, 'ui'), { recursive: true })
@@ -251,7 +251,7 @@ test('the names of the app\'s look that plugins lean on are there in the style s
 })
 
 test('a plugin may be an interface and nothing else, and the list says which plugins have one', async () => {
-  const base = await mkdtemp(path.join(os.tmpdir(), 'starbench-plugin-ui-'))
+  const base = await tempFolder('starbench-plugin-ui-')
   const dir = path.join(base, 'plugins')
   const plugin = async (id: string, files: Record<string, string>): Promise<void> => {
     for (const [name, content] of Object.entries({ 'package.json': JSON.stringify({ name: id, version: '1.0.0', type: 'module' }), ...files })) {
@@ -293,7 +293,7 @@ test('a plugin may be an interface and nothing else, and the list says which plu
 })
 
 test('started without plugins, none runs, and the switches still count for the next start', async () => {
-  const base = await mkdtemp(path.join(os.tmpdir(), 'starbench-plugin-ui-'))
+  const base = await tempFolder('starbench-plugin-ui-')
   const dir = path.join(base, 'plugins')
   const stateFile = path.join(base, 'plugins.json')
   for (const id of ['was-on', 'was-off']) {
@@ -327,7 +327,7 @@ test('started without plugins, none runs, and the switches still count for the n
 })
 
 test('the page is handed files from the ui folder of a plugin that is on, and nothing else', async () => {
-  const base = await mkdtemp(path.join(os.tmpdir(), 'starbench-plugin-ui-'))
+  const base = await tempFolder('starbench-plugin-ui-')
   const dir = path.join(base, 'plugins')
   const plugin = async (id: string): Promise<void> => {
     await mkdir(path.join(dir, id, 'ui', 'parts'), { recursive: true })

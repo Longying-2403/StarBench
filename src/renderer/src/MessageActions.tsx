@@ -8,6 +8,7 @@
 
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { KeyboardEvent, MouseEvent, ReactNode, RefObject } from 'react'
+import { hiddenInAnswer } from '../../shared/hidden-chars.ts'
 import { sendsMessage } from '../../shared/shortcuts.ts'
 import type { EnterKey } from '../../shared/shortcuts.ts'
 import { ui } from '../../shared/ui-text.ts'
@@ -47,7 +48,7 @@ function watchPresses(): void {
 export function SentActions({ turn, text, mayAgain, onAgain, onEdit }: { turn: number; text: string; mayAgain: boolean; onAgain: () => void; onEdit: () => void }) {
   const row = useRef<HTMLSpanElement>(null)
   const pressed = usePressed(row)
-  const { copied, tip: copyTip, copy } = useCopy(() => text)
+  const { copied, hidden, tip: copyTip, copy } = useCopy(() => text)
   return (
     <span ref={row} className="msg-acts" data-acts={turn}>
       {mayAgain && (
@@ -68,7 +69,7 @@ export function SentActions({ turn, text, mayAgain, onAgain, onEdit }: { turn: n
         data-tip={copyTip}
         onClick={pressed(copy)}
       >
-        {copied === true ? <CheckIcon /> : <CopyIcon />}
+        {copied === true ? hidden > 0 ? <WarningIcon /> : <CheckIcon /> : <CopyIcon />}
       </button>
     </span>
   )
@@ -82,11 +83,11 @@ export function SentActions({ turn, text, mayAgain, onAgain, onEdit }: { turn: n
 export function ReplyActions({ answer }: { answer: () => string }) {
   const row = useRef<HTMLSpanElement>(null)
   const pressed = usePressed(row)
-  const { copied, tip, copy } = useCopy(answer)
+  const { copied, hidden, tip, copy } = useCopy(answer)
   return (
     <span ref={row} className="msg-acts">
       <button type="button" className={copied === true ? 'msg-act msg-act-done' : 'msg-act'} data-act="copy" aria-label={tip} data-tip={tip} onClick={pressed(copy)}>
-        {copied === true ? <CheckIcon /> : <CopyIcon />}
+        {copied === true ? hidden > 0 ? <WarningIcon /> : <CheckIcon /> : <CopyIcon />}
       </button>
     </span>
   )
@@ -105,16 +106,31 @@ function usePressed(row: RefObject<HTMLElement | null>): (run: () => void) => (e
   }
 }
 
-/** 复制 of what `take` gives when pressed, and for a moment after it what came of it: 已复制, or that it could not be done. */
-function useCopy(take: () => string): { copied: boolean | null; tip: string; copy: () => void } {
+/**
+ * 复制 of what `take` gives when pressed, and for a moment after it what came of it: 已复制, or that
+ * it could not be done. What is copied is the text as it is; where it holds characters that do not
+ * show, how many is said with 已复制, a little longer (D24).
+ */
+function useCopy(take: () => string): { copied: boolean | null; hidden: number; tip: string; copy: () => void } {
   const [copied, setCopied] = useState<boolean | null>(null)
+  const [hidden, setHidden] = useState(0)
   useEffect(() => {
     if (copied === null) return
-    const done = setTimeout(() => setCopied(null), 1500)
+    const done = setTimeout(() => setCopied(null), copied && hidden > 0 ? 4000 : 1500)
     return () => clearTimeout(done)
-  }, [copied])
-  const tip = copied === true ? ui('已复制') : copied === false ? ui('没能复制。') : ui('复制')
-  return { copied, tip, copy: () => void navigator.clipboard.writeText(take()).then(() => setCopied(true), () => setCopied(false)) }
+  }, [copied, hidden])
+  const tip = copied === true ? (hidden > 0 ? ui('已复制，其中有 {0} 个看不见的字符', hidden) : ui('已复制')) : copied === false ? ui('没能复制。') : ui('复制')
+  const copy = (): void => {
+    const text = take()
+    void navigator.clipboard.writeText(text).then(
+      () => {
+        setHidden(hiddenInAnswer(text).length)
+        setCopied(true)
+      },
+      () => setCopied(false)
+    )
+  }
+  return { copied, hidden, tip, copy }
 }
 
 /** What happens to the rest of the conversation once the message goes again: said where it is decided. */

@@ -1,19 +1,20 @@
 // Run with: node --test test/workspace-files.test.ts
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, rm, truncate, writeFile } from 'node:fs/promises'
+import { mkdir, rm, truncate, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 import { pathToFileURL } from 'node:url'
 import { MAX_IMAGE_BYTES, findNamed, howToOpen, pathsNamed, readImage } from '../src/main/workspace-files.ts'
 import { fetchablePicture, namesFile, webAddress, writtenAddress } from '../src/shared/links.ts'
+import { tempFolder } from './temp-folders.ts'
 
 // The smallest PNG there is: one transparent pixel.
 const PIXEL = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64')
 
 /** A workspace with a picture, a picture whose name has a space and Chinese in it, a page, a script and a folder. */
 async function workspaceWithFiles(): Promise<string> {
-  const root = await mkdtemp(path.join(os.tmpdir(), 'starbench files '))
+  const root = await tempFolder('starbench files ')
   await mkdir(path.join(root, 'out', 'charts'), { recursive: true })
   await writeFile(path.join(root, 'sunset.png'), PIXEL)
   await writeFile(path.join(root, 'out', '海上 夕阳.PNG'), PIXEL)

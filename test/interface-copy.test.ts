@@ -1,7 +1,5 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { mkdtemp, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
@@ -15,7 +13,7 @@ import {
   NOT_SAVED, SESSION_HELD, UNSENT, notRead, notSaved, noteHeldText, reasonAfter, sessionHeldText, unreadNotice
 } from '../src/shared/own-files.ts'
 import { LOCAL_UNREACHED, isLocalUnreachable, serviceDisplayText } from '../src/shared/types.ts'
-import { selectUiLanguage, ui, uiCopy, uiTemplate } from '../src/shared/ui-text.ts'
+import { selectUiLanguage, ui, uiCopy, uiSimplified, uiTemplate } from '../src/shared/ui-text.ts'
 import type { UiKey } from '../src/shared/ui-text.ts'
 import { whenText } from '../src/shared/when.ts'
 import {
@@ -25,6 +23,7 @@ import {
 import { ToastStore } from '../src/shared/toasts.ts'
 import { itemsFromSession, itemsReducer } from '../src/renderer/src/items.ts'
 import { SETTINGS_TEXT } from '../src/renderer/src/settings-text.ts'
+import { tempFolder } from './temp-folders.ts'
 
 test('every interface language has exactly the same keys, nonempty values and interpolation slots', () => {
   const keys = [...uiCopy['zh-CN'].keys()].sort()
@@ -338,13 +337,12 @@ test('English sentences and colon labels leave a space before the next fragment'
 })
 
 test('the provider form and transcript compaction mark render in each interface language', async (t) => {
-  const cacheDir = await mkdtemp(join(tmpdir(), 'starbench-ui-copy-'))
+  const cacheDir = await tempFolder('starbench-ui-copy-')
   let server: ViteDevServer | undefined
   t.after(async () => {
     try {
       await server?.close()
     } finally {
-      await rm(cacheDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
     }
   })
   server = await createServer({
@@ -472,4 +470,65 @@ test('a Git refusal keeps its English log and tool wording when the permission w
     warnings.add(warning)
   }
   assert.equal(warnings.size, 3)
+})
+
+test('简体中文 for a text written in English is for a person only: code, models, logs and files get the original wording', async () => {
+  const { InterfaceError, errorForPage, forInterface, forModel, installInterfaceLanguage, setInterfaceLanguage } = await import('../src/main/interface-language.ts')
+  const { parseMcpConfig } = await import('../src/main/mcp.ts')
+  const { redirectNotice } = await import('../src/main/providers/redirect.ts')
+  const han = /\p{Script=Han}/u
+  const slots = (text: string) => [...text.matchAll(/\{(\d+)\}/g)].map((match) => match[1]).sort()
+  assert.ok(uiSimplified.size >= 22)
+  for (const [key, text] of uiSimplified) {
+    // A key of the tables whose original is the English wording, with Chinese words that take the same values.
+    assert.equal(uiCopy['zh-CN'].get(key), key, key)
+    assert.equal(uiCopy.en.get(key), key, key)
+    assert.ok(!han.test(key), key)
+    assert.ok(han.test(text) && text.trim() === text, key)
+    assert.deepEqual(slots(text), slots(key), key)
+    // No letters of the other Chinese: each of the two is written in its own.
+    assert.notEqual(text, uiCopy['zh-Hant'].get(key), key)
+  }
+
+  installInterfaceLanguage()
+  const closed = 'Connection closed'
+  const untouched = 'No model was named.'
+  assert.ok(!uiSimplified.has(untouched))
+  for (const { id } of UI_LANGUAGES) {
+    setInterfaceLanguage(id)
+    // Whatever the person reads the interface in: what nobody asked for through it reads as it was written.
+    assert.equal(ui(closed), closed, id)
+    assert.equal(forModel(() => ui(closed)), closed, id)
+    assert.equal(forInterface(() => forModel(() => ui(closed))), closed, id)
+    assert.equal(await forInterface(async () => { await Promise.resolve(); return forModel(async () => { await Promise.resolve(); return ui(closed) }) }), closed, id)
+  }
+  setInterfaceLanguage('zh-CN')
+  assert.equal(forInterface(() => ui(closed)), '连接已关闭')
+  assert.equal(forInterface(() => ui(untouched)), untouched, 'one without words of its own reads as before')
+  setInterfaceLanguage('zh-Hant')
+  assert.equal(forInterface(() => ui(closed)), '連線已關閉')
+  setInterfaceLanguage('en')
+  assert.equal(forInterface(() => ui(closed)), closed)
+
+  // An error of the app's own: its message, which a log or a tool gets, is the original; the page gets the person's words.
+  setInterfaceLanguage('zh-CN')
+  const refused = (): unknown => {
+    try {
+      parseMcpConfig('{"mcpServers":{"a":{}}}')
+    } catch (err) {
+      return err
+    }
+    return undefined
+  }
+  for (const err of [refused(), forInterface(refused)]) {
+    assert.ok(err instanceof InterfaceError)
+    assert.equal(err.message, 'Server "a" needs either "command" or "url"')
+    assert.equal((errorForPage(err) as Error).message, 'Server "a" 需要 "command" 或 "url"，两样只写一样')
+  }
+  // A service that sends the request on: the same two sides.
+  const sent = redirectNotice(307, 'https://elsewhere.example/v1?key=1', 'https://api.example/v1')
+  assert.equal(sent.message, 'The service sent the request on to https://elsewhere.example (HTTP 307). StarBench does not follow it there with the API key; if that is the right address, enter it in Settings.')
+  assert.equal(sent.page, '服务把请求转到了 https://elsewhere.example（HTTP 307）。StarBench 不会带着 API Key 跟过去；如果那才是正确的地址，请在设置里填写它。')
+  assert.match(redirectNotice(302, null, 'https://api.example/v1').page, /^服务把请求转到了别的地方（HTTP 302）。StarBench 不会带着 API Key 跟过去；/)
+  setInterfaceLanguage('zh-CN')
 })

@@ -211,6 +211,14 @@ export function stopReason(key: UiKey, ...args: string[]): { stopped: string; pa
   return pageReason === stopped ? { stopped } : { stopped, pageReason }
 }
 
+/** How a list of models is asked for. */
+export interface ListOptions {
+  /** Ends the asking: nobody waits for the list any more. */
+  signal?: AbortSignal
+  /** How long the whole list is given, where it comes in pages. For tests. */
+  timeoutMs?: number
+}
+
 export interface ProviderAdapter {
   /**
    * Streams one assistant message. Resolves with whatever arrived when the request is aborted;
@@ -218,7 +226,7 @@ export interface ProviderAdapter {
    * model takes no tools.
    */
   complete(request: ModelRequest): Promise<ModelReply>
-  listModels(connection: Connection): Promise<ModelChoice[]>
+  listModels(connection: Connection, options?: ListOptions): Promise<ModelChoice[]>
   /** Null when the service has nothing usable to say about the model. */
   modelInfo(connection: Connection): Promise<ModelInfo | null>
 }

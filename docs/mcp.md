@@ -48,13 +48,19 @@ MCP（Model Context Protocol）是给模型接入外部工具的通用协议。�
 
 配置保存在数据目录的 `mcp.json` 里。`env` 和 `headers` 里的值会像 API Key 一样用系统凭据加密后再写进去，换电脑或换 Windows 账户后需要重新填写；设置页里编辑时看到的是原文。直接改 `mcp.json` 时也可以写原文，应用下次启动或在设置页保存时会把它加密。
 
+`mcp.json` 不是有效的 JSON 时，MCP 页只写明第几行第几列附近有错，不显示文件的内容，也不能从这一页保存，免得你手写在里面的令牌露出来；用别的编辑器改好保存以后，这一页会自己读到。
+
 ### 工具
 
 服务器提供的工具以 `mcp__服务器名__工具名` 的形式出现，名字里不合规的字符会被替换成下划线。
 
 工具列表可以分很多页返回，应用全部读完才使用。一个服务器最多 1000 个工具、100 页，读完整个列表最多 2 分钟；超过其中一项，或者服务器两次给出同一页作为下一页，这个服务器就算出错，它的工具一个都不使用，原因写在状态下面。
 
+工具的说明和参数格式也有大小上限，按 token 估算：一个工具最多 16,000，一个服务器的工具加起来最多 128,000，所有 MCP 服务器加起来最多 256,000。超出的工具不提供给模型，状态下面写明是哪些。
+
 除了"完全权限"（直接执行）和"仅可查看"（不执行），每次调用 MCP 工具前都会征求你的同意，因为工具的说明是服务器自己写的，无法据此判断它是否安全。确认框里可以选"本次会话不再询问「工具名」"，它只对这一个工具生效，重启应用后恢复询问。
+
+插件页"连接器"标签里的连接器，底层也是 MCP 服务器，由应用代管：不在这里列出，也不能在这里改（见[连接器](connectors.md)）。这里如果有叫 `github` 的服务器（不分大小写），这个服务器照旧，GitHub 连接器不连接。
 
 ### 状态
 
@@ -120,13 +126,19 @@ Each server has either a `command` to start a process on your computer or a `url
 
 StarBench saves the configuration in `mcp.json` in the data directory. It encrypts `env` and `headers` values with your operating system credentials before saving them, just as it does API keys. Re-enter them if you change computers or Windows accounts. The editor in Settings shows them in plain text. If you edit `mcp.json` directly, you can enter plain text. StarBench encrypts it the next time it starts or you save in Settings.
 
+When `mcp.json` is not valid JSON, the MCP tab says only near which line and column the error is. It does not show the file's contents and cannot save from that tab, so that tokens you wrote in the file are not shown. Once you fix it in another editor and save it, the tab reads it by itself.
+
 ### Tools
 
 Tools provided by a server appear as `mcp__服务器名__工具名`, where the two components are the server and tool names. Unsupported characters in a name are replaced with underscores.
 
 A server can return its tool list in many pages, and StarBench reads all of them before using any tool. A server can have at most 1,000 tools and 100 pages, and reading the whole list can take at most 2 minutes. If a server goes over any of these limits, or gives the same page as the next page twice, it counts as failed: none of its tools are used, and the reason is shown below its status.
 
+Tool descriptions and parameter formats also have size limits, estimated in tokens: at most 16,000 for one tool, 128,000 for the tools of one server together, and 256,000 for the tools of all MCP servers together. Tools beyond that are not offered to the model, and their names are shown below the server's status.
+
 Except in Full access (完全权限), where MCP tools run without asking, and View only (仅可查看), where they do not run, StarBench asks for your approval before each MCP tool call, because the server supplies its own tool descriptions and StarBench cannot use them to determine whether a tool is safe. In the approval dialog you can select **Don't ask again about this tool in this conversation** (本次会话不再询问「工具名」). That choice applies only to that tool. Restarting StarBench brings the prompts back.
+
+Connectors on the **Connectors** (连接器) tab of the Plugins page are MCP servers underneath, managed by StarBench: they are not listed here and cannot be changed here (see [Connectors](connectors.md#english)). If a server here is called `github` (in any case), that server stays as it is and the GitHub connector does not connect.
 
 ### Status
 

@@ -6,18 +6,18 @@
 // reads where the server starts it.
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
-import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 import { McpManager } from '../src/main/mcp.ts'
 import { ToolRegistry } from '../src/main/tools.ts'
 import { program, withGit } from './git-scratch.ts'
 import { clear } from './links.ts'
+import { tempFolder } from './temp-folders.ts'
 
 const fixture = path.join(import.meta.dirname, 'fixtures', 'mcp-git.mjs')
 
 test('a git that a local MCP server starts is given the setting, after those that its configuration hands on', withGit, async (t) => {
-  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'starbench mcp git ')))
+  const root = await fs.realpath(await tempFolder('starbench mcp git '))
   // In the place of the person's own settings is a file that turns the setting on, as the
   // installer of git for Windows does. The servers work in a folder that is no repository.
   const own = { GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: path.join(root, 'gitconfig') }

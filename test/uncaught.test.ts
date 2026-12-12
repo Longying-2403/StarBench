@@ -6,9 +6,7 @@ import type { Context } from 'cordis'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { EventEmitter } from 'node:events'
-import { mkdtempSync } from 'node:fs'
-import { mkdir, mkdtemp, writeFile } from 'node:fs/promises'
-import os from 'node:os'
+import { mkdir, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { test } from 'node:test'
 import { pathToFileURL } from 'node:url'
@@ -26,9 +24,10 @@ import { CLOSING_MS, QUIET_MS, TELL_EVERY_MS, TOLD_APART_MS, Uncaught, asPlugin,
 import type { PluginFailure, UncaughtNotice } from '../src/shared/types.ts'
 import { isWhole } from '../src/shared/well-formed.ts'
 import { GOES_ON_MS } from './waiting.ts'
+import { tempFolder, tempFolderSync } from './temp-folders.ts'
 
 /** This run's own: one test puts a file there, and these tests may be running somewhere else too. */
-const base = mkdtempSync(path.join(os.tmpdir(), 'starbench-uncaught-names-'))
+const base = tempFolderSync('starbench-uncaught-names-')
 const APP = path.join(base, 'app')
 /** The folder of a plugin with this id. */
 const folder = (id: string): string => path.join(base, 'data', 'plugins', id)
@@ -493,7 +492,7 @@ export function apply(ctx) {
 `
 
 test("whatever a plugin hands to the app runs as its code when the app calls it, and is otherwise what it handed over", async () => {
-  const dir = await mkdtemp(path.join(os.tmpdir(), 'starbench-uncaught-'))
+  const dir = await tempFolder('starbench-uncaught-')
   await mkdir(path.join(dir, 'plugins', 'probe'), { recursive: true })
   await writeFile(path.join(dir, 'plugins', 'probe', 'package.json'), JSON.stringify({ name: 'Probe', version: '1.0.0', type: 'module' }))
   await writeFile(path.join(dir, 'plugins', 'probe', 'index.js'), HANDS_OVER)
@@ -730,7 +729,7 @@ export function apply(ctx) {
 `
 
 test('whatever a plugin fails at where nobody catches it, the process goes on and knows which plugin it was', async () => {
-  const dir = await mkdtemp(path.join(os.tmpdir(), 'starbench-uncaught-'))
+  const dir = await tempFolder('starbench-uncaught-')
   await mkdir(path.join(dir, 'plugins', 'fails'), { recursive: true })
   await writeFile(path.join(dir, 'plugins', 'fails', 'package.json'), JSON.stringify({ name: '出错的插件', version: '1.0.0', type: 'module' }))
   await writeFile(path.join(dir, 'plugins', 'fails', 'index.js'), FAILS)
@@ -796,4 +795,30 @@ test('whatever a plugin fails at where nobody catches it, the process goes on an
   assert.deepEqual([left.kind, left.plugin, left.failure?.where, left.failure?.count], ['error', 'fails', lineOf('left'), 1])
   assert.deepEqual(left.notices, [{ message: 'left running', plugin: { id: 'fails', name: '出错的插件', running: false, where: lineOf('left') } }])
   assert.deepEqual(by('own'), { way: 'own', kind: 'error', plugin: null }, 'what is no plugin’s is laid on none')
+})
+
+test("what a plugin listens with fails as the app calls it: the app caught that, and it is the plugin's failure all the same", () => {
+  const uncaught = keeping('bot', 'other')
+  // As the main process hands on what the two registries caught (index.ts).
+  const failedFor = (owner: string, err: unknown): void => void asPlugin(owner, () => uncaught.record(err))
+  const chat = new ChatRegistry(failedFor)
+  const trace = new TraceRegistry(failedFor)
+  // The stack of the first names files of this test only, and the second has none at all.
+  chat.observe(() => {
+    throw new Error('the listener broke')
+  }, 'bot')
+  trace.observe(() => {
+    throw 'the watcher broke'
+  }, 'other')
+
+  chat.emit({ type: 'turn-end', conversation: 'c', reason: 'done' })
+  assert.equal(uncaught.failureOf('bot')?.message, 'the listener broke')
+  // What the plugin words is kept as text: nothing of it that steers a terminal or turns the direction of text around.
+  const steering = `red${String.fromCharCode(27)}[31m and ${String.fromCodePoint(0x202e)}turned${String.fromCodePoint(0x2066)}${String.fromCharCode(7)}`
+  assert.equal(asPlugin('bot', () => uncaught.record(new Error(steering))), 'bot')
+  assert.equal(uncaught.failureOf('bot')?.message, 'red [31m and turned')
+  assert.equal(uncaught.failureOf('other'), undefined)
+  trace.emit({} as ExchangeDraft, 'c')
+  assert.equal(uncaught.failureOf('other')?.count, 1)
+  assert.deepEqual(uncaught.take().map((notice) => notice.plugin?.id), ['bot', 'other'], 'the person is told of both, as of any other failure of a plugin')
 })

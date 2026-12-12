@@ -16,6 +16,7 @@ import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import type { ImageAttachment, PdfAttachment } from '../shared/attachments.ts'
 import type { Session } from '../shared/types.ts'
+import { syncFolder, writeWholeFile } from './json-file.ts'
 
 /** What is kept in a file of its own beside its conversation: pictures, and PDFs, which are kept the same way. */
 type Kept = ImageAttachment | PdfAttachment
@@ -50,12 +51,14 @@ export async function keepPictures(session: Pick<Session, 'id' | 'messages'>, ro
     const name = `${createHash('sha256').update(bytes).digest('hex')}.${EXTENSIONS[picture.type] ?? 'png'}`
     const dir = picturesDir(root, session.id)
     const file = path.join(dir, name)
-    if (!(await fs.stat(file).then(() => true, () => false))) {
-      await fs.mkdir(dir, { recursive: true })
-      // Written whole or not at all: a reader never finds half a picture under its name.
-      const tmp = `${file}.${process.pid}.${Date.now()}.tmp`
-      await fs.writeFile(tmp, bytes)
-      await fs.rename(tmp, file)
+    // A file of that name holds this very picture: the name is the hash of its bytes. Anything else
+    // there, a link among it, is not looked through but written over.
+    if (!(await fs.lstat(file).then((found) => found.isFile(), () => false))) {
+      // Whole or not at all, and down to the disk before it takes its name (A14): a computer that
+      // loses its power leaves no half picture under the name, nor one full of zeros. A temporary
+      // file left behind is never taken for a picture, as its name is none (`FILE_NAME`).
+      await writeWholeFile(file, bytes)
+      await syncFolder(dir)
     }
     picture.file = name
   }

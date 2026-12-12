@@ -6,11 +6,11 @@
 // skill, and have to stay word for word. Any skill of the same name, the person's own or a plugin's,
 // takes the place of one that comes with the app.
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, readdir, readFile, writeFile } from 'node:fs/promises'
-import os from 'node:os'
+import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { test } from 'node:test'
 import { BUILTIN_SKILLS, SkillStore, parseSkill, skillsPrompt } from '../src/main/skills.ts'
+import { tempFolder } from './temp-folders.ts'
 
 const BUILTIN = path.resolve('skills')
 /** What one description may take, in characters: well under the 600 StarBench cuts at. */
@@ -34,7 +34,7 @@ async function writeSkill(root: string, folder: string, description: string, bod
 
 test('every skill that comes with the app is found under its name, says briefly when it is for, and names the files it carries', async () => {
   const folders = await readdir(BUILTIN)
-  const base = await mkdtemp(path.join(os.tmpdir(), 'starbench-builtin-skills-'))
+  const base = await tempFolder('starbench-builtin-skills-')
   // Wired as the app wires it: the person's own folder (empty here) first, the app's last.
   const listed = await new SkillStore(path.join(base, 'skills'), BUILTIN).list()
   assert.deepEqual(listed.map((s) => s.name).sort(), [...folders].sort(), 'each folder is a skill, found under the name of the folder')
@@ -82,7 +82,7 @@ test("what the skills that come with the app carry is the repository's own docum
 })
 
 test("the app's skills are listed and loaded like any other, and give way to the person's and a plugin's of the same name", async () => {
-  const base = await mkdtemp(path.join(os.tmpdir(), 'starbench-builtin-skills-'))
+  const base = await tempFolder('starbench-builtin-skills-')
   const userDir = path.join(base, 'skills')
   const appDir = path.join(base, 'app-skills')
   const pluginDir = path.join(base, 'plugin-skills')

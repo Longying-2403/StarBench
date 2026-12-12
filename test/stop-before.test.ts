@@ -5,16 +5,15 @@
 // the call was made, before anything has been looked at.
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
-import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 import type { TestContext } from 'node:test'
 import { ToolRegistry, registerBuiltinTools } from '../src/main/tools.ts'
+import { tempFolder } from './temp-folders.ts'
 
 /** A folder for a test, by where it really is, and gone again after it. */
 async function scratch(t: TestContext): Promise<string> {
-  const base = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'starbench stop ')))
-  t.after(() => fs.rm(base, { recursive: true, force: true }))
+  const base = await fs.realpath(await tempFolder('starbench stop ', t))
   return base
 }
 

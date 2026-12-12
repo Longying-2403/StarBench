@@ -5,19 +5,18 @@
 // asking: a hook or a line of git's configuration is a command waiting for the next `git status`.
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { link, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
-import os from 'node:os'
+import { link, mkdir, symlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { test } from 'node:test'
 import type { TestContext } from 'node:test'
 import { MemoryService } from '../src/main/memory.ts'
 import { ToolRegistry, registerBuiltinTools, runsOnItsOwn } from '../src/main/tools.ts'
 import { rulingFor, runsOnItsOwnPart } from '../src/shared/permissions.ts'
+import { tempFolder } from './temp-folders.ts'
 
 /** A workspace that is a git repository, as most are. */
 async function repository(t: TestContext): Promise<{ base: string; workspace: string }> {
-  const base = await mkdtemp(path.join(os.tmpdir(), 'starbench runs '))
-  t.after(() => rm(base, { recursive: true, force: true }))
+  const base = await tempFolder('starbench runs ', t)
   const workspace = path.join(base, 'workspace')
   await mkdir(path.join(workspace, '.git', 'hooks'), { recursive: true })
   await mkdir(path.join(workspace, 'src'))

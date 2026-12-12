@@ -8,7 +8,6 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
-import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 import type { TestContext } from 'node:test'
@@ -21,6 +20,7 @@ import { onlyPlaceReaches } from '../src/shared/attachments.ts'
 import type { Attachment } from '../src/shared/attachments.ts'
 import type { PermissionMode } from '../src/shared/permissions.ts'
 import type { ChatMessage } from '../src/shared/types.ts'
+import { tempFolder } from './temp-folders.ts'
 
 const bytes = (...parts: (string | number[] | Buffer)[]): Buffer =>
   Buffer.concat(parts.map((part) => (typeof part === 'string' ? Buffer.from(part, 'latin1') : Buffer.from(part))))
@@ -90,8 +90,7 @@ test('what read_file says of a file that is no text: what it is, nothing of it, 
 
 /** A workspace of its own, with files in it, and read_file of the app's own tools there. */
 async function scene(t: TestContext, files: Record<string, Buffer>, commandsRun?: boolean) {
-  const workspace = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'starbench not text ')))
-  t.after(() => fs.rm(workspace, { recursive: true, force: true }))
+  const workspace = await fs.realpath(await tempFolder('starbench not text ', t))
   for (const [name, data] of Object.entries(files)) await fs.writeFile(path.join(workspace, name), data)
   const registry = new ToolRegistry()
   registerBuiltinTools(registry)
@@ -114,10 +113,14 @@ test('read_file of a file that is no text shows nothing of it, whichever part is
 test('read_file of a text that is not UTF-8 shows it as before, with its note, page by page', async (t) => {
   const read = await scene(t, { 'gbk.txt': TEXTS.GBK, 'big5.txt': TEXTS.Big5, 'utf16.txt': TEXTS['UTF-16 LE with its mark'], 'utf8.txt': TEXTS['UTF-8'] })
   const NOTE = '[This file is not UTF-8 text: what could not be read is shown as U+FFFD. Do not change it with edit_file, and do not write it back with write_file from what is shown here: what could not be read would be lost.]'
-  for (const name of ['gbk.txt', 'big5.txt', 'utf16.txt']) {
+  for (const name of ['gbk.txt', 'big5.txt']) {
     assert.equal((await read(name)).split('\n')[0], NOTE, name)
     assert.equal((await read(name, { offset: 2, limit: 1 })).split('\n')[0], NOTE, `${name}: the second page`)
   }
+  // UTF-16 that says so by its mark is read as it reads, with a note of its own on every page (D23).
+  const UTF16_NOTE = '[This file is UTF-16 text, not UTF-8: it is shown as it reads. Do not change it with edit_file, and do not write it back with write_file from what is shown here: write_file writes UTF-8, so the file would no longer be the same file.]'
+  assert.equal((await read('utf16.txt')).split('\n')[0], UTF16_NOTE)
+  assert.equal(await read('utf16.txt', { offset: 2, limit: 1 }), `${UTF16_NOTE}\n2\tkeep this line\n[EOF]`)
   // The second line of a code page of one or two bytes a character is plain letters, read as they are.
   for (const name of ['gbk.txt', 'big5.txt']) assert.equal((await read(name, { offset: 2, limit: 1 })).split('\n')[1], '2\tkeep this line', name)
   assert.equal(await read('utf8.txt'), '1\tone 中文\n2\tkeep this line\n[EOF]')
@@ -128,8 +131,7 @@ test('read_file of a text that is not UTF-8 shows it as before, with its note, p
 
 /** A turn in which a stand-in for a model reads a PDF, in a conversation of the mode given. Says what came of the read. */
 async function readInTurn(t: TestContext, mode: PermissionMode): Promise<string> {
-  const workspace = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'starbench not text turn ')))
-  t.after(() => fs.rm(workspace, { recursive: true, force: true }))
+  const workspace = await fs.realpath(await tempFolder('starbench not text turn ', t))
   await fs.writeFile(path.join(workspace, 'a.pdf'), NOT_TEXTS.PDF[0])
   const chunk = (delta: object): string => `data: ${JSON.stringify({ id: 'x', object: 'chat.completion.chunk', choices: [{ index: 0, delta }] })}\n\n`
   let requests = 0

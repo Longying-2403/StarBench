@@ -11,7 +11,7 @@ You can configure several model providers at once, including DeepSeek, OpenAI, A
 StarBench can show its interface in Simplified Chinese, Traditional Chinese, or English (Settings → General → Interface language). This guide uses the English names of controls and gives the Simplified Chinese names in parentheses, such as Settings → General (设置 → 通用).
 
 > [!WARNING]
-> **Versions 0.1.0-r.14 and earlier have security issues and operations that can lose files. They are fixed starting with 0.1.0-r.16** (0.1.0-r.15 was not released separately). If you still use an older version, please update to 0.1.0-r.16. Until you update, the warnings at the beginning of the [0.1.0-r.14 release notes](https://github.com/Longying-2403/StarBench/releases/tag/v0.1.0-r.14) still apply. Also, please update Git to Git for Windows 2.56.1 or later. Earlier versions have security vulnerabilities that the Git project has published.
+> **Versions 0.1.0-r.14 and earlier have security issues and operations that can lose files. They are fixed starting with 0.1.0-r.16** (0.1.0-r.15 was not released separately). **Version 0.1.0-r.16 also has several security and privacy issues, fixed starting with 0.1.0-r.17.** If you still use an older version, please update to 0.1.0-r.17. Until you update, the warnings at the beginning of the [0.1.0-r.14 release notes](https://github.com/Longying-2403/StarBench/releases/tag/v0.1.0-r.14) still apply. Also, please update Git to Git for Windows 2.56.1 or later. Earlier versions have security vulnerabilities that the Git project has published.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/screenshot-dark-en.png">
@@ -37,13 +37,13 @@ npm run dev
 
 ## Contents
 
-- **Using StarBench** · [Features](#features) · [User guide](#user-guide) · [Plugins, Skills, and MCP](#extensions)
+- **Using StarBench** · [Features](#features) · [User guide](#user-guide) · [Plugins, connectors, Skills, and MCP](#extensions)
 - **Development and packaging** · [Run from source](#run-from-source) · [Development](#development) · [Packaging a standalone app](#packaging-a-standalone-app) · [Project layout](#project-layout)
-- **Project information** · [Security notes](#security-notes) · [Known issues](KNOWN_ISSUES.md#english) · [Changelog](CHANGELOG.md#english) · [Not yet implemented](#not-yet-implemented) · [Feedback](#feedback) · [License](#license)
+- **Project information** · [Security notes](#security-notes) · [Known issues](KNOWN_ISSUES.md#english) · [Changelog](CHANGELOG.md#english) · [Not yet implemented](#not-yet-implemented) · [License](#license)
 
 ## Features
 
-Connect an OpenAI-compatible service and switch between a hosted model and a local one in the same conversation. Multiple conversations can work at once, and StarBench automatically compacts the context of long conversations. MCP, Skills, and plugins can add tools and workflows.
+Connect an OpenAI-compatible service and switch between a hosted model and a local one in the same conversation. Multiple conversations can work at once, and StarBench automatically compacts the context of long conversations. MCP, Skills, and plugins can add tools and workflows, and with the GitHub connector the model can read your repositories, issues, and pull requests.
 
 <details>
 <summary>Model providers, web search, and debugging</summary>
@@ -73,7 +73,7 @@ Connect an OpenAI-compatible service and switch between a hosted model and a loc
 - Approval dialogs identify the workspace folder and mark invisible characters in commands, such as control characters that reverse text direction, with a red box. You can also choose an option such as “Don't ask again about running commands in this conversation” (本次会话不再询问「执行命令」). Approval dialogs and code in replies show every character exactly as it is, so `<=` and `!=` are not drawn as ≤ and ≠. An approval dialog appears only in its own conversation. When another conversation is waiting for your approval, a blue notice appears at the top right. Select **Open conversation** (打开对话) to go there. The notice itself never approves anything for you.
 - File operations are confined to the selected workspace folder.
 - Use **+** at the lower left of the composer to attach files of any type or choose a Skill or command. You can also drag or paste files into the composer. Typing `/` opens the picker with separate groups for commands and Skills. See “Attaching files to a message.” When you attach a file whose content the model cannot get (such as a Word file, an archive, or a PDF the current model cannot read directly), a notice at the top right says **Only the file’s location reaches the model** (模型只会拿到文件的位置), and the file shows a yellow triangle in the composer.
-- API keys, ChatGPT sign-in details, and the values of environment variables and request headers in MCP configurations are encrypted with operating-system credentials (Windows DPAPI, macOS Keychain, or Linux libsecret). They are stored outside the project directory. Enter them again if you change computers or Windows accounts.
+- API keys, ChatGPT sign-in details, connector tokens, and the values of environment variables and request headers in MCP configurations are encrypted with operating-system credentials (Windows DPAPI, macOS Keychain, or Linux libsecret). They are stored outside the project directory. Enter them again if you change computers or Windows accounts.
 
 </details>
 
@@ -129,26 +129,27 @@ Connect an OpenAI-compatible service and switch between a hosted model and a loc
 - Drag the sidebar's right edge to resize it. Double-click the edge to restore the default width.
 - Use the button at the upper right of the sidebar or press `Ctrl+B` to collapse it to a narrow strip showing the StarBench icon, Expand (展开侧边栏), New conversation (新对话), and Settings (设置). StarBench remembers whether it was collapsed. Pressing `Ctrl+K` while it is collapsed expands it and focuses the search box.
 - On Windows, the StarBench icon and name occupy the upper left of the window in place of the system title bar. Minimize, Maximize, and Close are at the upper right. Drag the blank area at the top, the sidebar icon, or the app name to move the window.
-- Settings → About (设置 → 关于) shows the app version and revision, such as 0.1.0-r.16, links to the GitHub repository and issue tracker, and author information.
+- Settings → About (设置 → 关于) shows the app version and revision, such as 0.1.0-r.17, links to the GitHub repository and issue tracker, and author information. After an update, its **This update** (本次更新) row lists the fixes and changes of that version and links to the full release notes, and a blue dot marks the sidebar entry and the tab of each page with new features until you open that tab (not after a first install).
 - **Check for updates (Beta).** Select Check for updates (检查更新) in Settings → About (设置 → 关于) to query GitHub for a newer published version. If one is available, StarBench links to its download page, which opens in your browser. The app does not download or install the update itself. A cloud-and-arrow button beside Settings in the sidebar then opens About. You can turn on automatic update checks (自动检查更新) to check at startup, at most once a day. This is off by default. The checker is in beta and may not work in beta releases. See “Other behavior.”
-- Select **Plugins** (插件) in the sidebar to open the Plugins page in the main view, with three tabs: Plugins, MCP, and Skills. Select it again or choose Back to conversation (返回对话) to return with your draft intact. On the Plugins tab, the Built-in features (内置功能) group currently contains Memory. You can turn it off there.
+- Select **Plugins** (插件) in the sidebar to open the Plugins page in the main view, with four tabs: Plugins, Connectors, MCP, and Skills. Select it again or choose Back to conversation (返回对话) to return with your draft intact. On the Plugins tab, the Built-in features (内置功能) group currently contains Memory. You can turn it off there.
 - Plugins can listen to conversations and write messages into them under a name of their own, for example a bot that chats along. Such messages are framed on their own, labeled with the signature and the plugin's name, and do not make the model answer. When they are sent to the model, they are marked as not coming from you, and the model treats them as what another participant said. The Plugins page shows which plugins can read and write conversations. See “Conversations” in [docs/plugins.md](docs/plugins.md#conversations).
 - Settings opens in the main view with tabs for Models (模型), Usage (用量), General (通用), Appearance (外观), and About (关于) on the left and their content on the right. At startup, StarBench opens Settings if no usable provider is configured.
 - The interface can be in Simplified Chinese, Traditional Chinese, or English. Choose it in Settings → General → Interface language (设置 → 通用 → 界面语言); the change takes effect immediately and is kept after a restart. The descriptions of built-in Skills and the built-in plugin “调试面板” (debug panel) are available only in Simplified Chinese for now.
 - In Settings → Appearance, choose System (跟随系统), Light (浅色), or Dark (深色). Changes take effect immediately and are remembered. System is the default. Plugin panels and Google Search suggestions follow the app theme. This page also adjusts the text size, the font, and the code font, with a preview. If the computer has Noto Sans (思源黑体), it is the default font.
-- Notifications appear at the upper right, with a colored stripe for each type. A notice might tell you that this conversation is using your ChatGPT plan or that a plugin's interface encountered an error. Normal notifications disappear automatically, while errors remain until dismissed. A yellow warning or red error stripe flashes five times, unless animations are disabled in your system settings.
+- Notifications appear at the upper right, with a colored stripe for each type. A notice might tell you that this conversation is using your ChatGPT plan or that a plugin's interface encountered an error. Normal notifications disappear automatically, while errors remain until dismissed. A yellow warning or red error stripe flashes five times, unless animations are disabled in your system settings. Notifications are at most 480 pixels wide and slide in when they appear and out when they go, except with animations disabled.
 
 </details>
 
 ## Extensions
 
-There are three ways to extend the model's capabilities, all managed on the sidebar's Plugins page, in three tabs: Plugins, MCP, and Skills.
+There are four ways to extend the model's capabilities, all managed on the sidebar's Plugins page, in four tabs: Plugins, Connectors, MCP, and Skills.
 
 | Extension | What you provide | When to use it | Documentation |
 |---|---|---|---|
 | Plugin | A JavaScript module that registers tool functions and can add buttons or panels | Run code, access the local machine, or provide a custom interface | [Plugin API](docs/plugins.md#english) · [Plugin UI](docs/plugin-ui.md#english) |
 | Skill | A `SKILL.md` instruction file | Teach the model a procedure or convention | [Skills](docs/skills.md#english) |
 | MCP | A server configuration | Connect an existing tool server | [MCP](docs/mcp.md#english) |
+| Connector | A read-only token created on GitHub | Let the model read your GitHub repositories, issues, and pull requests, private ones included | [Connectors](docs/connectors.md#english) |
 
 The [`examples/` directory](examples) contains two plugins you can copy (one adds a tool, one adds a panel) and a sample Skill. The bundled [Debug Panel plugin](plugins/debug) uses the same plugin API. Two [bundled Skills](skills), `create-skill` and `create-plugin`, help the model write Skills and plugins in StarBench's format.
 
@@ -284,7 +285,7 @@ The bundled Debug Panel plugin lets you adjust sampling parameters, send plain c
 
 The button at the lower left of the composer shows the current conversation's permission mode. Select it to change what the model can do **without asking**.
 
-| Mode | Read files, list directories, search | Write or edit files | Run commands or use MCP and plugin tools |
+| Mode | Read files, list directories, search | Write or edit files | Run commands or use MCP, connector, and plugin tools |
 |---|---|---|---|
 | View only (仅可查看) | Allowed | Blocked | Blocked |
 | Ask every time (每次询问), default | Allowed | Ask each time | Ask each time |
@@ -295,7 +296,7 @@ The button at the lower left of the composer shows the current conversation's pe
 - In View only mode, blocked calls show “Access denied (view only)” (存取被拒（仅可查看）) without asking. The model is told the conversation has read-only access.
 - A call you refuse shows “Access denied” (存取被拒). A call interrupted with Stop (停止) shows “Cancelled” (已取消). These actions are your decisions, so their cards have a yellow border and a warning icon. Actual failures and timeouts appear in red text.
 - Workspace write grants automatic approval only to the built-in write and edit tools, which cannot write outside the workspace. Commands can operate beyond it and still require approval. Writing under `.git`, `.vscode`, or `.idea` also requires approval because Git and editors can run commands configured there.
-- The button turns red in Full access mode. Commands can do anything your account can do, including outside the workspace. Use this mode only when you understand what the model is about to do.
+- The button turns red in Full access mode. Choosing it in the mode menu first opens a confirmation, and only **Turn on Full access** (开启完全权限) switches to it. Commands can do anything your account can do, including outside the workspace. Use this mode only when you understand what the model is about to do.
 - Plugin tools declared read-only and exempt from confirmation run directly in every mode.
 
 Before the first conversation in a folder, StarBench asks **“Do you trust this folder?”** (信任这个文件夹吗？). Selecting it alone does not load or run anything in it. Trust allows the model to read its files without asking and sends what it reads to the provider. Writes and commands still follow the permission mode above. Cancel keeps the previous folder. StarBench does not ask again about a trusted folder as long as its actual location stays the same. After you remove the workspace from the sidebar, it asks again when you choose the folder or continue one of its archived conversations. Folders used before upgrading are treated as trusted.
@@ -697,7 +698,19 @@ A packaged app runs without a separate Node.js installation. The first time you 
 
 ## Security notes
 
-**Version 0.1.0-r.8 and earlier had nine security issues, fixed in 0.1.0-r.9. Version 0.1.0-r.11 and earlier had another nine security and privacy issues, fixed in 0.1.0-r.12. Version 0.1.0-r.14 and earlier had another twenty-six security and privacy issues, most of them related to worktrees, as well as several issues that could delete or empty files (see B58 to B63), all fixed starting with 0.1.0-r.16. Editing a file that was not UTF-8 corrupted it (B79), which is also fixed starting with 0.1.0-r.16. 0.1.0-r.15 was not released separately; please update directly to 0.1.0-r.16 for these fixes.** If you still use one of those older versions, do not select a folder of unknown origin, such as an extracted download or someone else's repository, as your workspace, and do not use worktrees in repositories someone gave you or that others can modify. On newer versions, keep Ask every time enabled when handling such folders and avoid Workspace write and Full access. 0.1.0-r.16 still has two unfixed security and privacy issues: S91 occurs only when you have entered request headers for a remote MCP server and the server sends requests on to another address, and S93 occurs only when you copy content with invisible characters from a reply. See the [known issues](KNOWN_ISSUES.md#english).
+**Please use the latest version.** Known security issues in older versions have been fixed in later ones, apart from S91 below. Expand the list below to see which version fixed what. If you still use 0.1.0-r.14 or earlier, do not select a folder of unknown origin, such as an extracted download or someone else's repository, as your workspace, and do not use worktrees in repositories someone gave you or that others can modify. On newer versions, keep Ask every time enabled when handling such folders and avoid Workspace write and Full access.
+
+<details>
+<summary><b>Security issues and fixes by version</b></summary>
+
+- **0.1.0-r.8 and earlier:** nine security issues, fixed in 0.1.0-r.9.
+- **0.1.0-r.11 and earlier:** another nine security and privacy issues, fixed in 0.1.0-r.12.
+- **0.1.0-r.14 and earlier:** another twenty-six security and privacy issues, most of them related to worktrees, as well as several issues that could delete or empty files (see B58 to B63). Editing a file that was not UTF-8 corrupted it (B79). All of these are fixed starting with 0.1.0-r.16. 0.1.0-r.15 was not released separately; please update directly to 0.1.0-r.16 or later.
+- **0.1.0-r.16:** another seven security and privacy issues (S93 to S99), including invisible characters in replies that were not marked, arguments of local MCP servers that could run other commands, and a few environment variables that could be sent as request headers, fixed starting with 0.1.0-r.17.
+
+</details>
+
+One issue remains, and no change is planned for it: S91 occurs only when you have entered request headers for a remote MCP server and the server redirects requests to another path on the same host (redirects to another host are not followed). See the [known issues](KNOWN_ISSUES.md#english).
 
 Report a new security issue privately to the author using the repository's [private vulnerability reporting form](https://github.com/Longying-2403/StarBench/security/advisories/new). Do not open a public issue for it.
 
@@ -717,66 +730,104 @@ The [known issues list](KNOWN_ISSUES.md#english) covers security issues and bugs
 - **Allow Git only in repositories whose origin you understand and that others cannot modify.** Git acts on what is in the repository's `.git` folder, which can name programs to run and can make Git use files elsewhere. A downloaded, extracted, or shared folder can carry such content. StarBench checks it every time before running Git (see “Using a Git worktree for a conversation”), but this is an additional precaution and cannot guarantee safety.
 - **Plugins have full access.** They run in the app's process and can read or write any file accessible to it, run commands, and access your API keys and ChatGPT sign-in credentials. A plugin with a UI also runs its UI code in the app window. Enable only plugins you trust. New plugins start disabled. If a plugin prevents StarBench from opening or makes its window unresponsive, start it once with `--no-plugins`, then disable the plugin on the Plugins page.
 - Skill files contain instructions for the model. MCP servers are either programs running on your machine or remote services receiving your data. Check what an unfamiliar Skill or server does before installing it.
+- **Text that a connector reads may have been written by others.** Repositories, issues, and pull requests can contain instructions for the model, and in **Full access** the model does not ask you before following them. When the model reads repositories that others can also write to, keep **Ask every time** and check what the model is about to do before you allow it.
 - **Credential encryption cannot stop programs running as you.** It keeps another computer or Windows account from reading the stored secrets, but a program running under your own identity can decrypt them. Avoid running software from unknown sources on this machine.
 - Your code and conversation content are sent to the model provider you configure. The system prompt includes the full workspace path, which often contains your Windows username. Loading a Skill also includes its folder path.
 
 ## Project layout
 
 ```
-src/
-  main/          Electron main process
-    agent.ts     Agent loop: request a model response, execute tools, return results
-    tools.ts     Tool registry and built-in tools
-    providers/   API adapters (chat.ts, responses.ts, anthropic.ts, gemini.ts) provider search record parsing (web-search.ts), and removal of API keys and passwords from errors (secrets.ts)
-    chatgpt/     ChatGPT sign-in protocol (oauth.ts) and end-to-end sign-in flow (login.ts)
-    models.ts    Model lists, names, and reasoning levels from OpenAI-compatible providers
-    service-problem.ts  One-sentence explanations when a provider gives no model list or answer
-    try-provider.ts  The Test button when adding or editing a provider: fetch the model list, then ask the model for one sentence
-    settings-model.ts  Settings schema and migration of earlier formats
-    workspaces.ts  Previously used workspace folders
-    workspace-files.ts  Workspace file links in replies, image previews, and open behavior
-    attachments.ts  Read attachments and determine whether they are images, text, or unsupported
-    language.ts  Detect the user's language for the model's reasoning instruction
-    kernel.ts    Cordis plugin kernel and services exposed to plugins
-    plugins.ts   Discover, enable, disable, and reload plugins
-    plugin-channel.ts  Communication between plugin UIs and their backends
-    sampling.ts  Plugin-controlled sampling parameters and per-message plain chat mode
-    plain.ts     Represent historical tool calls as text in requests without tools
-    trace.ts     Request and response records for observer plugins
-    meter.ts     Request timings and usage for the meters below the composer
-    compaction.ts  Trim or clear tool results, summarize earlier turns, and construct post-compaction requests
-    skills.ts    Discover and load Skills
-    mcp.ts       MCP client
-    memory.ts    Memory files, per-conversation snapshots, and memory tools for each turn
-    session-search.ts  Find conversations by title and message content
-    title.ts     Generate conversation titles, choose request content, and clean up the result
-    update-check.ts  Query GitHub releases and store the last update check time and result
-    github.ts    Identify the GitHub repository from the origin URL in .git/config without running Git
-    git.ts       The only entry point for Git run by the app. Only approved repositories, checked before every run, with hooks and network access off and repository-configured programs disabled
-    git-folder.ts  Checks the `.git` folder before running Git: whether it is complete, whether it has links, and whether it would use another repository
-    git-settings.ts  Which repository settings are allowed, which are replaced, and refusal of everything else
-    git-refusals.ts  Messages shown when StarBench does not run Git
-    worktrees.ts  Worktree creation, status, commits, merges, undo, and deletion
-    worktree-users.ts  Before deleting a worktree, checks whether other conversations still use it
-    worktree-tools.ts  Model instructions and five tools for worktree conversations
-    worktree-ipc.ts  Interface for querying and operating on worktrees from the UI
-    window-look.ts  Window background and the color and height of Windows caption controls
-    store.ts     Local settings and conversation storage
-    index.ts     App windows, IPC, and which files a page may load
-  preload/       Bridge between the renderer and main process
-  renderer/      React UI
-  shared/        Shared types, folder paths, plugin UI URLs, notifications and shortcuts, usage totals,
-                 model context lengths and compaction settings, permission rules, attachment types and limits,
-                 themes, relative timestamps, memory formats and lists, version formatting and comparison,
-                 worktree names and paths, turn-error records, and Unicode-safe text truncation
-test/            Tests (node:test)
-docs/            Documentation for plugin backends and UIs, Skills, MCP, and memory
-types/           Type definitions for plugin authors, also used to check the app's code
-plugins/         Plugins shipped with the app (Debug Panel)
-memory-commands/ The four memory commands (memory, memory-add, memory-edit, memory-del)
-examples/        Sample plugins and a sample Skill
-electron-builder.yml   Packaging configuration
+StarBench/
+├── src/
+│   ├── main/         Electron main process
+│   ├── preload/      Bridge between the renderer and main process
+│   ├── renderer/     React UI
+│   └── shared/       Shared types, folder paths, plugin UI URLs, notifications and
+│                     shortcuts, usage totals, model context lengths and compaction
+│                     settings, permission rules, attachment types and limits, themes,
+│                     relative timestamps, memory formats and lists, version formatting
+│                     and comparison, worktree names and paths, turn-error records, and
+│                     Unicode-safe text truncation
+├── test/             Tests (node:test)
+├── docs/             Documentation for plugin backends and UIs, Skills, MCP, and memory
+├── types/            Type definitions for plugin authors, also used to
+│                     check the app's code
+├── plugins/          Plugins shipped with the app (Debug Panel)
+├── memory-commands/  The four memory commands (memory, memory-add,
+│                     memory-edit, memory-del)
+├── examples/         Sample plugins and a sample Skill
+└── electron-builder.yml   Packaging configuration
 ```
+
+<details>
+<summary>Main files in <code>src/main/</code></summary>
+
+```
+src/main/
+├── agent.ts            Agent loop: request a model response, execute
+│                       tools, return results
+├── tools.ts            Tool registry and built-in tools
+├── providers/          API adapters (chat.ts, responses.ts, anthropic.ts, gemini.ts)
+│                       provider search record parsing (web-search.ts), and removal of
+│                       API keys and passwords from errors (secrets.ts)
+├── chatgpt/            ChatGPT sign-in protocol (oauth.ts) and end-to-end
+│                       sign-in flow (login.ts)
+├── models.ts           Model lists, names, and reasoning levels from
+│                       OpenAI-compatible providers
+├── service-problem.ts  One-sentence explanations when a provider gives no
+│                       model list or answer
+├── try-provider.ts     The Test button when adding or editing a provider: fetch the
+│                       model list, then ask the model for one sentence
+├── settings-model.ts   Settings schema and migration of earlier formats
+├── workspaces.ts       Previously used workspace folders
+├── workspace-files.ts  Workspace file links in replies, image previews,
+│                       and open behavior
+├── attachments.ts      Read attachments and determine whether they are images,
+│                       text, or unsupported
+├── language.ts         Detect the user's language for the model's reasoning instruction
+├── kernel.ts           Cordis plugin kernel and services exposed to plugins
+├── plugins.ts          Discover, enable, disable, and reload plugins
+├── plugin-channel.ts   Communication between plugin UIs and their backends
+├── sampling.ts         Plugin-controlled sampling parameters and
+│                       per-message plain chat mode
+├── plain.ts            Represent historical tool calls as text in
+│                       requests without tools
+├── trace.ts            Request and response records for observer plugins
+├── meter.ts            Request timings and usage for the meters below the composer
+├── compaction.ts       Trim or clear tool results, summarize earlier turns, and
+│                       construct post-compaction requests
+├── skills.ts           Discover and load Skills
+├── mcp.ts              MCP client
+├── memory.ts           Memory files, per-conversation snapshots, and memory
+│                       tools for each turn
+├── session-search.ts   Find conversations by title and message content
+├── title.ts            Generate conversation titles, choose request content, and
+│                       clean up the result
+├── update-check.ts     Query GitHub releases and store the last update
+│                       check time and result
+├── github.ts           Identify the GitHub repository from the origin URL in
+│                       .git/config without running Git
+├── git.ts              The only entry point for Git run by the app. Only approved
+│                       repositories, checked before every run, with hooks and network
+│                       access off and repository-configured programs disabled
+├── git-folder.ts       Checks the `.git` folder before running Git: whether it is
+│                       complete, whether it has links, and whether it would use
+│                       another repository
+├── git-settings.ts     Which repository settings are allowed, which are replaced, and
+│                       refusal of everything else
+├── git-refusals.ts     Messages shown when StarBench does not run Git
+├── worktrees.ts        Worktree creation, status, commits, merges, undo, and deletion
+├── worktree-users.ts   Before deleting a worktree, checks whether other
+│                       conversations still use it
+├── worktree-tools.ts   Model instructions and five tools for worktree conversations
+├── worktree-ipc.ts     Interface for querying and operating on worktrees from the UI
+├── window-look.ts      Window background and the color and height of Windows
+│                       caption controls
+├── store.ts            Local settings and conversation storage
+└── index.ts            App windows, IPC, and which files a page may load
+```
+
+</details>
 
 Every `src/main` module except `index.ts` and `store.ts` is independent of Electron and can run and be tested separately in Node.js.
 
@@ -789,10 +840,6 @@ Every `src/main` module except `index.ts` and `store.ts` is independent of Elect
 - MCP OAuth sign-in, resources, and prompts.
 - Subagents that split one conversation's work among several background agents have not been implemented yet. Worktrees currently apply only when starting a new conversation. Local files ignored by Git, such as `.env`, are not carried into the worktree. There is no view listing all worktrees. A repository subdirectory or a pre-existing worktree created elsewhere cannot serve as the starting workspace for this feature.
 - macOS and Linux installers, code signing, and automatic updates.
-
-## Feedback
-
-StarBench was written primarily for the author's own use. You are welcome to try it. Send usage questions and suggestions to [Issues](https://github.com/Longying-2403/StarBench/issues), and use the [private vulnerability reporting form](https://github.com/Longying-2403/StarBench/security/advisories/new) for security reports.
 
 ## License
 

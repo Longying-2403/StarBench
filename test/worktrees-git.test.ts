@@ -7,6 +7,7 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import { test } from 'node:test'
 import { Explained, Git, GitUntrusted } from '../src/main/git.ts'
+import type { GitAt, GitResult } from '../src/main/git.ts'
 import { Worktrees, repoKind, takenNames } from '../src/main/worktrees.ts'
 import { GIT_MISSING } from '../src/shared/worktree.ts'
 import { appBranches, AS_IT_WAS, byShortName, exists, explained, forShell, meddling, onADrive, places, program, refused, scratch, usedBy, whereIs, windowsGit, withGit, worktreesOf } from './worktree-scratch.ts'
@@ -412,6 +413,59 @@ test('git forgets a worktree of a repository opened by a short name, and none of
   assert.deepEqual(await s.worktrees.remove(info), { kind: 'removed' })
   assert.deepEqual(left(), [['mine, not found', 'repo'], ''])
   assert.equal(await connect(), AS_IT_WAS)
+})
+
+test('where git cannot list its worktrees, one that it still keeps by another spelling of its place is not taken for forgotten', windowsGit, async (t) => {
+  // Git as it is, but that it fails to list its worktrees from the second time on: the first time is the look for a lock, the second the one before git is told to forget. What it was asked is kept.
+  const listsOnce = (s: Scratch, asked: string[]): Git => {
+    let lists = 0
+    const failed: GitResult = { code: 128, stdout: '', stderr: 'fatal: could not list' }
+    const at = (repo: string, cwd: string): GitAt => {
+      const real = s.git.at(repo, cwd)
+      return {
+        run: (args, opts) => {
+          asked.push(args.join(' '))
+          return args.join(' ').startsWith('worktree list') && ++lists > 1 ? Promise.resolve(failed) : real.run(args, opts)
+        },
+        read: (args, opts) => {
+          asked.push(args.join(' '))
+          return real.read(args, opts)
+        }
+      }
+    }
+    return { at } as unknown as Git
+  }
+  const s = await byShortName(t)
+  if (!s) return t.skip('this drive keeps no short names')
+  const folder = s.worktrees.folderOf({ repo: s.repo, name: 'one' })
+  const app = path.join(s.repo, '.starbench')
+  const aboutTheBranch = (asked: readonly string[]): string[] => asked.filter((words) => /^(?:for-each-ref|branch) /.test(words))
+
+  // Its folder is gone, and those above it are there: git finds it by the path the app has, short name and all, and forgets it.
+  {
+    const info = await s.worktrees.create(s.repo, 'one')
+    await fs.rm(folder, { recursive: true })
+    const asked: string[] = []
+    assert.deepEqual(await new Worktrees({ whereIs, usedBy, git: listsOnce(s, asked) }).remove(info, { discard: true }), { kind: 'removed' })
+    assert.equal(asked.filter((words) => words.startsWith('worktree list')).length, 2, 'the second list is the one that failed')
+    assert.deepEqual([worktreesOf(s), appBranches(s)], [['repo'], ''])
+    assert.equal(aboutTheBranch(asked).length, 2, 'forgotten: its branch was asked about, and deleted')
+  }
+  // The folders above it are gone as well. Git has only the letters to go by then, and it wrote the place down by the whole names:
+  // by the short one it knows no such worktree. It keeps it all the same, so it is not forgotten, and its branch is not touched.
+  {
+    const info = await s.worktrees.create(s.repo, 'one')
+    await fs.rm(app, { recursive: true })
+    const asked: string[] = []
+    assert.deepEqual(await new Worktrees({ whereIs, usedBy, git: listsOnce(s, asked) }).remove(info, { discard: true }), { kind: 'removed' })
+    assert.equal(asked.filter((words) => words.startsWith('worktree remove')).length, 1, 'git was asked once, by the path the app has, and not again by another')
+    assert.deepEqual(aboutTheBranch(asked), [], 'not forgotten: nothing is asked or done about its branch')
+    assert.deepEqual([worktreesOf(s), appBranches(s)], [['one, not found', 'repo'], 'starbench/one'])
+    assert.deepEqual(await fs.readdir(path.join(await fs.realpath(s.repo), '.git', 'worktrees')), ['one'], 'what git keeps of it is as it was')
+    // With git listing again, it is forgotten like any other.
+    assert.deepEqual(await s.worktrees.remove(info, { discard: true }), { kind: 'removed' })
+    assert.deepEqual([worktreesOf(s), appBranches(s)], [['repo'], ''])
+  }
 })
 
 test('in a repository that is not looked at, nothing is done whatever is asked, and its worktree is one that nobody can check', withGit, async (t) => {

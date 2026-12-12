@@ -4,8 +4,7 @@
 // written once, named in the session's file, read back when the session is loaded. A session file
 // written at every step of a turn then holds no picture bytes.
 import assert from 'node:assert/strict'
-import { mkdtemp, readdir, rm, stat } from 'node:fs/promises'
-import os from 'node:os'
+import { lstat, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { test } from 'node:test'
 import type { TestContext } from 'node:test'
@@ -13,13 +12,13 @@ import { userImages } from '../src/main/providers/attachments.ts'
 import { userText } from '../src/main/providers/history.ts'
 import { dropPictures, fillPictures, keepPictures, picturesDir, sessionText } from '../src/main/session-files.ts'
 import type { Session } from '../src/shared/types.ts'
+import { tempFolder } from './temp-folders.ts'
 
 // The smallest PNG there is: one transparent pixel.
 const PIXEL = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=='
 
 async function root(t: TestContext): Promise<string> {
-  const dir = await mkdtemp(path.join(os.tmpdir(), 'starbench pictures '))
-  t.after(() => rm(dir, { recursive: true, force: true }))
+  const dir = await tempFolder('starbench pictures ', t)
   return dir
 }
 
@@ -128,4 +127,52 @@ test('a PDF is kept the way a picture is: once, in a file of its own that the se
 test('a session id that is no plain name makes no folder', () => {
   assert.throws(() => picturesDir('C:\\data', '..\\other'), /Invalid session id/)
   assert.throws(() => picturesDir('C:\\data', 'a/b'), /Invalid session id/)
+})
+
+test('a picture reaches its name whole, with no temporary file left beside it (A14)', async (t) => {
+  const dir = await root(t)
+  const live = session()
+  await keepPictures(live, dir)
+  const folder = picturesDir(dir, live.id)
+  const files = await readdir(folder)
+  assert.deepEqual(files.filter((name) => !/^[0-9a-f]{64}\.png$/.test(name)), [], 'nothing but the picture itself')
+  assert.deepEqual(await readFile(path.join(folder, files[0])), Buffer.from(PIXEL, 'base64'))
+})
+
+test('a link that has the name of a picture is written over, not followed (A14)', async (t) => {
+  const dir = await root(t)
+  const live = session()
+  await keepPictures(live, dir)
+  const folder = picturesDir(dir, live.id)
+  const [name] = await readdir(folder)
+  const elsewhere = path.join(dir, 'elsewhere.txt')
+  await writeFile(elsewhere, 'not a picture')
+  await rm(path.join(folder, name))
+  try {
+    await symlink(elsewhere, path.join(folder, name), 'file')
+  } catch (err) {
+    // Windows makes links of files only for an administrator, or in developer mode.
+    t.skip(`no link could be made here (${(err as NodeJS.ErrnoException).code})`)
+    return
+  }
+  const again = session()
+  await keepPictures(again, dir)
+  assert.ok((await lstat(path.join(folder, name))).isFile(), 'the link is now the picture')
+  assert.deepEqual(await readFile(path.join(folder, name)), Buffer.from(PIXEL, 'base64'))
+  assert.equal(await readFile(elsewhere, 'utf8'), 'not a picture', 'what the link led to is untouched')
+})
+
+test('a temporary file left in the folder is never taken for a picture (A14)', async (t) => {
+  const dir = await root(t)
+  const live = session()
+  await keepPictures(live, dir)
+  const folder = picturesDir(dir, live.id)
+  const [name] = await readdir(folder)
+  const left = `${name}.4242.0.tmp`
+  await writeFile(path.join(folder, left), Buffer.from(PIXEL, 'base64'))
+  const saved = JSON.parse(sessionText(live)) as Session
+  const kept = saved.messages[0].role === 'user' ? saved.messages[0].attachments! : []
+  if (kept[0].kind === 'image') kept[0].file = left
+  await fillPictures(saved, dir)
+  assert.equal(kept[0].kind === 'image' && kept[0].data, '', 'a name that is no picture of the app is not read')
 })
