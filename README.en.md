@@ -20,7 +20,7 @@ StarBench can show its interface in Simplified Chinese, Traditional Chinese, or 
 
 ## Quick start
 
-1. **Download and run StarBench.** Under Assets on the release page, choose the installer ending in `-win-x64-setup.exe`. For the portable version, download the archive ending in `-win-x64.zip`, extract it, and run `StarBench.exe`. Neither package requires a separate Node.js installation. The installer is unsigned, so Windows shows “Windows protected your PC” on first launch. Select **More info → Run anyway** to continue. [Windows downloads and release notes](https://github.com/Longying-2403/StarBench/releases)
+1. **Download and run StarBench.** Under Assets on the release page, choose the installer ending in `-win-x64-setup.exe`. For the portable version, download the archive ending in `-win-x64.zip`, extract it, and run `StarBench.exe`. Neither package requires a separate Node.js installation. The installer is not signed yet, so Windows shows “Windows protected your PC” on first launch. Select **More info → Run anyway** to continue. If you do not see that option, read the note under [Packaging a standalone app](#packaging-a-standalone-app). [Windows downloads and release notes](https://github.com/Longying-2403/StarBench/releases)
 2. **Connect a model.** Settings opens on first launch. Enter your DeepSeek API key, or go to Settings → Models (设置 → 模型) and select **Add model** (添加模型) in the upper right. To use your ChatGPT plan, select **Sign in to an OpenAI account** (登录 OpenAI 账户) from that same menu. [Model providers](#model-providers) · [Signing in with a ChatGPT plan](#signing-in-with-a-chatgpt-plan)
 3. **Start a conversation.** Choose a workspace folder that you created and that no one else can modify. Keep the default **Ask every time** (每次询问) mode and try asking, “Read this project's README and tell me how to start it.” [Permission modes and trusted folders](#permission-modes-and-trusted-folders)
 
@@ -39,7 +39,7 @@ npm run dev
 
 - **Using StarBench** · [Features](#features) · [User guide](#user-guide) · [Plugins, connectors, Skills, and MCP](#extensions)
 - **Development and packaging** · [Run from source](#run-from-source) · [Development](#development) · [Packaging a standalone app](#packaging-a-standalone-app) · [Project layout](#project-layout)
-- **Project information** · [Security notes](#security-notes) · [Known issues](KNOWN_ISSUES.md#english) · [Changelog](CHANGELOG.md#english) · [Not yet implemented](#not-yet-implemented) · [License](#license)
+- **Project information** · [Security notes](#security-notes) · [Known issues](KNOWN_ISSUES.md#english) · [Changelog](CHANGELOG.md#english) · [Roadmap](ROADMAP.md#english) · [Not yet implemented](#not-yet-implemented) · [License](#license)
 
 ## Features
 
@@ -690,7 +690,7 @@ A packaged app runs without a separate Node.js installation. The first time you 
 
 **Packaging notes**
 
-- **The installer is unsigned.** On the first launch after downloading it, Windows shows “Windows protected your PC.” Select More info → Run anyway to continue.
+- **The installer is not signed yet.** On the first launch after downloading it, Windows shows “Windows protected your PC.” Select More info → Run anyway to continue. On Windows 11 with Smart App Control turned on, StarBench may be blocked outright, with no Run anyway option. Windows currently does not let you make an exception for a single app. Code signing is being prepared. No version is signed so far, and the release notes will say which version is the first to be signed.
 - The packaged build enables Electron safety fuses. It cannot run as Node.js, ignores `NODE_OPTIONS` and `--inspect`, and checks `app.asar` for tampering at startup.
 - The installed, portable, and source versions share one data directory (`%APPDATA%\StarBench` on Windows) so conversations, settings, plugins, and Skills are available across all three. Conversation images are stored separately in `attachments` within that directory. Copy it together with `sessions` when backing up or moving. Uninstalling the app leaves this directory in place.
 - Local MCP servers launched with `npx` or `uvx` still need Node.js or Python installed on the machine. StarBench does not bundle these runtimes for them.
@@ -832,6 +832,8 @@ src/main/
 Every `src/main` module except `index.ts` and `store.ts` is independent of Electron and can run and be tested separately in Node.js.
 
 ## Not yet implemented
+
+For what is planned next, see the [roadmap](ROADMAP.md#english).
 
 - StarBench uses its own context compaction. Native compaction from Anthropic and OpenAI's Responses API is not integrated. There is no separate summarization model, summary editing, or compaction undo.
 - Diff previews before file edits.
