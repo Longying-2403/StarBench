@@ -122,6 +122,13 @@ export function mergeNotice(outcome: MergeOutcome): ToastInput | null {
         title: ui('worktree 有了变化，没有合并'),
         text: ui('这个 worktree 所在的提交和刚才显示的不一样了：可能有别的程序在里面提交过，或者切换了分支。现在显示的是最新的状态，请看过以后再合并。')
       }
+    case 'mainMoved':
+      return {
+        kind: 'warning',
+        sticky: true,
+        title: ui('主文件夹有了变化，没有合并'),
+        text: ui('主文件夹和刚才显示的不一样了：换到了别的分支，或者有了新的提交，可能是别的程序（比如编辑器）做的。现在显示的是最新的状态，请看过以后再合并。')
+      }
     case 'busy':
       return { kind: 'warning', sticky: true, title: ui('主文件夹自己正合并到一半，没有合并'), text: ui('主文件夹里有一次合并、变基或类似的操作还没完成。先把它做完或放弃。') }
     case 'gone':

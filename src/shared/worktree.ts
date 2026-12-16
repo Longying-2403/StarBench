@@ -244,7 +244,11 @@ export interface WorktreeState {
   behind: number
   /** Every file the worktree has changed since the two parted, committed or not. */
   files: ChangedFile[]
-  /** The git branch the main folder is on, which a merge goes into. Null while it is on none. */
+  /**
+   * The git branch the main folder is on, which a merge goes into. Null while it is on none. A
+   * merge that the person asks for goes with it as well, and is made only while the main folder is
+   * still on it.
+   */
   target: string | null
   /** A merge begun in the worktree is not finished: the files both sides changed. */
   conflicts: string[]
@@ -343,6 +347,12 @@ export type MergeOutcome =
    * program committed there, or moved it. Nothing was merged, and what is shown is to be looked at again.
    */
   | { kind: 'moved' }
+  /**
+   * The main folder is on another git branch than the one the merge was asked for into, or at
+   * another commit than when it was made ready: another program moved it or committed there
+   * meanwhile, such as an editor. It was left as it is.
+   */
+  | { kind: 'mainMoved' }
 
 /**
  * The worktree is not on its own git branch (`own`), which is what its state is counted by: the
@@ -817,9 +827,10 @@ export interface WorktreeApi<Told = unknown> {
   state(sessionId: string): Promise<WorktreeState | null>
   /**
    * Brings the work of a conversation's worktree into the main folder. Not while a turn of the
-   * conversation is under way. `shown` is the commit the worktree was shown at (`WorktreeState.at`).
+   * conversation is under way. `shown` is the commit the worktree was shown at (`WorktreeState.at`),
+   * and `onto` the git branch of the main folder that was shown with it (`WorktreeState.target`).
    */
-  merge(sessionId: string, shown: string | null): Promise<MergeOutcome>
+  merge(sessionId: string, shown: string | null, onto: string | null): Promise<MergeOutcome>
   /** Takes one merge of a conversation back. */
   undo(sessionId: string, mergeId: string): Promise<UndoOutcome>
   /**

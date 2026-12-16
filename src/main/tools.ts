@@ -8,6 +8,9 @@ import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { Worker } from 'node:worker_threads'
 import { TOOL_REGISTRATION_CHANGED, runsOnItsOwnPart } from '../shared/permissions.ts'
+import { isConnectorMergeName, isReservedToolName } from '../shared/connectors.ts'
+import { MERGE_CHANGED, MERGE_NOT_OFFERED, looksFirst, sameLook, showsLook, unseenEscaped } from '../shared/connector-writes.ts'
+import type { MergeLook, WriteMark } from '../shared/connector-writes.ts'
 import { cutAt } from '../shared/well-formed.ts'
 import { APP_FOLDER, worktreeOfFolder } from '../shared/worktree.ts'
 import type { ToolAccess } from '../shared/permissions.ts'
@@ -70,6 +73,25 @@ export type CallContext = ToolContext & Partial<Pick<HeldFolder, 'place'>> & {
    */
   commandsRun?: boolean
   confirmMemory?(current: MemoryEntry, sensitive: boolean): Promise<boolean>
+  /**
+   * That the person was asked about this very call as a write through a connector, and said yes.
+   * Set by the one place that asks (agent.ts, `runToolCall`). A tool that writes through a connector
+   * is run only with it (`execute`): whoever runs calls without asking runs none of those. It is not
+   * handed on to any tool.
+   *
+   * What it is for is the app's own code: a way of running calls that is written without the
+   * question runs no write. It is a plain value, no proof of a yes, and it keeps out nothing that
+   * runs in this process. A plugin is code the person chose to run and is trusted as the app's
+   * own is: one in the main process reaches the registry as the app does, and could set this.
+   */
+  allowedWrite?: boolean
+  /**
+   * What the person was shown of the call in that question, for a tool whose question shows what
+   * the app found when it looked into the call (`lookOf`, `showsLook`). Such a tool is run only
+   * with it, and only if what the app finds when it looks once more is still this. Set by the one
+   * place that asks; handed on to no tool.
+   */
+  shown?: MergeLook
 }
 
 /** The folder a call works in, as it is held. */
@@ -87,6 +109,31 @@ export interface ToolSpec {
   /** Returns the text shown to the model. Throwing reports the error to the model instead. */
   run(args: Record<string, unknown>, ctx: ToolContext): unknown
 }
+
+/**
+ * What only the app itself gives with a tool, and only with one that writes through a connector
+ * (mcp.ts, shared/connector-writes.ts). No plugin can give it: a plugin hands over a `ToolSpec`
+ * and nothing else. A tool that has one is asked about at every call, in every mode that runs
+ * calls, and a call it finds fault with is neither asked about nor run.
+ */
+export interface ToolGate {
+  /** What a question about a call is marked with for the card. */
+  writes: Pick<WriteMark, 'connector' | 'tool'>
+  /** Why a call cannot be made, said to the model: null where it can. It looks at the arguments and at nothing else. */
+  refusal(args: Record<string, unknown>): string | null
+  /**
+   * Given with a tool that the app looks into by itself (`looksFirst`), and with no other: what
+   * the app finds out about a call from outside the call, asked once before the person is asked
+   * and once before the call is sent (`again`), and never a third time. Either why the call is not
+   * made, said to the model in the app's own words alone, or that it can be: with what was found
+   * where the question shows that (`showsLook`), and with nothing where the look only decides
+   * whether the call is made. It is handed the arguments that passed `refusal`, the very object.
+   */
+  look?(args: Record<string, unknown>, when: { again: boolean; signal: AbortSignal }): Promise<{ refusal: string } | { seen?: MergeLook }>
+}
+
+/** What a model is told where a tool that writes through a connector was to run without the person's yes to that very call. */
+export const WRITE_NOT_ALLOWED = 'Not sent: a tool that writes through a connector is run only after the user allowed that very call, and the user was not asked about this one.'
 
 export interface ToolInfo {
   name: string
@@ -726,7 +773,7 @@ const BUILTIN_TOOLS: Record<string, Omit<ToolSpec, 'name'>> = {
 
   run_command: {
     description:
-      'Run a shell command in the workspace root and return its combined output and exit code. On Windows the shell is PowerShell, and StarBench has its commands find programs in PATH only, by cmd.exe as well: one in the current folder is started as .\\name, in batch files and npm scripts too. It does so with the variable NoDefaultCurrentDirectoryInExePath, which StarBench sets for these commands and for the MCP servers it starts, so finding it there says nothing about the user\'s computer or terminals. It also hands git one setting for them, with the variables GIT_CONFIG_COUNT, GIT_CONFIG_KEY_n and GIT_CONFIG_VALUE_n, which git shows as coming from the command line: that is StarBench\'s as well, and says nothing about the user\'s own git settings. On other systems the shell is /bin/sh. Commands time out after 120 seconds and cannot read interactive input.',
+      'Run a shell command in the workspace root and return its combined output and exit code. On Windows the shell is PowerShell, and StarBench has its commands find programs in PATH only, by cmd.exe as well: one in the current folder is started as .\\name, in batch files and npm scripts too. It does so with the variable NoDefaultCurrentDirectoryInExePath, which StarBench sets for these commands and for the MCP servers it starts, so finding it there says nothing about the user\'s computer or terminals. It also hands git one setting for them, with the variables GIT_CONFIG_COUNT, GIT_CONFIG_KEY_n and GIT_CONFIG_VALUE_n, which git shows as coming from the command line: that is StarBench\'s as well, and says nothing about the user\'s own git settings. On other systems the shell is /bin/sh. Commands time out after 120 seconds and cannot read interactive input. Commands run with the accounts that are signed in on this computer (gh and git, for example). Where a connector\'s tool turned something down, or the user refused it, do not do the same with a command such as gh, git or curl: tell the user instead.',
     parameters: {
       type: 'object',
       properties: {
@@ -752,6 +799,27 @@ const BUILTIN_TOOLS: Record<string, Omit<ToolSpec, 'name'>> = {
   }
 }
 
+/**
+ * What is said back of a call to a tool that writes through a connector: the arguments as they
+ * were written are part of it, and so can be whatever a model wrote. Every character in it that
+ * cannot be seen is written as its escape, so that the person who reads the result reads what is
+ * there (shared/connector-writes.ts, `unseenEscaped`).
+ */
+const saidOfGated = (text: string): string => unseenEscaped(text, true)
+
+/** The arguments of a call as an object, or what the model is told is wrong with them. Every look at a call's arguments parses them here. */
+function parsedArguments(rawArgs: string): { args: Record<string, unknown> } | { error: string } {
+  try {
+    const parsed: unknown = JSON.parse(rawArgs || '{}')
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+      throw new Error('arguments must be a JSON object')
+    }
+    return { args: parsed as Record<string, unknown> }
+  } catch (err) {
+    return { error: `Error: invalid tool arguments: ${(err as Error).message}` }
+  }
+}
+
 interface RegisteredTool {
   permissionKey: string
   kind: 'builtin' | 'mcp' | 'plugin'
@@ -761,6 +829,8 @@ interface RegisteredTool {
   needsPermission: boolean
   /** What each call of its `run` is made through (`register`). */
   around?: (call: () => unknown) => unknown
+  /** Given with a tool that writes through a connector (`ToolGate`). */
+  gate?: ToolGate
 }
 
 /**
@@ -785,8 +855,10 @@ export class ToolRegistry {
    * `around` makes each call of the tool's `run` and hands back what comes of it. The tool itself
    * is kept as it is: it can be any kind of object, such as one of a class whose private fields
    * no other object has, not even one made from it.
+   * `gate` is given by the app alone, with a tool that writes through a connector, and such a
+   * tool's name is one nobody else can register (`isReservedToolName`): the two go together.
    */
-  register(spec: ToolSpec, owner: string | { plugin: string }, around?: (call: () => unknown) => unknown): () => void {
+  register(spec: ToolSpec, owner: string | { plugin: string }, around?: (call: () => unknown) => unknown, gate?: ToolGate): () => void {
     if (typeof spec !== 'object' || spec === null) throw new Error('Tool spec must be an object')
     const { name } = spec
     if (typeof name !== 'string' || !TOOL_NAME.test(name)) {
@@ -800,6 +872,14 @@ export class ToolRegistry {
     if (typeof parameters !== 'object' || parameters === null || Array.isArray(parameters)) {
       throw new Error(`Tool "${name}": parameters must be a JSON Schema object`)
     }
+    // The names of the tools that write through a connector are the app's to give: whoever else
+    // asks for one is turned down, whether or not such a tool is there just now.
+    if (isReservedToolName(name) !== (gate !== undefined)) {
+      throw new Error(gate ? `Tool "${name}" cannot be registered this way` : `The tool name "${name}" is kept for the app's own connectors`)
+    }
+    if (gate && !(typeof owner === 'string' && owner.startsWith('mcp:'))) throw new Error(`Tool "${name}" cannot be registered this way`)
+    // A tool whose calls have to be looked into comes with the look, and no other tool does.
+    if (gate && looksFirst(gate.writes.tool) !== (gate.look !== undefined)) throw new Error(`Tool "${name}" cannot be registered this way`)
     const existing = this.tools.get(name)
     if (existing) throw new Error(`Tool "${name}" is already registered by ${existing.source}`)
 
@@ -816,7 +896,17 @@ export class ToolRegistry {
       kind = 'mcp'
       permissionKey = `${name}:${randomUUID()}`
     }
-    const entry: RegisteredTool = { spec, parameters, source, kind, permissionKey, needsPermission: spec.needsPermission !== false, ...(around ? { around } : {}) }
+    const entry: RegisteredTool = {
+      spec,
+      parameters,
+      source,
+      kind,
+      permissionKey,
+      // One that writes through a connector asks, whatever its spec says.
+      needsPermission: gate ? true : spec.needsPermission !== false,
+      ...(around ? { around } : {}),
+      ...(gate ? { gate } : {})
+    }
     this.tools.set(name, entry)
     return () => {
       // Only remove our own entry: the name may have been re-registered since.
@@ -851,6 +941,59 @@ export class ToolRegistry {
   }
 
   /**
+   * Whether a call of the tool is asked about whatever the conversation would let run, and each
+   * time anew (agent.ts): the tools that write through a connector.
+   */
+  mustAsk(name: string): boolean {
+    return this.tools.get(name)?.gate !== undefined
+  }
+
+  /** What a question about a call of the tool is marked with: which connector it writes through, and with which of its tools. */
+  writesOf(name: string): ToolGate['writes'] | undefined {
+    return this.tools.get(name)?.gate?.writes
+  }
+
+  /**
+   * Why a call is not made at all, as the model is told: null where it can be made, and for every
+   * tool that has no check of its own. Asked before the person is, so that nobody is asked about a
+   * call that would not be sent. Only the call's arguments are looked at, parsed as `execute`
+   * parses them; `execute` looks once more, at the very arguments it hands to the tool.
+   */
+  refusalOf(name: string, rawArgs: string): string | null {
+    const tool = this.tools.get(name)
+    if (!tool?.gate) return null
+    const parsed = parsedArguments(rawArgs)
+    if ('error' in parsed) return saidOfGated(parsed.error)
+    const { args } = parsed
+    const problem = checkArguments(tool.parameters, args)
+    if (problem) return saidOfGated(`Error: invalid arguments for ${name}: ${problem}. Received: ${cutAt(rawArgs, 2000)}`)
+    const refusal = tool.gate.refusal(args)
+    return refusal === null ? null : `Error: ${refusal}`
+  }
+
+  /**
+   * What the app itself finds out about a call before the person is asked, for a tool it looks
+   * into by itself (`ToolGate.look`): why the call is not made, as the model is told, or that it
+   * can be asked about, with what the question is to show where it shows what was found. Null for
+   * every other tool. The arguments are parsed once, looked at as `refusalOf` looks at them, and
+   * the object that passed is the one the look goes by: nothing is asked of anyone for a call
+   * that would not be sent whatever the answer.
+   */
+  async lookOf(name: string, rawArgs: string, signal: AbortSignal): Promise<{ refusal: string } | { seen?: MergeLook } | null> {
+    const tool = this.tools.get(name)
+    if (!tool?.gate?.look) return null
+    const parsed = parsedArguments(rawArgs)
+    if ('error' in parsed) return { refusal: saidOfGated(parsed.error) }
+    const { args } = parsed
+    const problem = checkArguments(tool.parameters, args)
+    if (problem) return { refusal: saidOfGated(`Error: invalid arguments for ${name}: ${problem}. Received: ${cutAt(rawArgs, 2000)}`) }
+    const refusal = tool.gate.refusal(args)
+    if (refusal !== null) return { refusal: `Error: ${refusal}` }
+    const looked = await tool.gate.look(args, { again: false, signal })
+    return 'refusal' in looked ? { refusal: `Error: ${looked.refusal}` } : looked
+  }
+
+  /**
    * What a tool does, as far as the permission modes tell tools apart (shared/permissions.ts). A
    * tool that never asks only reads; of those that ask, the app's own tools for writing and
    * editing files are the ones held to the workspace. A plugin's tool of the same name could not
@@ -878,22 +1021,39 @@ export class ToolRegistry {
   /** Runs a tool and always resolves with text; failures become an error message for the model. */
   async execute(name: string, rawArgs: string, ctx: CallContext): Promise<string> {
     const tool = this.tools.get(name)
-    if (!tool) return `Error: unknown tool "${name}"`
-    let args: Record<string, unknown>
-    try {
-      const parsed: unknown = JSON.parse(rawArgs || '{}')
-      if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-        throw new Error('arguments must be a JSON object')
-      }
-      args = parsed as Record<string, unknown>
-    } catch (err) {
-      return `Error: invalid tool arguments: ${(err as Error).message}`
-    }
+    // A connector's tool that merges, where it is not offered: whose merging is, and that it is not
+    // done in another way either. Any other name is told no more than that it is not known.
+    if (!tool) return isConnectorMergeName(name) ? `Error: unknown tool "${name}". ${MERGE_NOT_OFFERED}` : `Error: unknown tool "${name}"`
+    const parsed = parsedArguments(rawArgs)
+    if ('error' in parsed) return tool.gate ? saidOfGated(parsed.error) : parsed.error
+    const { args } = parsed
     // A model can send arguments that parse but are incomplete, for instance when its output was
     // cut short. Saying exactly what is wrong lets it send the call again, instead of the tool
     // running on half an input.
     const problem = checkArguments(tool.parameters, args)
-    if (problem) return `Error: invalid arguments for ${name}: ${problem}. Received: ${cutAt(rawArgs, 2000)}`
+    if (problem) {
+      const said = `Error: invalid arguments for ${name}: ${problem}. Received: ${cutAt(rawArgs, 2000)}`
+      return tool.gate ? saidOfGated(said) : said
+    }
+    // Looked at once more here, whoever asked before or did not: these are the arguments the tool is handed.
+    const refusal = tool.gate?.refusal(args) ?? null
+    if (refusal !== null) return `Error: ${refusal}`
+    // And it is run only once the person said yes to this very call: a runner of calls that does not ask runs none of these.
+    if (tool.gate && ctx.allowedWrite !== true) return `Error: ${WRITE_NOT_ALLOWED}`
+    if (tool.gate?.look) {
+      // A call whose question shows what the app found is run only for what the person was shown
+      // of it: without that, nobody was asked about it as it is.
+      const shown = showsLook(tool.gate.writes.tool)
+      if (shown && ctx.shown === undefined) return `Error: ${WRITE_NOT_ALLOWED}`
+      // Looked into once more, with the same arguments, whoever looked before or did not: a call
+      // that is found not fit now is not sent. Where the question showed what was found, that is
+      // held against it. Nothing is waited for from here to the call but this one look: whether
+      // the tool is still the one that was asked about is looked at below, right where it is run.
+      const again = await tool.gate.look(args, { again: true, signal: ctx.signal })
+      if (ctx.signal.aborted) return 'Cancelled by user'
+      if ('refusal' in again) return `Error: ${again.refusal}`
+      if (shown && (ctx.shown === undefined || again.seen === undefined || !sameLook(ctx.shown, again.seen))) return `Error: ${MERGE_CHANGED}`
+    }
     try {
       // A plugin's tool is handed the folder as well, and reads and writes there by itself. It is
       // still run where the folder is not there: it may have nothing to do with it. The tools of

@@ -22,7 +22,8 @@ import { jsonPlace } from './json-place.ts'
 import { PATH_ONLY, inFull, onPath, searchPathOf } from './program-path.ts'
 import { keyStaysWith, sendsKeySafely } from '../shared/key-address.ts'
 import { cutAt } from '../shared/well-formed.ts'
-import type { ToolRegistry } from './tools.ts'
+import { isReservedToolName } from '../shared/connectors.ts'
+import type { ToolGate, ToolRegistry } from './tools.ts'
 
 /** Generous, because `npx` may download the server on first use. */
 const CONNECT_TIMEOUT_MS = 60_000
@@ -74,6 +75,15 @@ const SEALED = 'starbench-sealed:'
 const kept = (): string => ui('<已加密>')
 /** Every way that placeholder is written, whichever language the page was in when the text was read (a test holds it to the copy). */
 export const KEPT_FORMS: ReadonlySet<string> = new Set(['<已加密>', '<encrypted>'])
+/**
+ * How that text writes what is in such a field in another way than mcp.json takes it: a value that
+ * is no string, or a field that is in another place than a server's entry, or misspelt. The app
+ * cannot use it, and it is not sealed on disk. It keeps no value: nothing is saved while it is
+ * still there.
+ */
+const hidden = (): string => ui('<已隐藏>')
+/** Every way that is written, whichever language the page was in when the text was read (a test holds it to the copy). */
+export const HIDDEN_FORMS: ReadonlySet<string> = new Set(['<已隐藏>', '<已隱藏>', '<hidden>'])
 /**
  * The one name no server can have: as a key of an object it changes what the object inherits
  * instead of naming an entry, and the server would be lost on its way to the file.
@@ -278,12 +288,6 @@ async function mapSecrets(raw: unknown, change: (value: string, at: SecretPlace)
   return { ...raw, mcpServers: Object.fromEntries(servers) }
 }
 
-/** Whether any server of a parsed mcp.json has a value in `env` or `headers`. */
-function hasSecrets(raw: unknown): boolean {
-  if (!isRecord(raw) || !isRecord(raw.mcpServers)) return false
-  return Object.values(raw.mcpServers).some((server) => isRecord(server) && ['env', 'headers'].some((field) => isRecord(server[field]) && Object.values(server[field]).some((value) => typeof value === 'string')))
-}
-
 /** The value saved at a place of a parsed mcp.json, sealed as it is on disk, if there is one. */
 function savedAt(raw: unknown, at: SecretPlace): string | undefined {
   if (!isRecord(raw) || !isRecord(raw.mcpServers)) return undefined
@@ -298,6 +302,61 @@ function urlAt(raw: unknown, server: string): unknown {
   if (!isRecord(raw) || !isRecord(raw.mcpServers) || !Object.hasOwn(raw.mcpServers, server)) return undefined
   const entry = raw.mcpServers[server]
   return isRecord(entry) ? entry.url : undefined
+}
+
+/** A field that holds secrets: as a server has it, and as a hand may write it instead. */
+const SECRET_FIELD = /^(?:env|environment|headers?)$/i
+/** Whether the text of mcp.json names such a field anywhere, one written twice among them, of which only the last is parsed. `\u` can stand for any letter. */
+const NAMES_SECRETS = /env|header|\\u/i
+/** A value with nothing in it has nothing to hide. */
+const isEmpty = (value: unknown): boolean => value === null || value === '' || (typeof value === 'object' && Object.keys(value as object).length === 0)
+
+/**
+ * The value of a field as the page may see it. The names in a field that holds secrets stay, so
+ * that the person can tell what there is, and its values go: a string in its place (`inPlace`, in
+ * `env` or `headers` of a server) is written as the placeholder that keeps it, and everything
+ * else, which the app cannot use as it is, as `hidden`.
+ */
+function fieldForPage(key: string, value: unknown, inPlace = false): unknown {
+  if (!SECRET_FIELD.test(key)) return restForPage(value)
+  if (!isRecord(value)) return isEmpty(value) ? value : hidden()
+  return Object.fromEntries(Object.entries(value).map(([name, one]) => [name, typeof one === 'string' && inPlace ? kept() : isEmpty(one) ? one : hidden()]))
+}
+
+/** What is no server's entry, with nothing in it that is in its place. */
+function restForPage(node: unknown): unknown {
+  if (Array.isArray(node)) return node.map(restForPage)
+  return isRecord(node) ? Object.fromEntries(Object.entries(node).map(([key, value]) => [key, fieldForPage(key, value)])) : node
+}
+
+/** A parsed mcp.json as the page may see it: with no value of a field that holds secrets, wherever it is written and however. */
+function forPage(raw: unknown): unknown {
+  if (!isRecord(raw) || !isRecord(raw.mcpServers)) return restForPage(raw)
+  const servers = Object.entries(raw.mcpServers).map(([name, entry]): [string, unknown] => [
+    name,
+    isRecord(entry) ? Object.fromEntries(Object.entries(entry).map(([key, value]) => [key, fieldForPage(key, value, key === 'env' || key === 'headers')])) : restForPage(entry)
+  ])
+  return Object.fromEntries(Object.entries(raw).map(([key, value]) => [key, key === 'mcpServers' ? Object.fromEntries(servers) : fieldForPage(key, value)]))
+}
+
+/** Where `hidden` still stands in a text from the page, as the names on the way there; null where it does not. */
+function hiddenAt(node: unknown, at: readonly string[] = []): string | null {
+  if (typeof node !== 'object' || node === null) return null
+  const left = (value: unknown): boolean => typeof value === 'string' && HIDDEN_FORMS.has(value)
+  // What servers are called says nothing of what is in them.
+  const servers = at.length === 1 && at[0] === 'mcpServers'
+  for (const [key, value] of Object.entries(node)) {
+    const here = [...at, key]
+    if (!servers && SECRET_FIELD.test(key)) {
+      if (left(value)) return here.join('.')
+      const name = isRecord(value) ? Object.keys(value).find((one) => left(value[one])) : undefined
+      if (name !== undefined) return [...here, name].join('.')
+      continue
+    }
+    const found = hiddenAt(value, here)
+    if (found !== null) return found
+  }
+  return null
 }
 
 /** What the page may see of a server's entry: all but the values of `env` and `headers`. */
@@ -404,7 +463,7 @@ function pastedProblem(name: string, entry: unknown): (() => string) | undefined
     const values = isRecord(entry) ? entry[field] : undefined
     if (!isRecord(values)) continue
     for (const [key, value] of Object.entries(values)) {
-      if (typeof value === 'string' && KEPT_FORMS.has(value)) {
+      if (typeof value === 'string' && (KEPT_FORMS.has(value) || HIDDEN_FORMS.has(value))) {
         return () => ui('“{0}”写着 {1}：这是“直接编辑 mcp.json”里代替值的占位符，不是真正的值。请换成真正的值。', key, value)
       }
     }
@@ -431,10 +490,38 @@ export interface FixedServer {
   /** Takes out of a text what must not leave this process, should the server ever say it back. */
   clean(text: string): string
   /**
+   * Given with a server whose calls change something: what the model is told where the person
+   * stopped a call that was under way. The request may have arrived by then, so it is not said to
+   * be cancelled. Left out, a call that was stopped is told as that.
+   */
+  stopped?: string
+  /**
    * Awaited once the list of tools is whole, and before any tool is offered to a model. It may call
    * the server's tools. Where it rejects, none is offered and the connection is closed.
    */
   ready?(call: (tool: string, args: Record<string, unknown>) => Promise<string>): Promise<void>
+  /**
+   * The name of another of the app's own servers that this one goes with: the connection a
+   * connector writes through goes with the one it reads through. It is connected only while that
+   * one is, and when that one ends, however it ends, this one ends with it and its tools are taken
+   * back in the same step.
+   */
+  needs?: string
+  /**
+   * Which of the tools the server lists are offered, and how. A tool that is not among `names` is
+   * not registered and takes no room. Left out, every tool is offered as the server lists it.
+   */
+  offers?: {
+    names: readonly string[]
+    /**
+     * How one of them is offered: with which parameters, what the app says of it in front of the
+     * server's own description, and what every call of it is held to. Null where it is not offered
+     * because the server lists it otherwise than the app knows it.
+     */
+    tool(name: string, schema: unknown): { parameters: Record<string, unknown>; note: string; gate: ToolGate } | null
+    /** What is said where some of `names` are not offered. */
+    missing(names: string[]): () => string
+  }
 }
 
 /**
@@ -445,6 +532,9 @@ export type FixedStatus = Pick<McpServerStatus, 'state' | 'tools' | 'startedMs' 
 
 /** For the app's own servers: a stream that ends is not opened again by itself. */
 const NO_RECONNECTION = { maxReconnectionDelay: 30_000, initialReconnectionDelay: 1000, reconnectionDelayGrowFactor: 1.5, maxRetries: 0 }
+
+/** Whether the tools of a server of this name would go by names that are kept for the app's own (`isReservedToolName`). */
+const takesKeptNames = (name: string): boolean => isReservedToolName(mcpToolName(name, ''))
 
 const sameNames = (other: string): string =>
   ui('MCP 页里有一个叫“{0}”的服务器，它的工具会和这个连接器的工具同名，所以连接器没有连接。请在 MCP 页给那个服务器改名或把它删掉，然后再连一次。', other)
@@ -459,6 +549,8 @@ interface Connection {
   client?: Client
   toolNames: string[]
   removeTools: (() => void)[]
+  /** Of one of the app's own, once its list is whole: the names of the tools the server lists, offered to a model or not (`callFixed`). */
+  listed?: ReadonlySet<string>
   /** Once connected: how long starting it and getting its whole list of tools took, in milliseconds. */
   startedMs?: number
   /** Once connected: a guess at the tokens its tools take in every request. */
@@ -568,6 +660,8 @@ export class McpManager {
    * The text of mcp.json as the page edits it. Every value of `env` and `headers` is written as a
    * placeholder (`kept`), sealed or not, readable here or not: the page never sees one. Saved back as
    * it is, the placeholder keeps the value; a server whose value cannot be read here says so itself.
+   * Nor does the page see what stands in such a field in a way that mcp.json does not take, as a
+   * hand wrote it: it is not sealed on disk, and is written as `hidden` (`forPage`).
    *
    * Null where the file is no JSON. What cannot be parsed cannot have its values taken out, and a
    * file that somebody wrote by hand holds tokens as they were typed: so nothing of it is given,
@@ -588,19 +682,27 @@ export class McpManager {
       if (!this.lastLoadError) await this.init().catch(() => {})
       return null
     }
-    if (!hasSecrets(raw)) return text
-    const shown = kept()
-    return `${JSON.stringify(await mapSecrets(raw, async () => shown), null, 2)}\n`
+    // As it was written where no such field is named in it, and as it is parsed otherwise.
+    if (!NAMES_SECRETS.test(text)) return text
+    return `${JSON.stringify(forPage(raw), null, 2)}\n`
   }
 
   /**
    * Validates and saves new configuration text, its secrets sealed, then reconnects every server. A
    * value written as the placeholder takes the value saved at the same place (server, field, name)
    * before; where none was, nothing is saved. Nor where it is a header and the server's address
-   * now leads elsewhere (`keyStaysWith`): the token was that place's.
+   * now leads elsewhere (`keyStaysWith`): the token was that place's. Nor where something that was
+   * hidden, as mcp.json does not take it that way (`hidden`), was not put right.
    */
   async saveConfigText(text: string): Promise<void> {
     if (typeof text !== 'string') throw new Error('The text of mcp.json is a string.')
+    let left: string | null = null
+    try {
+      left = hiddenAt(JSON.parse(text))
+    } catch {
+      // No JSON: said by the check below, with its place.
+    }
+    if (left !== null) throw new InterfaceError(() => ui('“{0}”还写着 {1}，没有保存。请换成真正的值，要写成一段带引号的文字。', left, hidden()))
     parseMcpConfig(text)
     await this.queue(async () => {
       // What cannot be read may hold more than the person was shown.
@@ -883,12 +985,35 @@ export class McpManager {
   }
 
   /**
+   * Calls a tool of one of the app's own servers for the app itself: what it answers goes to
+   * whoever asked here, and to no model. Only while that server is connected, and only a tool the
+   * server lists, as a model could only call that. What must not leave this process is taken out
+   * of the answer. Rejects where the call was not made, failed on the way, or the tool reported an
+   * error; where the server's token was refused, the connection ends with it.
+   */
+  async callFixed(name: string, tool: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<string> {
+    const conn = this.fixed.get(name)
+    const fixed = conn?.fixed
+    const client = conn?.client
+    if (!conn || !fixed || !client || conn.state !== 'connected') throw new Error('The server is not connected.')
+    if (!conn.listed?.has(tool)) throw new Error('The server lists no such tool.')
+    const result = await client.callTool({ name: tool, arguments: args }, undefined, { timeout: READY_TIMEOUT_MS, ...(signal ? { signal } : {}) }).catch((err: unknown) => {
+      if (fixed.over()) this.endFixed(conn, fixed.said(err))
+      throw err
+    })
+    return fixed.clean(formatMcpResult(result))
+  }
+
+  /**
    * The server of mcp.json whose tools would go by the same names as those of one of the app's own
    * (`mcp__name__`, compared without regard to capitals: two sets of tools that differ in those
    * alone are one too many). Whether that server is on or off, and whichever was there first: it
    * is the person's own and stays as it was, and the app's own gives way.
    */
   private sameNamesInFile(name: string): string | undefined {
+    // Names that are kept for the app's own are the other way round: a server of mcp.json that
+    // would take them is not connected (`connect`), so there is nothing here to give way to.
+    if (takesKeptNames(name)) return undefined
     const prefix = mcpToolName(name, '').toLowerCase()
     for (const other of this.servers.keys()) if (mcpToolName(other, '').toLowerCase() === prefix) return other
     return undefined
@@ -1031,9 +1156,25 @@ export class McpManager {
   private async close(conn: Connection): Promise<void> {
     for (const remove of conn.removeTools.splice(0)) remove()
     conn.toolNames = []
+    conn.listed = undefined
+    // Those of the app's own that go with this one end with it, before anything is waited for.
+    if (conn.fixed) this.endThoseThatNeed(conn.name)
     const client = conn.client
     conn.client = undefined
     await client?.close()
+  }
+
+  /** Whether the server that one of the app's own goes with (`FixedServer.needs`) is connected just now. */
+  private neededIsThere(fixed: FixedServer): boolean {
+    return fixed.needs === undefined || this.fixed.get(fixed.needs)?.state === 'connected'
+  }
+
+  /** Ends the app's own servers that go with the one of this name, which is ending or being put in place anew. */
+  private endThoseThatNeed(name: string): void {
+    for (const other of [...this.fixed.values()]) {
+      if (other.fixed?.needs !== name || (other.state !== 'connected' && other.state !== 'connecting')) continue
+      this.endFixed(other, () => ui('读取的连接断开了，写入的连接也一起关掉了。'))
+    }
   }
 
   /** What the tools of the other servers take of every request, as far as they are offered just now. */
@@ -1060,6 +1201,10 @@ export class McpManager {
       if (fixed) {
         const other = this.sameNamesInFile(conn.name)
         if (other !== undefined) throw new InterfaceError(() => sameNames(other))
+        if (!this.neededIsThere(fixed)) throw new InterfaceError(() => ui('读取的连接没有连上，所以写入的连接也没有连。'))
+      } else if (takesKeptNames(conn.name)) {
+        // Nothing of it is started and nothing is sent: the names its tools would get are the app's own to give.
+        throw new InterfaceError(() => ui('“{0}”这个名字留给了 GitHub 连接器的写入工具，所以这个服务器没有连接。请给它改个名字。', conn.name))
       }
       client = await this.open(conn.config, stderr, fixed)
       if (!live()) return void (await client.close())
@@ -1095,7 +1240,12 @@ export class McpManager {
         // Looked at again: mcp.json may have been read, or changed, meanwhile.
         const other = this.sameNamesInFile(conn.name)
         if (other !== undefined) throw new InterfaceError(() => sameNames(other))
+        // And the one it goes with may have ended meanwhile. Nothing is waited for from here to
+        // where its tools are registered, so none is offered without that one.
+        if (conn.state !== 'connecting' || !this.neededIsThere(fixed)) throw new InterfaceError(() => ui('读取的连接断开了，写入的连接也一起关掉了。'))
+        conn.listed = new Set(listed.map((one) => one.name))
       }
+      const offers = fixed?.offers
       const skipped: string[] = []
       /** The tools that are too large by themselves. */
       const tooLarge: string[] = []
@@ -1106,15 +1256,22 @@ export class McpManager {
       const others = this.toolTokensBeside(conn)
       let tokens = 0
       for (const tool of listed) {
+        // Of a server that offers only some of its tools, the others are passed over as if they were not listed.
+        if (offers && !offers.names.includes(tool.name)) continue
         if (full) {
           left++
           continue
         }
+        const offered = offers?.tool(tool.name, tool.inputSchema)
+        // Listed otherwise than the app knows it: not offered, and said below with those that are missing.
+        if (offered === null) continue
         const name = mcpToolName(conn.name, tool.name)
         const told = tool.description || `Tool "${tool.name}" of the MCP server "${conn.name}".`
         // Of one of the app's own, what must not leave this process is taken out of a description, should the server ever say it back there.
-        const description = cutAt(fixed ? fixed.clean(told) : told, MAX_DESCRIPTION_CHARS)
-        const parameters = JSON.stringify(tool.inputSchema ?? {})
+        // What the app says of a tool itself stands in front, where it is not cut off.
+        const description = cutAt(fixed ? `${offered ? `${offered.note}\n\n` : ''}${fixed.clean(told)}` : told, MAX_DESCRIPTION_CHARS)
+        const schema = offered ? offered.parameters : (tool.inputSchema as Record<string, unknown>)
+        const parameters = JSON.stringify(schema ?? {})
         // And a tool that says it back in its name or in its parameters, which go to the model as they are, is not offered at all.
         if (fixed && fixed.clean(`${tool.name}\n${parameters}`) !== `${tool.name}\n${parameters}`) {
           skipped.push(cutAt(fixed.clean(tool.name), MAX_NAME_CHARS))
@@ -1140,10 +1297,12 @@ export class McpManager {
               {
                 name,
                 description,
-                parameters: tool.inputSchema as Record<string, unknown>,
+                parameters: schema,
                 // Servers describe their own tools, so none of them is trusted to skip the prompt.
                 needsPermission: true,
                 run: async (args, ctx) => {
+                  // Of one of the app's own, stopped before anything was sent: nothing is on its way, and that is what is said.
+                  if (fixed && ctx.signal.aborted) throw new Error('Cancelled by user')
                   const call = connected.callTool({ name: tool.name, arguments: args }, undefined, {
                     signal: ctx.signal,
                     timeout: CALL_TIMEOUT_MS,
@@ -1154,7 +1313,9 @@ export class McpManager {
                   // where its token was refused the connection ends with it.
                   const result = await call.catch((err: unknown) => {
                     // Stopped by the person: that is said, and nothing of what came back at that moment.
-                    if (ctx.signal.aborted) throw new Error('Cancelled by user')
+                    // Of a server whose calls change something it is said as what it is: the request
+                    // was on its way, and may have arrived.
+                    if (ctx.signal.aborted) throw new Error(fixed.stopped ?? 'Cancelled by user')
                     const told = fixed.saidToModel(err)
                     if (fixed.over()) this.endFixed(conn, fixed.said(err))
                     throw new Error(told)
@@ -1168,7 +1329,9 @@ export class McpManager {
                   }
                 }
               },
-              `mcp:${conn.name}`
+              `mcp:${conn.name}`,
+              undefined,
+              offered?.gate
             )
           )
           conn.toolNames.push(name)
@@ -1183,6 +1346,10 @@ export class McpManager {
       conn.toolTokens = tokens
       const notes: (() => string)[] = []
       if (skipped.length) notes.push(() => ui('Skipped tools: {0}', inShort(skipped, '; ')))
+      if (offers) {
+        const missing = offers.names.filter((tool) => !conn.toolNames.includes(mcpToolName(conn.name, tool)))
+        if (missing.length) notes.push(offers.missing(missing))
+      }
       if (tooLarge.length) notes.push(() => ui('这些工具太大，没有提供给模型（说明和参数超过 {0} Token）：{1}', MAX_TOOL_TOKENS, inShort(tooLarge, ', ')))
       if (full === 'server') notes.push(() => ui('有 {0} 个工具没有提供给模型：这个服务器的工具加起来超过了 {1} Token。', left, MAX_SERVER_TOOL_TOKENS))
       if (full === 'all') notes.push(() => ui('有 {0} 个工具没有提供给模型：所有 MCP 服务器的工具加起来超过了 {1} Token。', left, MAX_ALL_TOOL_TOKENS))

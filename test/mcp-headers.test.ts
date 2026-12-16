@@ -38,7 +38,7 @@ test('headers are not sent over plain http to an address on the internet', async
   setInterfaceLanguage('zh-Hant')
   t.after(() => setInterfaceLanguage('zh-CN'))
   for (const status of forInterface(() => manager.status())) {
-    assert.match(status.error ?? '', status.name.startsWith('open') ? /not sent/ : /標頭通常含有權杖/)
+    assert.match(status.error ?? '', status.name.startsWith('open') ? /not sent/ : /標頭通常含有令牌/)
   }
   assert.deepEqual([...new Set(sent)].sort(), ['/open', '/open-sse'], 'the others are refused before anything is sent')
 })

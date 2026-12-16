@@ -623,3 +623,71 @@ test('thinking that is not sent back with a reply is not expected in the next re
   assert.deepEqual(marksIn(messages), [])
   assert.equal(stats.compactions, undefined)
 })
+
+/**
+ * A turn of these tests that records when it offers 立即发送 (a request it can cut short) and when no longer,
+ * and when the summary of a compaction is written, in the order these come. `whileCompacting` is run once,
+ * where the summary begins to be written.
+ */
+async function offersOf(baseURL: string, messages: StoredMessage[], whileCompacting: (offered: boolean) => void, over: Partial<TurnOptions> = {}) {
+  const log: string[] = []
+  let cut: (() => void) | undefined
+  const events: AgentEvent[] = []
+  const opts = await options(baseURL, messages, events, {
+    room: { settings: COMPACTION_DEFAULTS },
+    asking: (fn) => {
+      cut = fn
+      log.push(fn ? 'can be cut' : 'cannot be cut')
+    },
+    ...over
+  })
+  let once = false
+  await runTurn({
+    ...opts,
+    emit: (e) => {
+      events.push(e)
+      if (e.type !== 'compacting') return
+      log.push(`compacting ${e.on ? 'on' : 'off'}`)
+      if (!e.on || once) return
+      once = true
+      whileCompacting(cut !== undefined)
+    }
+  })
+  return { log, events }
+}
+
+const TOO_LONG = { status: 400, message: "This model's maximum context length is 3000 tokens. However, your messages resulted in 3700 tokens. Please reduce the length of the messages." }
+
+test('立即发送 is not offered while the conversation is compacted after the service said it is too long, and is offered again for the request made after that', async () => {
+  const model = await fakeModel([TOO_LONG, [chunk({ content: 'The gist.' })], [chunk({ content: 'ok' })]])
+  const messages: StoredMessage[] = [...talk(), { role: 'user', content: 'and now?' }]
+  let offered: boolean | undefined
+  const { log, events } = await offersOf(model.baseURL, messages, (now) => (offered = now))
+  await model.close()
+  assert.equal(model.requests.length, 3, 'the request, the summary, and the request made again')
+  assert.equal(offered, false, 'nothing could be cut short while the summary was written')
+  assert.deepEqual(log, ['can be cut', 'cannot be cut', 'compacting on', 'compacting off', 'can be cut', 'cannot be cut'])
+  assert.equal(events.some((e) => e.type === 'error'), false)
+  assert.equal((messages.at(-1) as ChatMessage).content, 'ok')
+})
+
+test('a stop while that summary is written takes 立即发送 back for good: it is not offered again, and the turn ends', async () => {
+  const model = await fakeModel([TOO_LONG, [chunk({ content: 'half a summ' })], [chunk({ content: 'never asked for' })]])
+  const messages: StoredMessage[] = [...talk(), { role: 'user', content: 'and now?' }]
+  const stopping = new AbortController()
+  let offered: boolean | undefined
+  const { log } = await offersOf(
+    model.baseURL,
+    messages,
+    (now) => {
+      offered = now
+      stopping.abort()
+    },
+    { signal: stopping.signal }
+  )
+  await model.close()
+  assert.equal(offered, false)
+  assert.equal(log.lastIndexOf('can be cut'), 0, 'offered for the first request alone, never after the stop')
+  assert.equal(log.at(-1), 'cannot be cut')
+  assert.ok(model.requests.length <= 2, 'the conversation was not sent again')
+})

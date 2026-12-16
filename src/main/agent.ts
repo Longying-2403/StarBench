@@ -4,6 +4,9 @@
 
 import { COMPACTION_DEFAULTS, compactFrom } from '../shared/compaction.ts'
 import type { CompactionSettings } from '../shared/compaction.ts'
+import { LOOK_NOT_DONE, looksFirst } from '../shared/connector-writes.ts'
+import type { MergeLook } from '../shared/connector-writes.ts'
+import { isReservedToolName } from '../shared/connectors.ts'
 import { DEFAULT_PERMISSION_MODE, TOOL_REGISTRATION_CHANGED, VIEW_ONLY_RESULT, rulingFor } from '../shared/permissions.ts'
 import type { PermissionMode, Ruling } from '../shared/permissions.ts'
 import type { AgentEvent, CompactionMark, CompactionReport, CustomPrompt, PermissionDecision, SessionMove, StoredMessage, ToolCall } from '../shared/types.ts'
@@ -15,11 +18,13 @@ import { languageOf } from './language.ts'
 import { movedSummaryNote, withMoveNotes } from './moves.ts'
 import { plainMessages, plainReply, plainWeight } from './plain.ts'
 import { DocumentsRefused, ImagesRefused, carriesDocuments, pdfWithheld } from './providers/attachments.ts'
+import { SEARCH_TOOLS_OF_DEEPSEEK, addsSearchTools } from './providers/chat.ts'
 import { adapterFor } from './providers/index.ts'
 import type { Connection, ModelReply, ModelRequest, ProviderAdapter } from './providers/index.ts'
 import { NoReply, ProviderFailure, ServiceError, ToolsRefused } from './providers/types.ts'
 import { targetOf } from './sampling.ts'
 import type { SamplingRegistry } from './sampling.ts'
+import { WRITE_NOT_ALLOWED } from './tools.ts'
 import type { CallContext, ToolRegistry } from './tools.ts'
 import { expected, fitParts, fitTo, halves, partsTotal, sentTokens } from '../shared/stats.ts'
 import type { CompactionDone, ContextParts, Fit, StepMeasure } from '../shared/stats.ts'
@@ -104,11 +109,12 @@ export interface TurnOptions {
   quitting?(): boolean
   /** Read on every model request, so tools added mid-turn are picked up at the next step. */
   tools: Pick<ToolRegistry, 'specs' | 'needsPermission' | 'execute'> &
-    Partial<Pick<ToolRegistry, 'list' | 'accessOf' | 'accessFor' | 'permissionKey'>> & {
+    Partial<Pick<ToolRegistry, 'list' | 'accessOf' | 'accessFor' | 'permissionKey' | 'refusalOf' | 'writesOf' | 'lookOf'>> & {
       /**
        * Whether a call has to be asked about although the conversation would let it run: a note
-       * the memory is to keep that looks as if it holds a secret or personal data. A call the
-       * conversation does not let run at all is still not run.
+       * the memory is to keep that looks as if it holds a secret or personal data, and every call
+       * of a tool that writes through a connector. A call the conversation does not let run at all
+       * is still not run.
        */
       mustAsk?(name: string, rawArgs: string): boolean
     }
@@ -122,6 +128,27 @@ export interface TurnOptions {
    * the next call. Without it, every tool that asks is asked about.
    */
   permissionMode?(): PermissionMode
+  /**
+   * What the person sent while the turn was at work (插话, interjections.ts), asked for between
+   * two steps: once the calls of a step have their answers, and before the model is asked again.
+   * Never between a call and its answer. Resolves with their message, which the caller has put at
+   * the end of `messages` by then, as it puts the message a turn begins with; or with nothing.
+   * It goes to the model with the next request and is part of this turn. Not asked for after a
+   * stop, nor in a plain chat, which is one request, nor before the last step a turn may take.
+   * It is asked for at once, in a plain chat too, where the person cut a request short to say it
+   * (`asking`).
+   */
+  interjected?(): Promise<Extract<StoredMessage, { role: 'user' }> | undefined>
+  /**
+   * 立即发送: told with `cut` while a request of the turn is under way that the person may cut
+   * short to say something at once, and told with nothing once that request is over, however it
+   * ended. After a cut, what had come of the reply is kept as after a stop and none of its calls
+   * is run; the turn asks `interjected` for what the person said and makes the request again
+   * with that at the end. Where nothing was said after all, the turn ends there. Not offered at
+   * the last step a turn may take: no step would be left to answer in. A stop of the whole turn
+   * (`signal`) goes before it.
+   */
+  asking?(cut?: () => void): void
   emit(event: AgentEvent): void
   /** Asks the user whether a tool call may run. */
   requestPermission(call: Extract<AgentEvent, { type: 'permission_request' }>['call']): Promise<PermissionDecision>
@@ -198,6 +225,10 @@ export interface PromptParts {
   language?: string
   /** The model can search the web with its service's own tool (`Connection.webSearch`). */
   webSearch?: boolean
+  /** That search adds tools under names of its own, as DeepSeek's does (`addsSearchTools`): the line on the search then tells of two groups of tools. */
+  searchAddsTools?: boolean
+  /** The request defines tools of connected services (`mcp__server__tool`). Told in that line as a yes or a no, never by a name. */
+  serviceTools?: boolean
 }
 
 /**
@@ -235,22 +266,44 @@ function surroundings(parts: PromptParts): string[] {
   return [`Workspace root: ${parts.workspace}`, `Operating system: ${process.platform}`, `Shell used by run_command: ${shell}`, `Today's date: ${today()}`]
 }
 
+/** When the model is to search and what it is to name: the same whatever the service. */
+const SEARCH_WHEN = 'whenever the answer may have changed since your training or you are not sure, and name the pages you relied on.'
+
+/**
+ * The line on the service's own search. The search tool is the service's own and comes with the
+ * service's own instructions; this says when to reach for it here, and that it is there at all.
+ * Told only that it could search with its service's own tools, deepseek-flash answered in 9 tries
+ * of 24 that it had no web access (2026-11-24, asked for the latest Electron release, at high and
+ * low effort). With the search told apart from the app's tools and the access said outright, it
+ * searched in all 16; questions it searched for anyway went on as before.
+ *
+ * DeepSeek has a line of its own. It turns its search into four tools of its own, which the model
+ * is told of in a place apart, and with many functions in the request (41; not with 24) the model
+ * took those four for all it had: asked about a repository of the user's with the GitHub connector
+ * there, deepseek-flash called a function of the request in 1 try of 6 and went to the web in the
+ * others (2026-12-15). The line above was no help: of the request's functions it names the ones
+ * for files and commands only. Told that two groups of tools are there, and that the second does
+ * not stand in place of the first, it called one in 5 tries of 6.
+ *
+ * Nothing but fixed words goes into the line. The four names are the app's own
+ * (`SEARCH_TOOLS_OF_DEEPSEEK`); of the tools of connected services it says only that there are
+ * some, never a name or a description that a server gave. That what such a service holds is asked
+ * of its own tools and not of the web is asked of the model: nothing holds the model to it.
+ */
+function searchLine(parts: PromptParts): string {
+  if (!parts.searchAddsTools)
+    return `- Web search is on in this conversation. Besides this app's tools for files and commands, the service you run on gives you its own tools to search the web and read pages, so you do have internet access. Use them ${SEARCH_WHEN}`
+  const theirs = parts.serviceTools ? ', and the tools of connected services, whose names begin with mcp__' : ''
+  const there = parts.serviceTools ? " For what a connected service holds, such as the user's own repositories, call that service's tools instead of searching the web." : ''
+  return `- Web search is on in this conversation. You have two groups of tools here, and you can call both directly: every function defined in this request (this app's tools for files and commands${theirs}), and the tools that the service you run on adds by itself to search the web and read pages (${SEARCH_TOOLS_OF_DEEPSEEK.join(', ')}), so you do have internet access. That second group does not replace the first: a function defined in this request is there and works. Use the web tools ${SEARCH_WHEN}${there}`
+}
+
 /** The app's own instructions, with what it knows of the model and its surroundings in their place. */
 function ownInstructions(parts: PromptParts): string {
   const model = parts.model ? [`Model in use: ${parts.model.id}${parts.model.provider ? ` (provider: ${parts.model.provider})` : ''}`] : []
   // Last, where it was when real models were tried with it.
   const thinking = parts.language ? ['', thinkingIn(parts.language)] : []
-  // The search tool is the service's own and comes with the service's own instructions; this says
-  // when to reach for it here, and that it is there at all. Told only that it could search with
-  // its service's own tools, deepseek-flash answered in 9 tries of 24 that it had no web access
-  // (2026-11-24, asked for the latest Electron release, at high and low effort). With the search
-  // told apart from the app's tools and the access said outright, it searched in all 16; questions
-  // it searched for anyway went on as before.
-  const web = parts.webSearch
-    ? [
-        '- Web search is on in this conversation. Besides this app\'s tools for files and commands, the service you run on gives you its own tools to search the web and read pages, so you do have internet access. Use them whenever the answer may have changed since your training or you are not sure, and name the pages you relied on.'
-      ]
-    : []
+  const web = parts.webSearch ? [searchLine(parts)] : []
   return [
     'You are working as a coding agent inside StarBench, a desktop app on the user\'s computer.',
     'You help with software tasks by reading and editing files and running commands through the provided tools.',
@@ -303,7 +356,7 @@ const CANCELLED = 'Cancelled by user'
 const DENIED = 'The user denied this tool call.'
 
 /** Produces the result of one tool call. Always resolves: every call needs a result, or the next request is rejected. */
-async function runToolCall(call: ToolCall, opts: TurnOptions, resultTokens?: number): Promise<string> {
+async function runToolCall(call: ToolCall, opts: TurnOptions, resultTokens: number | undefined, writes: { asked: number }): Promise<string> {
   // Nor is anything begun, or asked about, once the app is about to quit.
   if (opts.signal.aborted || opts.quitting?.()) return CANCELLED
   // What the conversation is set to says whether the call is run, asked about, or not run at all.
@@ -317,18 +370,48 @@ async function runToolCall(call: ToolCall, opts: TurnOptions, resultTokens?: num
     (opts.tools.needsPermission(call.name) ? 'other' : 'read')
   const ruling: Ruling = rulingFor(opts.permissionMode?.() ?? DEFAULT_PERMISSION_MODE, access)
   if (ruling === 'refuse') return VIEW_ONLY_RESULT
+  // A call that would not be sent whatever the answer is not asked about: the model is told what
+  // is wrong with it (a tool that writes through a connector, tools.ts `refusalOf`).
+  const unfit = opts.tools.refusalOf?.(call.name, call.arguments) ?? null
+  if (unfit !== null) return unfit
   // Asked about whatever was allowed for the conversation: what the call holds is what it is asked about.
   const forced = opts.tools.mustAsk?.(call.name, call.arguments) === true
   if (keyOf() !== key) return TOOL_REGISTRATION_CHANGED
+  // Whether the person was asked about this very call as a write, and said yes: the tools that
+  // write through a connector are run only with that (tools.ts `execute`).
+  let allowedWrite = false
+  // What the person is shown of a call that the app looked into by itself first (merging).
+  let shown: MergeLook | undefined
+  // A question about a write is marked as one, for the card: by what the tool was registered with,
+  // never by its name.
+  const writing = forced ? opts.tools.writesOf?.(call.name) : undefined
+  // A tool of a name that only the tools that write through a connector have is asked about as a
+  // write or not at all: where that cannot be done here (whatever hands the tools on did not hand
+  // on what the question needs), nobody is asked about a call that would not be sent after a yes.
+  if (!writing && isReservedToolName(call.name) && opts.tools.needsPermission(call.name)) return `Error: ${WRITE_NOT_ALLOWED}`
+  if (writing && looksFirst(writing.tool)) {
+    // Looked into before anyone is asked, and after the call passed what is asked of its
+    // arguments: a call that is not run here, or not fit, sends nothing, this look neither.
+    const looked = (await opts.tools.lookOf?.(call.name, call.arguments, opts.signal)) ?? null
+    if (opts.signal.aborted || opts.quitting?.()) return CANCELLED
+    // Not looked into: then there is nothing to show, and such a call is asked about with what was found or not at all.
+    if (looked === null) return `Error: ${LOOK_NOT_DONE}`
+    if ('refusal' in looked) return looked.refusal
+    if (keyOf() !== key) return TOOL_REGISTRATION_CHANGED
+    shown = looked.seen
+  }
   if (forced || (ruling === 'ask' && !opts.alwaysAllowed.has(key))) {
+    // The count is of the questions about writes in this turn.
+    const asked: Parameters<TurnOptions['requestPermission']>[0] = writing ? { ...call, write: { ...writing, nth: ++writes.asked, ...(shown ? { merge: shown } : {}) } } : call
     // The answer to a question that was asked stands, whatever the setting was changed to meanwhile.
-    const decision = await opts.requestPermission(call)
+    const decision = await opts.requestPermission(asked)
     // A stop while the prompt was open ends the wait; that is a cancellation, not a refusal.
     if (opts.signal.aborted) return CANCELLED
     // Only a yes runs the call: an answer of any other kind is none.
     if (decision !== 'allow' && decision !== 'always') return DENIED
     if (keyOf() !== key) return TOOL_REGISTRATION_CHANGED
     if (decision === 'always' && !forced) opts.alwaysAllowed.add(key)
+    allowedWrite = writing !== undefined
   }
   // Looked at once more right before the call would run: the app can have been told to quit while
   // the folder was looked at, or while the person was asked. Their yes does not run it then.
@@ -337,7 +420,7 @@ async function runToolCall(call: ToolCall, opts: TurnOptions, resultTokens?: num
   const started = performance.now()
   let waitingForConfirmation = 0
   try {
-    const context: CallContext = { ...folder, signal: opts.signal }
+    const context: CallContext = { ...folder, signal: opts.signal, ...(allowedWrite ? { allowedWrite } : {}), ...(allowedWrite && shown ? { shown } : {}) }
     if (call.name === 'read_file' && resultTokens !== undefined) context.resultTokens = resultTokens
     // What read_file says of a file that is no text suggests a command only where one can run.
     if (call.name === 'read_file') context.commandsRun = rulingFor(opts.permissionMode?.() ?? DEFAULT_PERMISSION_MODE, 'other') !== 'refuse'
@@ -485,6 +568,11 @@ interface Talk {
    * else, so what the service counts of it is put in the place of the guess.
    */
   uncounted?: CompactionMark
+  /**
+   * The signal of the request under way, where it has one of its own: ended by a stop of the
+   * turn, and by the person cutting this one request short (`TurnOptions.asking`).
+   */
+  asking?: AbortSignal
 }
 
 function historyOf(talk: Talk): StoredMessage[] {
@@ -561,6 +649,8 @@ function requestOf(talk: Talk): ModelRequest {
   // compacted is taken away; a plain chat has nothing of the app's.
   const context = historyOf(talk)
   const kept = sendable(plain ? context : withMoveNotes(context, opts.moves))
+  // Asked for once: the instructions say whether tools of connected services are among them.
+  const tools = plain ? [] : opts.tools.specs()
   return {
     connection,
     // In a plain chat the person's own instructions, as they wrote them, or none.
@@ -573,13 +663,15 @@ function requestOf(talk: Talk): ModelRequest {
           extra: opts.systemExtra,
           memory: opts.memory,
           language: talk.language,
-          webSearch: connection.webSearch
+          webSearch: connection.webSearch,
+          searchAddsTools: addsSearchTools(connection),
+          serviceTools: tools.some((tool) => tool.name.startsWith('mcp__'))
         }),
     messages: plain ? plainMessages(kept) : kept,
-    tools: plain ? [] : opts.tools.specs(),
+    tools,
     sampling: samplingOf(opts, connection),
     ...(opts.conversation ? { conversation: opts.conversation } : {}),
-    signal: opts.signal,
+    signal: talk.asking ?? opts.signal,
     onText: (text) => opts.emit({ type: 'text_delta', text }),
     onReasoning: (text) => opts.emit({ type: 'reasoning_delta', text }),
     onRewrite: (shown) => opts.emit({ type: 'assistant_rewrite', ...shown }),
@@ -859,17 +951,19 @@ export async function runTurn(asked: TurnOptions): Promise<void> {
   }
   const talk = fitPdfs(talkOf(opts, start))
   const stored = opts.messages
-  // A PDF of the message just sent that is longer than the model's context holds goes as a note
-  // from the start (`pdfWithheld`), instead of after a compaction that could not make room for it.
-  // The person is told once, at the turn it came with.
-  const newest = stored.findLast((message) => message.role === 'user')
-  if (newest?.role === 'user' && (newest.attachments ?? []).some((file) => file.kind === 'pdf' && pdfWithheld(file, talk.connection) === 'long')) {
+  // A PDF of a message of the person's that is longer than the model's context holds goes as a
+  // note from the start (`pdfWithheld`), instead of after a compaction that could not make room
+  // for it. The person is told once, with the message it came with: the one the turn begins
+  // with, and each one they send into the turn meanwhile (插话).
+  const tellLongPdfs = (message: StoredMessage | undefined): void => {
+    if (message?.role !== 'user' || !(message.attachments ?? []).some((file) => file.kind === 'pdf' && pdfWithheld(file, talk.connection) === 'long')) return
     opts.emit({
       type: 'notice',
       code: 'document-too-long',
       message: "A PDF of this message is longer than this model's context holds, so it was not sent as it is: the model was told where it lies instead."
     })
   }
+  tellLongPdfs(stored.findLast((message) => message.role === 'user'))
 
   /**
    * From now on the PDFs of the conversation are told of by where they lie (`Connection.noDocuments`),
@@ -984,23 +1078,72 @@ export async function runTurn(asked: TurnOptions): Promise<void> {
     return exchange()
   }
 
+  // How many questions about a write through a connector this turn has asked: each is told its number (`runToolCall`).
+  const writes = { asked: 0 }
   try {
     for (let step = 0; step < MAX_STEPS; step++) {
       // Before the request: the conversation is compacted once it has grown to the line drawn for it.
       await makeRoom(talk, 'full')
       // A stop while the summary was written ends the turn like a stop anywhere else.
       if (opts.signal.aborted) return
-      let reply = await exchange().catch(async (err: unknown) => {
-        // The service says the conversation is too long. Compacted, it is sent once more; and where
-        // that cannot be done, or it is still too long, once more with its PDFs told of by where
-        // they lie, since one PDF can be more than a model takes (`tooLongWithDocuments`).
-        if (opts.signal.aborted || !saysTooLong(err)) throw err
-        if (!(await makeRoom(talk, 'refused', err)).done) return tooLongWithDocuments(err)
-        return exchange().catch(tooLongWithDocuments)
-      })
-      // The same, found out while the reply was being written: what came of it is dropped, and the page shows the conversation anew.
-      if (reply.tooLong && !opts.signal.aborted && (await makeRoom(talk, 'refused')).done) reply = await exchange()
+      // The request of this step has a signal of its own. A stop of the turn ends it; and so does
+      // the person who has something to say at once (立即发送), which ends this one request and
+      // not the turn. Not offered at the last step: no step would be left to answer in.
+      const asking = new AbortController()
+      let cut = false
+      // 立即发送 is offered only while a request is under way that it can cut short: not while the
+      // conversation is compacted in between, nor once the turn is stopped. Not at the last step
+      // either: no step would be left to answer in.
+      const offer = (): void => {
+        if (step + 1 >= MAX_STEPS || asking.signal.aborted || opts.signal.aborted) return
+        opts.asking?.(() => {
+          if (asking.signal.aborted) return
+          cut = true
+          asking.abort()
+        })
+      }
+      const withdraw = (): void => opts.asking?.()
+      const stopToo = (): void => {
+        asking.abort()
+        withdraw()
+      }
+      opts.signal.addEventListener('abort', stopToo, { once: true })
+      talk.asking = asking.signal
+      offer()
+      let reply: ModelReply
+      try {
+        reply = await exchange().catch(async (err: unknown) => {
+          // The service says the conversation is too long. Compacted, it is sent once more; and where
+          // that cannot be done, or it is still too long, once more with its PDFs told of by where
+          // they lie, since one PDF can be more than a model takes (`tooLongWithDocuments`).
+          if (opts.signal.aborted || !saysTooLong(err)) throw err
+          withdraw()
+          const room = await makeRoom(talk, 'refused', err)
+          offer()
+          if (!room.done) return tooLongWithDocuments(err)
+          return exchange().catch(tooLongWithDocuments)
+        })
+        // The same, found out while the reply was being written: what came of it is dropped, and the page shows the conversation anew.
+        if (reply.tooLong && !opts.signal.aborted) {
+          withdraw()
+          const room = await makeRoom(talk, 'refused')
+          offer()
+          if (room.done) reply = await exchange()
+        }
+      } finally {
+        // Over, however it ended: there is nothing to cut short until the next request.
+        opts.asking?.()
+        opts.signal.removeEventListener('abort', stopToo)
+        talk.asking = undefined
+      }
       const { message: assistant, stopped } = reply
+      // A reply the person cut short runs none of its calls, which came before what they have to
+      // say, also where it was whole by the time the cut reached it. Without its calls it goes
+      // back to its service as its words alone, the way a reply of another service does.
+      if (cut && assistant.tool_calls) {
+        delete assistant.tool_calls
+        if (assistant.origin) delete assistant.origin.replay
+      }
       // A plain chat offered no tools, so a call in the reply is one nobody asked for: a server
       // that makes them up, or a model that was trained to. It is not run and not kept, and the
       // reply is kept as its text and nothing its service would want back (`plainReply`).
@@ -1022,6 +1165,23 @@ export async function runTurn(asked: TurnOptions): Promise<void> {
           message: `The model tried to call a tool (${dropped.join(', ')}). This is a plain chat, which runs no tools, so the call was dropped.`
         })
       }
+      // The person cut the request short to say something at once (立即发送): it goes to the model
+      // now, after what had come of the reply, and the model is asked again, in a plain chat as
+      // well. A stop of the turn goes before it. Where nothing was said after all the turn ends
+      // here: the conversation would end in a reply that was cut off, and the model would be
+      // asked to go on from that.
+      if (cut) {
+        if (opts.signal.aborted || opts.quitting?.()) return
+        const said = await opts.interjected?.()
+        if (!said) return
+        opts.emit({ type: 'interjected', message: said })
+        tellLongPdfs(said)
+        opts.checkpoint()
+        // A stop that came while the words were taken up: they stand in the conversation, and the
+        // model is asked nothing more. No room is made for a request that is not to come.
+        if (opts.signal.aborted || opts.quitting?.()) return
+        continue
+      }
       // The one request of a plain chat is made.
       if (opts.plain === true || !assistant.tool_calls || opts.signal.aborted) return
 
@@ -1029,7 +1189,7 @@ export async function runTurn(asked: TurnOptions): Promise<void> {
       const each = resultBudget(talk, assistant.tool_calls.length)
       for (const call of assistant.tool_calls) {
         opts.emit({ type: 'tool_start', call })
-        const result = await runToolCall(call, opts, each)
+        const result = await runToolCall(call, opts, each, writes)
         const output = each === undefined ? result : fitTokens(result, each)
         stored.push({ role: 'tool', tool_call_id: call.id, content: output })
         opts.emit({ type: 'tool_result', id: call.id, output })
@@ -1037,6 +1197,17 @@ export async function runTurn(asked: TurnOptions): Promise<void> {
       opts.checkpoint()
       // After a stop the model is asked nothing more, and neither once the app is about to quit:
       // no call it makes then would be run, and it would only go on making them.
+      if (opts.signal.aborted || opts.quitting?.()) return
+      // What the person sent meanwhile (插话) goes with the next request, after the answers of this
+      // step's calls: the model reads it as it reads them, and goes on from there. Where no step is
+      // left to answer it in, it is not taken: it stays with the caller, who gives it back.
+      const said = step + 1 < MAX_STEPS ? await opts.interjected?.() : undefined
+      if (said) {
+        opts.emit({ type: 'interjected', message: said })
+        tellLongPdfs(said)
+        opts.checkpoint()
+      }
+      // A stop, or the app about to quit, that came while they were taken up: as after the step itself.
       if (opts.signal.aborted || opts.quitting?.()) return
     }
     opts.emit({ type: 'error', message: forInterface(() => ui('Stopped after {0} steps without finishing.', MAX_STEPS)) })

@@ -6,7 +6,7 @@
 
 import type { Attachment } from '../../shared/attachments.ts'
 import type { SessionStats } from '../../shared/stats.ts'
-import type { AgentEvent } from '../../shared/types.ts'
+import type { AgentEvent, WaitingMessage, WaitingShown } from '../../shared/types.ts'
 import { cutItems, itemsReducer } from './items.ts'
 import type { Item } from './items.ts'
 
@@ -36,9 +36,86 @@ export interface View {
    * and it has not been looked at since. The view is kept until then, with whatever the turn ended in.
    */
   unseen: boolean
+  /**
+   * What the person sent into the conversation while it was at work and the model has not been
+   * handed yet (插话), as the main process, which keeps it, last told (Waiting.tsx).
+   */
+  waiting: WaitingShown[]
+  /**
+   * Whether what waits can go to the model at once (立即发送), as the main process last told:
+   * only while the model itself is at something that can be cut short.
+   */
+  canSayNow: boolean
+  /**
+   * Whether what is sent into the turn at work goes only once it is over, as the main process
+   * last told: another model was picked for the conversation than the one at work, and the
+   * words are for that one. Only of a conversation at work, and gone with its work.
+   */
+  saidLater: boolean
+  /** What was handed to nobody when the work ended: the page's alone from then on, in no file. */
+  left?: Left
+  /**
+   * The person pressed 停止 in the conversation, and no work has begun in it since. Nothing that is
+   * left of its work goes by itself then, however the main process says that work ended: a stop
+   * can reach it a moment after the work ended by itself, and stops nothing there.
+   */
+  stopPressed?: true
 }
 
-export const EMPTY_VIEW: View = { items: [], running: false, compacting: false, betweenTurns: false, stats: null, partial: false, unseen: false }
+/**
+ * Messages the person sent into a conversation at work that the model was never handed. `how`:
+ * 'send' where the work ended by itself while the person was looking at the conversation, and the
+ * page sends them at once, as one message like any other; 'held' after a stop or an error, where
+ * the person was elsewhere (in another conversation, whose model is the one in use, or on another
+ * page of the app), or where the main process found no work to say them into: then they say what
+ * becomes of them, and nothing goes by itself. Nor does anything go by itself once something else
+ * has begun in the conversation, or once the person has pressed 停止 in it: 'send' is 'held' from
+ * then on (`put`), and what is held stays held.
+ */
+export interface Left {
+  messages: WaitingMessage[]
+  how: 'send' | 'held'
+  /**
+   * Where `how` is 'send' and only some of it goes by itself: these, by their ids, and the rest
+   * stays held. That is what comes back from a turn that ended by itself while something the
+   * person sent after it was held already: of what they sent with one press, the part that waited
+   * in that turn, beside the part after it, which goes with another press (`leftGoes`).
+   */
+  goes?: readonly string[]
+}
+
+/** What of it goes by itself. */
+export const goingOf = ({ messages, how, goes }: Left): WaitingMessage[] => (how === 'held' ? [] : goes ? messages.filter((message) => goes.includes(message.id)) : messages)
+/** What of it is held. */
+const heldOf = ({ messages, how, goes }: Left): WaitingMessage[] => (how === 'held' ? messages : goes ? messages.filter((message) => !goes.includes(message.id)) : [])
+
+/**
+ * What was left before with what is left now, in the order the person sent it: some of it can have
+ * been on its way again meanwhile, while the rest stayed, and stands where it stood. Something that
+ * was held stays held, and nothing goes by itself after it. What would go by itself and was sent
+ * before all that is held goes all the same (`goes`): in its place, in front of it.
+ */
+const leftWith = (had: Left | undefined, messages: WaitingMessage[], how: Left['how']): Left => {
+  const all = [...(had?.messages ?? []), ...messages].sort((one, other) => one.at - other.at)
+  const held = had ? heldOf(had) : []
+  if (how === 'held') return { messages: all, how: 'held' }
+  if (held.length === 0) return { messages: all, how: 'send' }
+  const going = [...(had ? goingOf(had) : []), ...messages]
+  const first = Math.min(...held.map((message) => message.at))
+  return going.every((message) => message.at < first) ? { messages: all, how: 'send', goes: going.map((message) => message.id) } : { messages: all, how: 'held' }
+}
+
+/** What is left once some of it is gone. What was to go by itself, gone, leaves the rest held. */
+const leftLess = (left: Left, messages: WaitingMessage[]): Left => {
+  if (!left.goes) return { ...left, messages }
+  const goes = left.goes.filter((id) => messages.some((message) => message.id === id))
+  return goes.length > 0 ? { messages, how: left.how, goes } : { messages, how: 'held' }
+}
+
+/** The view with what was left in it held from here on: the person says what becomes of it. */
+const withLeftHeld = (view: View): View => (view.left?.how === 'send' ? { ...view, left: { messages: view.left.messages, how: 'held' } } : view)
+
+export const EMPTY_VIEW: View = { items: [], running: false, compacting: false, betweenTurns: false, stats: null, partial: false, unseen: false, waiting: [], canSayNow: false, saidLater: false }
 
 /** The views, each under the id of its conversation; a chat that has no id yet goes by a key of the page's own (`draftKey`). */
 export type Views = Readonly<Record<string, View>>
@@ -63,18 +140,47 @@ export type ViewsAction =
   | { type: 'bound'; key: string; id: string; onPage: boolean }
   /** The message sent at `at` went out as a plain chat. */
   | { type: 'plain'; key: string; at: number }
-  /** Something happened in a conversation. `onPage`: it is the one on show. */
-  | { type: 'event'; key: string; event: AgentEvent; at?: number; onPage: boolean }
+  /**
+   * Something happened in a conversation. `onPage`: it is the one on show. `away`: it is, but
+   * another page of the app (settings, plugins, the memory) is in front of it, so the person is
+   * not looking at it: what was left in it then goes nowhere by itself.
+   */
+  | { type: 'event'; key: string; event: AgentEvent; at?: number; onPage: boolean; away?: boolean }
   /** The app began, or ended, work on a conversation that is no turn (a compaction the person asked for). */
   | { type: 'work'; key: string; on: boolean }
   /** A message could not be sent. */
   | { type: 'failed'; key: string; message: string }
-  /** The message sent at `at` was not sent after all, and the person has it back in the box: it shows no longer. */
-  | { type: 'unsent'; key: string; at: number }
+  /**
+   * The message sent at `at` was not sent after all, and the person has it back in the box: it
+   * shows no longer. `working`: it did not go because the conversation is at work already, as the
+   * main process said (a turn the page had not heard of): it counts as at work from here on.
+   */
+  | { type: 'unsent'; key: string; at: number; working?: boolean }
+  /**
+   * Messages the page itself keeps for a conversation until its work is over: sent into it as it
+   * was at work, when the main process found it at work no longer (`interject`); or left there
+   * before, and on their way again, but not sent after all (`leaveAgain`).
+   */
+  | { type: 'left'; key: string; messages: WaitingMessage[]; how: Left['how'] }
+  /**
+   * Some of what was left of a conversation went out as a message, or is back in the box: the
+   * view holds those no longer, by their names (`ids`). What joined them since stays: the page
+   * takes what it saw when it was last drawn, and another can have been left a moment later.
+   */
+  | { type: 'left_gone'; key: string; ids: readonly string[] }
+  /**
+   * The person pressed 停止 in the conversation on show. Told as it is pressed, whatever comes of
+   * it in the main process: nothing that is left there goes by itself from here on, until work
+   * begins in the conversation again.
+   */
+  | { type: 'stop'; key: string }
   /** The conversation is on show: what happened in it has been seen. */
   | { type: 'seen'; key: string }
-  /** The page holds the conversation no longer. */
-  | { type: 'dropped'; key: string }
+  /**
+   * The page holds the conversation no longer. With `keep`, it was let go of as another took its
+   * place: what was left unsent in it is the page's alone, in no file, and stays to be found there.
+   */
+  | { type: 'dropped'; key: string; keep?: 'left' }
 
 /**
  * The events that only come while a turn is under way: one of them, of a conversation the page
@@ -83,9 +189,32 @@ export type ViewsAction =
  * else of a turn (one of a PDF too long for the model is told as the turn begins, before the page
  * knows a new chat's id). A notice said outside both would leave a view that seems at work for good.
  */
-const IN_TURN: ReadonlySet<AgentEvent['type']> = new Set(['reasoning_delta', 'text_delta', 'assistant_rewrite', 'assistant_done', 'tool_start', 'tool_result', 'web_activity', 'permission_request', 'stats', 'notice'])
+const IN_TURN: ReadonlySet<AgentEvent['type']> = new Set(['reasoning_delta', 'text_delta', 'assistant_rewrite', 'assistant_done', 'tool_start', 'tool_result', 'web_activity', 'permission_request', 'stats', 'notice', 'interjected'])
 
-const put = (views: Views, key: string, view: View): Views => ({ ...views, [key]: view })
+/** The view without the press of 停止 that was noted in it. */
+const pressBehind = (view: View): View => {
+  const { stopPressed: _pressed, ...rest } = view
+  return rest
+}
+
+/**
+ * Puts a view. What was left in it goes by itself (`Left`) only as long as nothing else has begun
+ * in the conversation and the person has not pressed 停止 there. It is held, and stays so:
+ * - where work begins in the conversation, whoever began it and however the page heard of it;
+ * - where a turn is under way as the page hears of it. The end of a turn is told before what was
+ *   left in it, so that is a new turn, which the person began in the moment the other ended. Work
+ *   that is no turn (`betweenTurns`) is over for the page only after what was left in it was told,
+ *   and what is left of that goes once it is over;
+ * - where 停止 was pressed and no work has begun since (`stopPressed`).
+ * So no work that was stopped is followed by a turn the person did not ask for.
+ */
+const put = (views: Views, key: string, view: View): Views => {
+  const began = view.running && !views[key]?.running
+  // Work that begins leaves the press of 停止 behind: that was for what went before.
+  const next = began ? pressBehind(view) : view
+  const holds = next.stopPressed || began || (next.running && !next.betweenTurns)
+  return { ...views, [key]: holds ? withLeftHeld(next) : next }
+}
 const without = (views: Views, key: string): Views => {
   const { [key]: _gone, ...rest } = views
   return rest
@@ -93,8 +222,20 @@ const without = (views: Views, key: string): Views => {
 
 export function viewsReducer(views: Views, action: ViewsAction): Views {
   switch (action.type) {
-    case 'opened':
-      return put(views, action.id, { ...EMPTY_VIEW, items: action.items, stats: action.stats, running: action.running, partial: action.running })
+    case 'opened': {
+      // What was left unsent in it is the page's alone, in no file: it stays through a reading of the
+      // conversation. So does that 停止 was pressed there, which no file says either.
+      const had = views[action.id]
+      return put(views, action.id, {
+        ...EMPTY_VIEW,
+        items: action.items,
+        stats: action.stats,
+        running: action.running,
+        partial: action.running,
+        ...(had?.left ? { left: had.left } : {}),
+        ...(had?.stopPressed ? { stopPressed: true as const } : {})
+      })
+    }
     case 'draft':
       return put(views, action.key, EMPTY_VIEW)
     case 'cut': {
@@ -104,7 +245,7 @@ export function viewsReducer(views: Views, action: ViewsAction): Views {
     case 'user': {
       const view = views[action.key] ?? EMPTY_VIEW
       const { type: _type, key: _key, ...message } = action
-      return put(views, action.key, { ...view, items: itemsReducer(view.items, { type: 'user', ...message }), running: true })
+      return put(views, action.key, { ...view, items: itemsReducer(view.items, { type: 'user', ...message }), running: true, saidLater: false })
     }
     case 'bound': {
       const draft = views[action.key] ?? EMPTY_VIEW
@@ -120,6 +261,22 @@ export function viewsReducer(views: Views, action: ViewsAction): Views {
     case 'event': {
       const { event } = action
       const known = views[action.key]
+      // What waits in a conversation at work (插话), or was left when its work ended (`over`). No
+      // word of a turn: it makes no view of a conversation the page holds nothing of, unless
+      // something was left, which is kept for the person then, to be found where they sent it.
+      // Whether it is for another model by now (`later`) is kept of a conversation at work alone
+      // and goes with its work: the next turn begins with the model picked.
+      if (event.type === 'waiting') {
+        const remains = event.over !== undefined && event.messages.length > 0
+        if (!known && !remains) return views
+        const view = known ?? { ...EMPTY_VIEW, partial: true }
+        if (event.over === undefined) return put(views, action.key, { ...view, waiting: event.messages, canSayNow: event.messages.length > 0 && event.now === true, saidLater: view.running && event.later === true })
+        if (!remains) return put(views, action.key, { ...view, waiting: [], canSayNow: false, saidLater: false })
+        // By itself only where the person is looking at this conversation: it is on show, with
+        // no other page of the app in front of it. Otherwise they find it held where they sent it.
+        const how = event.over === 'done' && action.onPage && !action.away ? 'send' : 'held'
+        return put(views, action.key, { ...view, waiting: [], canSayNow: false, saidLater: false, left: leftWith(view.left, event.messages, how), unseen: view.unseen || !action.onPage })
+      }
       // A plugin wrote into a conversation the page holds nothing of (GitHub issue #3): new there to a
       // person who is elsewhere. The view is made only to say so: partial, so that the conversation
       // is read from its file when it is opened.
@@ -136,6 +293,7 @@ export function viewsReducer(views: Views, action: ViewsAction): Views {
       else if (event.type === 'turn_end') {
         next.running = false
         next.compacting = false
+        next.saidLater = false
         // Off the page, the list says that something is new there. What was followed of the turn is
         // kept until it is looked at: a notice of the turn is in no file, only here. The error a
         // turn ended in is kept with the conversation (shared/failures.ts).
@@ -147,22 +305,50 @@ export function viewsReducer(views: Views, action: ViewsAction): Views {
     }
     case 'work': {
       const view = views[action.key]
-      return view ? put(views, action.key, { ...view, running: action.on, betweenTurns: action.on, compacting: action.on ? view.compacting : false }) : views
+      return view ? put(views, action.key, { ...view, running: action.on, betweenTurns: action.on, compacting: action.on ? view.compacting : false, saidLater: false }) : views
     }
     case 'failed': {
-      const view = views[action.key] ?? EMPTY_VIEW
-      return put(views, action.key, { ...view, running: false, items: itemsReducer(view.items, { type: 'event', event: { type: 'error', message: action.message } }) })
+      // Made anew where the page let go of the conversation meanwhile: partial, as with what was left (below).
+      const view = views[action.key] ?? { ...EMPTY_VIEW, partial: true }
+      return put(views, action.key, { ...view, running: false, saidLater: false, items: itemsReducer(view.items, { type: 'event', event: { type: 'error', message: action.message } }) })
     }
     case 'unsent': {
       const view = views[action.key]
-      return view ? put(views, action.key, { ...view, running: false, items: itemsReducer(view.items, { type: 'unsent', at: action.at }) }) : views
+      return view ? put(views, action.key, { ...view, running: action.working === true, saidLater: false, items: itemsReducer(view.items, { type: 'unsent', at: action.at }) }) : views
+    }
+    case 'left': {
+      // Where the page let go of the conversation meanwhile (the person went elsewhere in the moment
+      // it was sent from, D43), the view is made anew to keep what was left: partial, so that the
+      // conversation is read from its file once it is opened, as with what was left at the end of its
+      // work (above). Not partial, it showed as the page had followed it, which was nothing of it.
+      const view = views[action.key] ?? { ...EMPTY_VIEW, partial: true }
+      return put(views, action.key, { ...view, left: leftWith(view.left, action.messages, action.how) })
+    }
+    case 'left_gone': {
+      const view = views[action.key]
+      if (!view?.left) return views
+      const messages = view.left.messages.filter((message) => !action.ids.includes(message.id))
+      if (messages.length === view.left.messages.length) return views
+      if (messages.length > 0) return put(views, action.key, { ...view, left: leftLess(view.left, messages) })
+      const { left: _gone, ...rest } = view
+      return put(views, action.key, rest)
+    }
+    case 'stop': {
+      const view = views[action.key]
+      return view ? put(views, action.key, { ...view, stopPressed: true }) : views
     }
     case 'seen': {
       const view = views[action.key]
       return view?.unseen ? put(views, action.key, { ...view, unseen: false }) : views
     }
-    case 'dropped':
-      return action.key in views ? without(views, action.key) : views
+    case 'dropped': {
+      const view = views[action.key]
+      if (!view) return views
+      // Only what was left stays of it, and held: nothing goes by itself in a conversation the
+      // person has left. The rest is read from its file when it is gone back to.
+      if (action.keep === 'left' && view.left) return put(views, action.key, { ...EMPTY_VIEW, partial: true, left: { messages: view.left.messages, how: 'held' } })
+      return without(views, action.key)
+    }
   }
 }
 

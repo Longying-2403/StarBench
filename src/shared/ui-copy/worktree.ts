@@ -88,6 +88,12 @@ export const worktree = [
     '這個 worktree 所在的提交和剛才顯示的不一樣了：可能有別的程式在裡面提交過，或者切換了分支。現在顯示的是最新的狀態，請看過以後再合併。',
     'This worktree is at a different commit than the one shown a moment ago. Another program may have committed in it or switched its branch. What is shown now is its latest state. Look at it, then merge.'
   ],
+  ['主文件夹有了变化，没有合并', '主資料夾有了變化，沒有合併', 'Not merged: the main folder has changed'],
+  [
+    '主文件夹和刚才显示的不一样了：换到了别的分支，或者有了新的提交，可能是别的程序（比如编辑器）做的。现在显示的是最新的状态，请看过以后再合并。',
+    '主資料夾和剛才顯示的不一樣了：換到了別的分支，或者有了新的提交，可能是別的程式（例如編輯器）做的。現在顯示的是最新的狀態，請看過以後再合併。',
+    'The main folder is not as it was shown a moment ago: it was switched to another branch, or got a new commit. Another program, such as an editor, may have done that. What is shown now is its latest state. Look at it, then merge.'
+  ],
   [
     '主文件夹不在任何 git 分支上，没有合并',
     '主資料夾不在任何 git 分支上，沒有合併',

@@ -77,6 +77,20 @@ const RESERVED_BY_SEARCH: Readonly<Record<string, string>> = {
   find: 'find_tool'
 }
 
+/**
+ * The names of DeepSeek's own tools, for the instructions to tell them by (agent.ts `searchLine`):
+ * the ones the table above keeps free for them.
+ */
+export const SEARCH_TOOLS_OF_DEEPSEEK: readonly string[] = Object.freeze(Object.keys(RESERVED_BY_SEARCH))
+
+/**
+ * Whether the search of a connection is DeepSeek's, which adds those tools by itself. On this API
+ * only DeepSeek is ever marked for a search (`webSearchService`).
+ */
+export function addsSearchTools(connection: Pick<Connection, 'kind' | 'webSearch'>): boolean {
+  return connection.kind === 'openai-chat' && connection.webSearch === true
+}
+
 /** What a tool is called on the wire, and what a name from the wire is called in the app, for this connection. */
 export function wireNames(connection: Pick<Connection, 'webSearch'>): { out(name: string): string; back(name: string): string } {
   if (!connection.webSearch) return { out: (name) => name, back: (name) => name }
@@ -249,6 +263,8 @@ function saidIn(body: unknown): string | undefined {
 
 /** Put between tool results and a user message that follows them directly, for a server that takes strict turns. */
 const NO_REPLY = '(No reply: the turn was stopped here.)'
+/** The same, where the person said it into a turn that went on (插话): no reply was due yet, and nothing was stopped. */
+const SAID_MEANWHILE = '(No reply yet: the user wrote the next message while the turn went on.)'
 
 type UserPart = OpenAI.Chat.ChatCompletionContentPart
 /** What a user message says, as the parts of a message that also holds pictures. Text that is empty is no part. */
@@ -291,7 +307,7 @@ export function chatMessages(
         else before.content = [...partsOf(before.content), ...partsOf(text), ...images]
         continue
       }
-      if (turns && before?.role === 'tool') out.push({ role: 'assistant', content: NO_REPLY })
+      if (turns && before?.role === 'tool') out.push({ role: 'assistant', content: message.interjected ? SAID_MEANWHILE : NO_REPLY })
       out.push({ role: 'user', content: images.length ? [...partsOf(text), ...images] : text })
     } else if (message.role === 'tool') {
       if (written) {

@@ -110,10 +110,15 @@ export class SkillStore {
 
   /** The text handed to the model when a skill is loaded: where it lives, what else it ships, its instructions. */
   async load(name: string): Promise<string> {
+    return (await this.open(name)).text
+  }
+
+  /** The same, with the folder it was read from: skills of one name can come from several, and the first one found is taken. */
+  async open(name: string): Promise<{ text: string; dir: string }> {
     const skill = await this.find(name)
     const body = parseSkill(await fs.readFile(path.join(skill.dir, SKILL_FILE), 'utf8')).body
     const files = await listFiles(skill.dir)
-    return [
+    const text = [
       `Skill: ${skill.name}`,
       `Directory: ${skill.dir}`,
       ...(files.length
@@ -122,6 +127,7 @@ export class SkillStore {
       '',
       body || '(This skill has no instructions.)'
     ].join('\n')
+    return { text, dir: skill.dir }
   }
 
   /** Reads a supporting file from inside a skill's folder. */

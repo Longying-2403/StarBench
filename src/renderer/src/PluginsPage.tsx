@@ -208,7 +208,7 @@ export function PluginsPage({ uiLanguage, onBack, onOpenMemory }: {
           </div>
         )}
         {plugins?.length === 0 && (
-          <p className="hint">{ui('还没有插件。把插件文件夹放进插件目录，然后点"刷新"。修改插件的文件后点它的"重新加载"。')}</p>
+          <p className="hint">{ui('还没有插件。把插件文件夹放进插件目录，然后点“刷新”。修改插件的文件后点它的“重新加载”。')}</p>
         )}
         <ul className="rows">
           {plugins?.map((plugin) => (

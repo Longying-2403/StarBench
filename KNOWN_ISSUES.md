@@ -6,12 +6,38 @@
 
 ## 简体中文
 
-StarBench 已知的安全问题和 bug，修好的也留在这里。最后一次更新是 2026-12-13，对应 0.1.0-r.17。
+StarBench 已知的安全问题和 bug，修好的也留在这里。最后一次更新是 2026-12-17，对应 0.1.0-r.18。
 
 - 新发现的安全问题，请用[私密漏洞报告](https://github.com/Longying-2403/StarBench/security/advisories/new)告诉作者，只有作者看得到；请不要开公开的 issue。
 - 一般 bug 请[开 issue](https://github.com/Longying-2403/StarBench/issues/new/choose)。
 
 ### 一览
+
+#### 还没修的
+
+| 编号 | 等级 | 类别 | 发现版本 | 问题 | 已解决 |
+|:---:|:---:|:---:|:---:|---|:---:|
+| S91 | Low | 隐私 | 0.1.0-r.14 | [远程 MCP 服务器把请求转到别的地址时，你给它填的请求头可能跟着过去](#s91-远程-mcp-服务器把请求转到别的地址时你给它填的请求头可能跟着过去) | ✗ |
+| B107 | Low | Bug | 0.1.0-r.17 | [对话文件里的权限模式是不认识的名字时，打开那个对话，窗口会变成空白](#b107-对话文件里的权限模式是不认识的名字时打开那个对话窗口会变成空白) | ✗ |
+| B108 | Low | Bug | 0.1.0-r.17 | [应用所在的文件夹路径里有"%"时，窗口只显示 Not found](#b108-应用所在的文件夹路径里有时窗口只显示-not-found) | ✗ |
+| S109 | Low | 安全 | 0.1.0-r.18 | ["断开连接"没能删掉保存的令牌时，重新连上读取或打开开关，写入也会跟着回来](#s109-断开连接没能删掉保存的令牌时重新连上读取或打开开关写入也会跟着回来) | ✗ |
+| B110 | Low | Bug | 0.1.0-r.18 | [最小的窗口里，确认框开着时，输入框和停止按钮会有一部分出窗口](#b110-最小的窗口里确认框开着时输入框和停止按钮会有一部分出窗口) | ✗ |
+| B111 | Low | Bug | 0.1.0-r.17 | [新对话刚发出第一条消息的一小会儿里，按停止没有作用](#b111-新对话刚发出第一条消息的一小会儿里按停止没有作用) | ✗ |
+| B112 | Low | Bug | 0.1.0-r.18 | [确认框开着时，会压到它的通知先藏起来，答完才看得到](#b112-确认框开着时会压到它的通知先藏起来答完才看得到) | ✗ |
+
+#### 须知
+
+| 编号 | 等级 | 类别 | 发现版本 | 问题 | 已解决 |
+|:---:|:---:|:---:|:---:|---|:---:|
+| N25 | — | 须知 | 0.1.0-r.11 | [联网搜索要读的网址由服务去访问](#n25-联网搜索要读的网址由服务去访问) | — |
+| N72 | — | 须知 | 0.1.0-r.14 | [用 git 拉取或切换分支时，worktree 里没提交的改动可能会丢](#n72-用-git-拉取或切换分支时worktree-里没提交的改动可能会丢) | — |
+| N73 | — | 须知 | 0.1.0-r.15 | [应用运行 git 之前的检查，查不到所有内容](#n73-应用运行-git-之前的检查查不到所有内容) | — |
+| N74 | — | 须知 | 0.1.0-r.14 | [删除 worktree 对话时，极少数情况下来不及检查](#n74-删除-worktree-对话时极少数情况下来不及检查) | — |
+
+#### 已经修好的
+
+<details>
+<summary>展开 103 个已经修好的问题</summary>
 
 | 编号 | 等级 | 类别 | 发现版本 | 问题 | 已解决 |
 |:---:|:---:|:---:|:---:|---|:---:|
@@ -39,7 +65,6 @@ StarBench 已知的安全问题和 bug，修好的也留在这里。最后一次
 | B22 | Low | Bug | 0.1.0-r.11 | [手改过的超长记忆会被截断](#b22-手改过的超长记忆会被截断) | ✓ 0.1.0-r.12 |
 | B23 | Low | Bug | 0.1.0-r.11 | [Electron 默认的快捷键还有效（Ctrl+R、Ctrl+Shift+I）](#b23-electron-默认的快捷键还有效ctrlrctrlshifti) | ✓ 0.1.0-r.12 |
 | B24 | Low | Bug | 0.1.0-r.11 | [信任对话框默认选中"信任文件夹"](#b24-信任对话框默认选中信任文件夹) | ✓ 0.1.0-r.12 |
-| N25 | — | 须知 | 0.1.0-r.11 | [联网搜索要读的网址由服务去访问](#n25-联网搜索要读的网址由服务去访问) | — |
 | B26 | **Medium** | Bug | 0.1.0-r.13 | [截断处留下半个字符，对话从此每一轮都失败](#b26-截断处留下半个字符对话从此每一轮都失败) | ✓ 0.1.0-r.14 |
 | B27 | Low | Bug | 0.1.0-r.14 | [模型起的标题有时会丢失](#b27-模型起的标题有时会丢失) | ✓ 0.1.0-r.15 |
 | B28 | Low | Bug | 0.1.0-r.14 | [插件在后台出错时弹出英文错误框，关掉之前应用一直卡着](#b28-插件在后台出错时弹出英文错误框关掉之前应用一直卡着) | ✓ 0.1.0-r.15 |
@@ -86,9 +111,6 @@ StarBench 已知的安全问题和 bug，修好的也留在这里。最后一次
 | B69 | Low | Bug | 0.1.0-r.14 | [名字不是 UTF-8 的旧文件，提交后会多出一个乱码名字的副本](#b69-名字不是-utf-8-的旧文件提交后会多出一个乱码名字的副本) | ✓ 0.1.0-r.16 |
 | B70 | Low | Bug | 0.1.0-r.14 | [插件启动很久才失败时，看不到原因](#b70-插件启动很久才失败时看不到原因) | ✓ 0.1.0-r.15 |
 | B71 | Low | Bug | 0.1.0-r.14 | [某些写错的插件，会让排在它后面的插件都不启动](#b71-某些写错的插件会让排在它后面的插件都不启动) | ✓ 0.1.0-r.15 |
-| N72 | — | 须知 | 0.1.0-r.14 | [用 git 拉取或切换分支时，worktree 里没提交的改动可能会丢](#n72-用-git-拉取或切换分支时worktree-里没提交的改动可能会丢) | — |
-| N73 | — | 须知 | 0.1.0-r.15 | [应用运行 git 之前的检查，查不到所有内容](#n73-应用运行-git-之前的检查查不到所有内容) | — |
-| N74 | — | 须知 | 0.1.0-r.14 | [删除 worktree 对话时，极少数情况下来不及检查](#n74-删除-worktree-对话时极少数情况下来不及检查) | — |
 | B75 | Low | Bug | 0.1.0-r.14 | [在 worktree 里提交时，有时会带上本该忽略的文件](#b75-在-worktree-里提交时有时会带上本该忽略的文件) | ✓ 0.1.0-r.16 |
 | B76 | **Medium** | Bug | 0.1.0-r.14 | [在用 Git LFS 的仓库里新建 worktree 以后，应用在所有仓库里都运行不了 git](#b76-在用-git-lfs-的仓库里新建-worktree-以后应用在所有仓库里都运行不了-git) | ✓ 0.1.0-r.15 |
 | S77 | **Medium** | 安全 | 0.1.0-r.15 | [对话移到别的工作区以后，"本次会话不再询问"仍然有效](#s77-对话移到别的工作区以后本次会话不再询问仍然有效) | ✓ 0.1.0-r.16 |
@@ -105,7 +127,6 @@ StarBench 已知的安全问题和 bug，修好的也留在这里。最后一次
 | B88 | Low | Bug | 0.1.0-r.14 | [读文件工具碰到二进制文件，会把乱码整个读进对话](#b88-读文件工具碰到二进制文件会把乱码整个读进对话) | ✓ 0.1.0-r.16 |
 | B89 | Low | Bug | 0.1.0-r.14 | [加了模型读不到内容的文件，只有鼠标停在上面才看得到说明](#b89-加了模型读不到内容的文件只有鼠标停在上面才看得到说明) | ✓ 0.1.0-r.16 |
 | S90 | Low | 安全 | 0.1.0-r.14 | [代码字体会把几个符号画成一个，确认框里的命令和实际运行的看起来不一样](#s90-代码字体会把几个符号画成一个确认框里的命令和实际运行的看起来不一样) | ✓ 0.1.0-r.16 |
-| S91 | Low | 隐私 | 0.1.0-r.14 | [远程 MCP 服务器把请求转到别的地址时，你给它填的请求头可能跟着过去](#s91-远程-mcp-服务器把请求转到别的地址时你给它填的请求头可能跟着过去) | ✗ |
 | B92 | Low | Bug | 0.1.0-r.14 | [UTF-16 的文字文件，读出来模型读不懂](#b92-utf-16-的文字文件读出来模型读不懂) | ✓ 0.1.0-r.17 |
 | S93 | Low | 安全 | 0.1.0-r.14 | [回答里看不见的字符，界面上不标出来，复制时也原样带走](#s93-回答里看不见的字符界面上不标出来复制时也原样带走) | ✓ 0.1.0-r.17 |
 | S94 | **Medium** | 安全 | 0.1.0-r.16 | [本地 MCP 服务器经过 cmd.exe 启动时，配置里的参数可能多执行别的命令](#s94-本地-mcp-服务器经过-cmdexe-启动时配置里的参数可能多执行别的命令) | ✓ 0.1.0-r.17 |
@@ -114,6 +135,17 @@ StarBench 已知的安全问题和 bug，修好的也留在这里。最后一次
 | S97 | Low | 隐私 | 0.1.0-r.16 | [正好在查 DeepSeek 余额时改了服务的地址和 Key，新 Key 可能被拿去查余额](#s97-正好在查-deepseek-余额时改了服务的地址和-key新-key-可能被拿去查余额) | ✓ 0.1.0-r.17 |
 | S98 | Low | 安全 | 0.1.0-r.16 | [用 /memory 查看记忆的那一轮，模型改、删你写的记忆时不先问你](#s98-用-memory-查看记忆的那一轮模型改删你写的记忆时不先问你) | ✓ 0.1.0-r.17 |
 | S99 | Low | 隐私 | 0.1.0-r.16 | [mcp.json 写坏时，MCP 页会显示文件原文，手写的明文令牌也会露出来](#s99-mcpjson-写坏时mcp-页会显示文件原文手写的明文令牌也会露出来) | ✓ 0.1.0-r.17 |
+| S100 | Low | 安全 | 0.1.0-r.17 | [选"完全权限"的确认框开着时换了对话，按"开启完全权限"会把另一个对话设成完全权限](#s100-选完全权限的确认框开着时换了对话按开启完全权限会把另一个对话设成完全权限) | ✓ 0.1.0-r.18 |
+| S101 | Low | 安全 | 0.1.0-r.17 | [和记忆命令同名的 Skill，也拿到记忆命令的授权](#s101-和记忆命令同名的-skill也拿到记忆命令的授权) | ✓ 0.1.0-r.18 |
+| S102 | Low | 隐私 | 0.1.0-r.17 | [一条记忆改回可以分享时，可能连带删掉另一个工作区里同号记忆的"仅本地"记录](#s102-一条记忆改回可以分享时可能连带删掉另一个工作区里同号记忆的仅本地记录) | ✓ 0.1.0-r.18 |
+| S103 | Low | 隐私 | 0.1.0-r.17 | [mcp.json 里 env 或 headers 的值写法不对时，MCP 页会显示它的原文](#s103-mcpjson-里-env-或-headers-的值写法不对时mcp-页会显示它的原文) | ✓ 0.1.0-r.18 |
+| B104 | Low | Bug | 0.1.0-r.17 | [合并 worktree 或撤回合并时，主文件夹被别的程序动过，可能合并进另一个分支或移动另一个分支](#b104-合并-worktree-或撤回合并时主文件夹被别的程序动过可能合并进另一个分支或移动另一个分支) | ✓ 0.1.0-r.18 |
+| B105 | **Medium** | Bug | 0.1.0-r.17 | [确认框有时会被对话盖住，窗口小的时候连"允许""拒绝"都按不到](#b105-确认框有时会被对话盖住窗口小的时候连允许拒绝都按不到) | ✓ 0.1.0-r.18 |
+| B106 | Low | Bug | 0.1.0-r.17 | [英文界面在最窄的窗口里，确认框的"Deny"按不到](#b106-英文界面在最窄的窗口里确认框的deny按不到) | ✓ 0.1.0-r.18 |
+| S113 | **Medium** | 安全 | 0.1.0-r.17 | [连接 GitHub 读取令牌时，提交以后点"取消"并不会取消](#s113-连接-github-读取令牌时提交以后点取消并不会取消) | ✓ 0.1.0-r.18 |
+| S114 | **Medium** | 隐私 | 0.1.0-r.17 | [全局记忆的提示说只有新对话会用上，其实别的工作区里正在进行的对话也会](#s114-全局记忆的提示说只有新对话会用上其实别的工作区里正在进行的对话也会) | ✓ 0.1.0-r.18 |
+
+</details>
 
 - **编号**：S 是安全问题（Security，隐私也算在内），B 是一般 bug（Bug），N 是须知（Note）。字母只表示类别，数字按收录的先后排，不会重复使用。
 - **等级**：从高到低分为 Critical、High、Medium、Low。安全问题按被人利用时的后果评，一般 bug 按对使用的影响评。
@@ -879,6 +911,7 @@ StarBench 已知的安全问题和 bug，修好的也留在这里。最后一次
   - 对设成"不用"的服务，更新以前的旧对话总是从下一条消息看起。
   - 记忆的设置一直读不出来时，读过记忆的对话和更新以前的旧对话都发不出去。
   - 一条记忆后来才改成"仅本地"的，0.1.0-r.17 起，本地模型在那之前读过它的对话，换到云端服务时也从下一条消息看起；可是云端模型在那之前读过的已经发出去了，换到别的云端服务时还会带着；用编辑器直接在记忆的文件里标"仅本地"的，应用记不下是什么时候改的，在那以前读过它的对话照旧会发出去。
+- **选项的名字**：标题里的"只给本地模型用"，0.1.0-r.18 起写作"只给本机或局域网里的模型用"，说的是同一个选项。
 
 #### B84. 记忆换范围或撤销时写失败，会丢掉那一条
 
@@ -1003,16 +1036,156 @@ StarBench 已知的安全问题和 bug，修好的也留在这里。最后一次
 - **临时解决方案**（还在用这个版本时）：mcp.json 里不要手写明文令牌，用 MCP 页的表单填写（会加密保存）；文件写坏时，先用别的编辑器改好，再打开 MCP 页。
 - **修复方式**：0.1.0-r.17 起，只写明第几行第几列附近有错，不显示内容，也不能从这一页保存；用别的编辑器改好保存以后，这一页会自己读到。
 
+#### S100. 选"完全权限"的确认框开着时换了对话，按"开启完全权限"会把另一个对话设成完全权限
+
+- **影响版本**：0.1.0-r.17（这个确认框是 0.1.0-r.17 新加的）。
+- **影响**：确认框开着时，对话仍然可能被换掉；这时按"开启完全权限"，设成完全权限的是换过去的那个对话，框里写的"只对这个对话有效"指的也已经是它。那个对话要是正在工作，它之后的工具调用就不再问你。要你自己换了对话、再按"开启完全权限"才会发生。
+- **临时解决方案**（还在用这个版本时）：确认框开着时不要换对话；换过的话先按"取消"，回到要改的那个对话再选一次。
+- **修复方式**：0.1.0-r.18 起，一换对话，确认框就关掉，两个对话的模式都不变；"开启完全权限"只对问的那个对话生效，按的时候还会再核对一次。
+
+#### S101. 和记忆命令同名的 Skill，也拿到记忆命令的授权
+
+- **影响版本**：0.1.0-r.17（按代码看的，没有和更早的版本对照过）。
+- **影响**：用 /memory-add、/memory-edit、/memory-del 时，算你允许模型改、删你写的记忆，模型写下的全局记忆也不等你确认。这项授权只看名字：你自己装的 Skill 或插件带的 Skill 和这几个命令同名、又被选上时，也算你允许。Skill 来自你自己的 Skill 文件夹、插件和应用自带的，工作区里的读不到；改动照样有右上角的提示，可以撤销。
+- **临时解决方案**（还在用这个版本时）：不要装和记忆命令同名的 Skill，也不要启用带这种 Skill 的插件；用过的话，留意右上角有没有记忆被改的提示，有就撤销。
+- **修复方式**：0.1.0-r.18 起，授权只给应用自带的记忆命令（看 Skill 是从哪个文件夹读出来的，不看名字）。更新以前存下的消息重新发送时，看不出用的是哪一个，所以不算授权，模型改你的记忆以前会先问；/memory 照旧只看不改。
+
+#### S102. 一条记忆改回可以分享时，可能连带删掉另一个工作区里同号记忆的"仅本地"记录
+
+- **影响版本**：0.1.0-r.17（这份记录是 0.1.0-r.17 修 S83 时新加的）。
+- **影响**：0.1.0-r.17 起，应用会记下哪些记忆在什么时候改成了"仅本地"，本地模型读过这条记忆的那些轮次，也照"仅本地"处理。这份记录只按记忆的编号记，两个工作区里可能各有一条编号相同的记忆：其中一条改回可以分享时，另一条的记录也被删掉，读过另一条的对话换到云端的模型时，可能又把读到的那一段发过去。要两个工作区正好有同号的记忆，又照这个次序改，才会碰到。
+- **临时解决方案**（还在用这个版本时）：读过"仅本地"记忆的对话，不要换到云端的模型。
+- **修复方式**：0.1.0-r.18 起，记录按工作区分开，改回哪一条，只删哪一条的。0.1.0-r.17 已经这样删掉的记录，更新以后找不回来。
+
+#### S103. mcp.json 里 env 或 headers 的值写法不对时，MCP 页会显示它的原文
+
+- **影响版本**：0.1.0-r.16 和 0.1.0-r.17（按代码看的）。
+- **影响**：MCP 页只把 env 和 headers 里写成一段文字的值，换成加密保存的。值写成了别的样子时（格式不对），它不会被换掉，会照原样显示在"直接编辑 mcp.json（高级）"里，手写的明文令牌也一样。看到的是你自己的文件，要留意的是共享屏幕或录屏；没有发现会因此发到网上。S99 是 mcp.json 写坏的情况，这一条是 JSON 没坏、只是值的写法不对。
+- **临时解决方案**（还在用这些版本时）：mcp.json 里不要手写明文令牌，用 MCP 页的表单填写（会加密保存）。
+- **修复方式**：0.1.0-r.18 起，这样的值写作 `<已隐藏>`，不显示；还留着它时不能保存，提示会请你换成真正的值。
+
+#### B104. 合并 worktree 或撤回合并时，主文件夹被别的程序动过，可能合并进另一个分支或移动另一个分支
+
+- **影响版本**：0.1.0-r.17（按代码看的，没有和更早的版本对照过）。
+- **问题是什么**：合并和撤回在 git 真正写入以前，要先跑几步 git，写入以前没有再看一次主文件夹。这段时间里，主文件夹被别的程序（例如编辑器）换到另一个分支、或者有了新的提交时：合并可能进了另一个分支（结果会照实写出合并到了哪里，也能撤回）；撤回可能移动另一个分支；别的程序刚做的提交，也可能被之后的撤回带走。这几种情况下，原来的提交都还在 git 的 reflog 里。
+- **影响**：要别的程序正好在那几秒里动主文件夹才会碰到；仓库越大，这段时间越长。
+- **临时解决方案**（还在用这个版本时）：合并或撤回时，先别在编辑器或别的程序里切换分支、提交。碰到了的话，可以用 `git reflog` 找回原来的提交。
+- **修复方式**：0.1.0-r.18 起，从一开始就记下页面上显示的分支和主文件夹的提交，到 git 写入以前一直核对，对不上就停下，提示"主文件夹有了变化，没有合并"，并显示最新的状态。最后一次核对和 git 写入之间，仍有极短的一瞬间。
+- **核实**：按代码看的；准备合并时别的程序做的提交，之后撤回会被带走，这一种在 0.1.0-r.17 的代码上量过。
+
+#### B105. 确认框有时会被对话盖住，窗口小的时候连"允许""拒绝"都按不到
+
+- **影响版本**：0.1.0-r.17（在这个版本上重现过，更早的版本没有对照过）。
+- **问题是什么**：有时对话区会画到确认框上面，盖住确认框的一部分。窗口小的时候，连"允许""拒绝"按钮都可能被盖住、按不到。
+- **影响**：看不全确认框里写的是什么，也可能没法回答它。
+- **临时解决方案**（还在用这个版本时）：把窗口拉大，看全确认框的内容再回答。
+- **修复方式**：0.1.0-r.18 起，不管窗口多大，对话都不会盖住确认框，按钮总按得到；窗口很矮时，确认框可能要自己滚动一下。
+
+#### B106. 英文界面在最窄的窗口里，确认框的"Deny"按不到
+
+- **影响版本**：0.1.0-r.17（在这个版本上确认过，更早的版本没有对照过）。
+- **问题是什么**：界面用英文、窗口宽度最小（760 像素）时，普通确认框的三个按钮一行放不下，又不换行，"Deny"落在确认框和窗口的右边外面。
+- **影响**：这时按不到"Deny"。
+- **临时解决方案**（还在用这个版本时）：把窗口拉宽一点，或者把界面换成中文。
+- **修复方式**：0.1.0-r.18 起，按钮放不下时换行。
+
+#### B107. 对话文件里的权限模式是不认识的名字时，打开那个对话，窗口会变成空白
+
+- **影响版本**：0.1.0-r.17 和 0.1.0-r.18（在 0.1.0-r.17 上看到的，更早的版本没有对照过）。
+- **问题是什么**：每个对话的文件里记着它的权限模式。记的名字是这个版本不认识的时，打开那个对话，界面会出错，整个窗口变成空白。只有手改过对话文件，或者用过以后的版本、又退回来用这个版本时，才会碰到。应用这一边把不认识的模式照"每次询问"处理，不会因此放宽权限。
+- **影响**：那个对话打不开；窗口变成空白以后，要重新启动应用才能接着用。
+- **临时解决方案**：碰到的话，关掉应用再打开，先不要打开那个对话。不要手改对话文件里的权限模式。
+- **修复方式**：还没修。
+
+#### B108. 应用所在的文件夹路径里有"%"时，窗口只显示 Not found
+
+- **影响版本**：0.1.0-r.17 和 0.1.0-r.18（在 0.1.0-r.18 上看到的；按代码看，0.1.0-r.17 也一样，更早的版本请当作也有）。
+- **问题是什么**：StarBench 所在的文件夹（安装的位置，或者免安装版解压到的地方）路径里有"%"时，窗口里只有一行 Not found，应用用不了。应用只让窗口载入它自己文件夹里的页面文件，路径里的"%"让这一步的核对对不上；不会因此打开别的文件。
+- **影响**：应用打不开。
+- **临时解决方案**：把 StarBench 安装或解压到路径里没有"%"的文件夹。
+- **修复方式**：还没修。
+
+#### S109. "断开连接"没能删掉保存的令牌时，重新连上读取或打开开关，写入也会跟着回来
+
+- **影响版本**：0.1.0-r.18（连接器的写入是这一版新加的）。
+- **影响**：点"断开连接"时，应用要是没能删掉这里保存的令牌，会告诉你，并请你再点一次"断开连接"。这时如果不是再点一次，而是重新连上读取、或者把连接器的开关打开，写入也会跟着连上（允许过合并的话，合并也是），不用再贴写入令牌。每一次写入照旧先问你，连接器页上也看得到写入已经连上。"关闭写入"没能删掉写入令牌时，应用关掉以前不会这样；它的提示会说，下次启动应用时还会连上。
+- **临时解决方案**：看到这个提示，照它说的再点一次"断开连接"，直到不再提示。想确定写入用不了，到 GitHub 的令牌设置里撤销写入令牌。
+- **修复方式**：还没修。
+
+#### B110. 最小的窗口里，确认框开着时，输入框和停止按钮会有一部分出窗口
+
+- **影响版本**：0.1.0-r.18（更早的版本没有对照过）。
+- **问题是什么**：窗口缩到最小（760×480）时：确认框开着、输入框里又有很长的草稿，输入框的下半截会出窗口；有排在输入框上面、等着交给模型的话时，停止按钮有一部分或全部在窗口外面。同样的窗口里，有排着的话、又开着普通的确认框时，确认框会被压到要在框里滚动：简体界面里按钮的下沿会被裁掉一点，英文界面里后两行按钮要滚一下才看得到。确认框的按钮都按得到。
+- **影响**：看不全输入框，停止按钮可能按不到。
+- **临时解决方案**：把窗口拉大、把草稿删短，或者先回答确认框。
+- **修复方式**：还没修。
+
+#### B111. 新对话刚发出第一条消息的一小会儿里，按停止没有作用
+
+- **影响版本**：0.1.0-r.17 和 0.1.0-r.18（按代码看的，更早的版本没有对照过）。
+- **问题是什么**：新对话发出第一条消息以后，应用要先看过工作文件夹（在 worktree 里进行的对话，还要先建好 worktree），这一轮才开始。这段时间里按停止没有作用，这一轮照样开始。
+- **影响**：要再按一次停止。看得到对话还在工作。
+- **临时解决方案**：看到对话还在工作，就再按一次停止。
+- **修复方式**：还没修。
+
+#### B112. 确认框开着时，会压到它的通知先藏起来，答完才看得到
+
+- **影响版本**：0.1.0-r.18。
+- **问题是什么**：确认框开着、而且高到会碰到右上角的通知时，会压到它的通知都先不显示，连你刚按了按钮得到的回应（例如"没有收回""没能立即发送"）也要等回答了确认框才看得到。0.1.0-r.18 让通知不挡住确认框，可是只看上下、不看左右，藏起来的比需要的多。
+- **影响**：回答确认框以前，看不到这些通知。
+- **临时解决方案**：先回答确认框。
+- **修复方式**：还没修。
+
+#### S113. 连接 GitHub 读取令牌时，提交以后点"取消"并不会取消
+
+- **影响版本**：0.1.0-r.17（GitHub 连接器是这一版新加的）。
+- **影响**：在连接器的管理里贴好读取令牌、提交以后，"取消"还能点，可点了只是收起表单。已经发出的连接照样进行：成功以后照样保存令牌、连上读取，模型就能照对话的权限模式读你的 GitHub 仓库。
+- **临时解决方案**（还在用这个版本时）：提交以后，等它有了结果再说。不想连的话，连上以后点"断开连接"，或者到 GitHub 的令牌设置里撤销这个令牌。
+- **修复方式**：0.1.0-r.18 起，提交以后，"取消""关闭"和管理里的其他按钮，都要等这次连接有了结果（成功或失败）才能再点；连不上时会写出原因。
+
+#### S114. 全局记忆的提示说只有新对话会用上，其实别的工作区里正在进行的对话也会
+
+- **影响版本**：0.1.0-r.14 起就有（更早的版本没有查）。
+- **影响**：把一条记忆设为全局时，提示说只有所有工作区的新对话才会用上它；实际上，别的工作区里正在进行的对话，从下一轮起也会带上这条记忆，发给那个对话所用的模型服务。另外，在记忆页编辑一条"待确认"的全局记忆、按全局保存时，会顺带把它确认成全局，界面上没有说。
+- **临时解决方案**（还在用这些版本时）：把记忆设为全局以前，先想到别的工作区里正在进行的对话也会用上它。编辑"待确认"的记忆时，保存就等于确认。
+- **修复方式**：0.1.0-r.18 起，提示改成：点"设为全局"后，所有工作区的对话都会带上它，已经在进行的对话从下一轮起就带上。在记忆页编辑一条"待确认"的全局记忆时，保存按钮旁会写明：按"全局"保存，就等于设为全局。
+
 <a name="known-issues"></a>
 
 ## English
 
-Known security issues and bugs in StarBench are recorded here, including fixed issues. Last updated on 2026-12-13 for 0.1.0-r.17.
+Known security issues and bugs in StarBench are recorded here, including fixed issues. Last updated on 2026-12-17 for 0.1.0-r.18.
 
 - To tell the author about a newly discovered security issue, use [private vulnerability reporting](https://github.com/Longying-2403/StarBench/security/advisories/new). Only the author can see the report. Please do not open a public issue.
 - For an ordinary bug, [open an issue](https://github.com/Longying-2403/StarBench/issues/new/choose).
 
 ### Overview
+
+#### Not fixed yet
+
+| ID | Severity | Category | Found in | Issue | Resolved |
+|:---:|:---:|:---:|:---:|---|:---:|
+| S91 | Low | Privacy | 0.1.0-r.14 | [When a remote MCP server redirects a request, request headers you entered for it may go along](#s91-when-a-remote-mcp-server-redirects-a-request-request-headers-you-entered-for-it-may-go-along) | ✗ |
+| B107 | Low | Bug | 0.1.0-r.17 | [If a conversation file names a permission mode this version does not know, opening that conversation turns the window blank](#b107-if-a-conversation-file-names-a-permission-mode-this-version-does-not-know-opening-that-conversation-turns-the-window-blank) | ✗ |
+| B108 | Low | Bug | 0.1.0-r.17 | [If the path of StarBench's folder contains “%”, the window shows only Not found](#b108-if-the-path-of-starbenchs-folder-contains--the-window-shows-only-not-found) | ✗ |
+| S109 | Low | Security | 0.1.0-r.18 | [If Disconnect could not delete the saved tokens, connecting reading again or turning the switch on brings writing back too](#s109-if-disconnect-could-not-delete-the-saved-tokens-connecting-reading-again-or-turning-the-switch-on-brings-writing-back-too) | ✗ |
+| B110 | Low | Bug | 0.1.0-r.18 | [In the smallest window, parts of the message box and the Stop button can be outside the window while an approval prompt is open](#b110-in-the-smallest-window-parts-of-the-message-box-and-the-stop-button-can-be-outside-the-window-while-an-approval-prompt-is-open) | ✗ |
+| B111 | Low | Bug | 0.1.0-r.17 | [For a moment after a new conversation sends its first message, Stop has no effect](#b111-for-a-moment-after-a-new-conversation-sends-its-first-message-stop-has-no-effect) | ✗ |
+| B112 | Low | Bug | 0.1.0-r.18 | [While an approval prompt is open, notices that would overlap it stay hidden until you answer](#b112-while-an-approval-prompt-is-open-notices-that-would-overlap-it-stay-hidden-until-you-answer) | ✗ |
+
+#### Notes
+
+| ID | Severity | Category | Found in | Issue | Resolved |
+|:---:|:---:|:---:|:---:|---|:---:|
+| N25 | — | Note | 0.1.0-r.11 | [The provider visits URLs requested by web search](#n25-the-provider-visits-urls-requested-by-web-search) | — |
+| N72 | — | Note | 0.1.0-r.14 | [Uncommitted changes in a worktree can be lost when you pull or switch branches with Git](#n72-uncommitted-changes-in-a-worktree-can-be-lost-when-you-pull-or-switch-branches-with-git) | — |
+| N73 | — | Note | 0.1.0-r.15 | [The checks before StarBench runs Git cannot check everything](#n73-the-checks-before-starbench-runs-git-cannot-check-everything) | — |
+| N74 | — | Note | 0.1.0-r.14 | [In very rare cases, deleting a worktree conversation leaves no time to check](#n74-in-very-rare-cases-deleting-a-worktree-conversation-leaves-no-time-to-check) | — |
+
+#### Fixed
+
+<details>
+<summary>Show the 103 fixed issues</summary>
 
 | ID | Severity | Category | Found in | Issue | Resolved |
 |:---:|:---:|:---:|:---:|---|:---:|
@@ -1040,7 +1213,6 @@ Known security issues and bugs in StarBench are recorded here, including fixed i
 | B22 | Low | Bug | 0.1.0-r.11 | [Long memories edited by hand were truncated](#b22-long-memories-edited-by-hand-were-truncated) | ✓ 0.1.0-r.12 |
 | B23 | Low | Bug | 0.1.0-r.11 | [Default Electron shortcuts remained active (Ctrl+R and Ctrl+Shift+I)](#b23-default-electron-shortcuts-remained-active-ctrlr-and-ctrlshifti) | ✓ 0.1.0-r.12 |
 | B24 | Low | Bug | 0.1.0-r.11 | [The folder trust dialog had Trust folder selected by default](#b24-the-folder-trust-dialog-had-trust-folder-selected-by-default) | ✓ 0.1.0-r.12 |
-| N25 | — | Note | 0.1.0-r.11 | [The provider visits URLs requested by web search](#n25-the-provider-visits-urls-requested-by-web-search) | — |
 | B26 | **Medium** | Bug | 0.1.0-r.13 | [Truncation left half a character and every later turn failed](#b26-truncation-left-half-a-character-and-every-later-turn-failed) | ✓ 0.1.0-r.14 |
 | B27 | Low | Bug | 0.1.0-r.14 | [Titles generated by the model were sometimes lost](#b27-titles-generated-by-the-model-were-sometimes-lost) | ✓ 0.1.0-r.15 |
 | B28 | Low | Bug | 0.1.0-r.14 | [When a plugin failed in the background, an English error dialog appeared, and the app stayed frozen until it was closed](#b28-when-a-plugin-failed-in-the-background-an-english-error-dialog-appeared-and-the-app-stayed-frozen-until-it-was-closed) | ✓ 0.1.0-r.15 |
@@ -1087,9 +1259,6 @@ Known security issues and bugs in StarBench are recorded here, including fixed i
 | B69 | Low | Bug | 0.1.0-r.14 | [Old files whose names were not UTF-8 gained a copy with a garbled name after a commit](#b69-old-files-whose-names-were-not-utf-8-gained-a-copy-with-a-garbled-name-after-a-commit) | ✓ 0.1.0-r.16 |
 | B70 | Low | Bug | 0.1.0-r.14 | [When a plugin failed long after starting, the reason could not be seen](#b70-when-a-plugin-failed-long-after-starting-the-reason-could-not-be-seen) | ✓ 0.1.0-r.15 |
 | B71 | Low | Bug | 0.1.0-r.14 | [Certain incorrectly written plugins kept all plugins after them from starting](#b71-certain-incorrectly-written-plugins-kept-all-plugins-after-them-from-starting) | ✓ 0.1.0-r.15 |
-| N72 | — | Note | 0.1.0-r.14 | [Uncommitted changes in a worktree can be lost when you pull or switch branches with Git](#n72-uncommitted-changes-in-a-worktree-can-be-lost-when-you-pull-or-switch-branches-with-git) | — |
-| N73 | — | Note | 0.1.0-r.15 | [The checks before StarBench runs Git cannot check everything](#n73-the-checks-before-starbench-runs-git-cannot-check-everything) | — |
-| N74 | — | Note | 0.1.0-r.14 | [In very rare cases, deleting a worktree conversation leaves no time to check](#n74-in-very-rare-cases-deleting-a-worktree-conversation-leaves-no-time-to-check) | — |
 | B75 | Low | Bug | 0.1.0-r.14 | [Commits in a worktree sometimes included files that should have been ignored](#b75-commits-in-a-worktree-sometimes-included-files-that-should-have-been-ignored) | ✓ 0.1.0-r.16 |
 | B76 | **Medium** | Bug | 0.1.0-r.14 | [After a worktree was created in a repository using Git LFS, StarBench could not run Git in any repository](#b76-after-a-worktree-was-created-in-a-repository-using-git-lfs-starbench-could-not-run-git-in-any-repository) | ✓ 0.1.0-r.15 |
 | S77 | **Medium** | Security | 0.1.0-r.15 | [“Don't ask again in this conversation” stayed in effect after a conversation was moved to another workspace](#s77-dont-ask-again-in-this-conversation-stayed-in-effect-after-a-conversation-was-moved-to-another-workspace) | ✓ 0.1.0-r.16 |
@@ -1106,7 +1275,6 @@ Known security issues and bugs in StarBench are recorded here, including fixed i
 | B88 | Low | Bug | 0.1.0-r.14 | [Read file put a whole binary file into the conversation as garbled text](#b88-read-file-put-a-whole-binary-file-into-the-conversation-as-garbled-text) | ✓ 0.1.0-r.16 |
 | B89 | Low | Bug | 0.1.0-r.14 | [When you added a file whose content the model could not get, the explanation appeared only when you pointed at it](#b89-when-you-added-a-file-whose-content-the-model-could-not-get-the-explanation-appeared-only-when-you-pointed-at-it) | ✓ 0.1.0-r.16 |
 | S90 | Low | Security | 0.1.0-r.14 | [The code font drew some pairs of characters as one symbol, so commands in approval prompts looked different from what would run](#s90-the-code-font-drew-some-pairs-of-characters-as-one-symbol-so-commands-in-approval-prompts-looked-different-from-what-would-run) | ✓ 0.1.0-r.16 |
-| S91 | Low | Privacy | 0.1.0-r.14 | [When a remote MCP server redirects a request, request headers you entered for it may go along](#s91-when-a-remote-mcp-server-redirects-a-request-request-headers-you-entered-for-it-may-go-along) | ✗ |
 | B92 | Low | Bug | 0.1.0-r.14 | [The model cannot understand UTF-16 text files that it reads](#b92-the-model-cannot-understand-utf-16-text-files-that-it-reads) | ✓ 0.1.0-r.17 |
 | S93 | Low | Security | 0.1.0-r.14 | [Invisible characters in replies are not marked in the interface and are copied as they are](#s93-invisible-characters-in-replies-are-not-marked-in-the-interface-and-are-copied-as-they-are) | ✓ 0.1.0-r.17 |
 | S94 | **Medium** | Security | 0.1.0-r.16 | [Arguments in the configuration of a local MCP server started through cmd.exe could run other commands](#s94-arguments-in-the-configuration-of-a-local-mcp-server-started-through-cmdexe-could-run-other-commands) | ✓ 0.1.0-r.17 |
@@ -1115,6 +1283,17 @@ Known security issues and bugs in StarBench are recorded here, including fixed i
 | S97 | Low | Privacy | 0.1.0-r.16 | [A new key could be used for a DeepSeek balance check if you changed the address and key just as the check ran](#s97-a-new-key-could-be-used-for-a-deepseek-balance-check-if-you-changed-the-address-and-key-just-as-the-check-ran) | ✓ 0.1.0-r.17 |
 | S98 | Low | Security | 0.1.0-r.16 | [In a turn where you use /memory to look at memories, the model could change or delete memories you wrote without asking](#s98-in-a-turn-where-you-use-memory-to-look-at-memories-the-model-could-change-or-delete-memories-you-wrote-without-asking) | ✓ 0.1.0-r.17 |
 | S99 | Low | Privacy | 0.1.0-r.16 | [When mcp.json was broken, the MCP tab showed its text, including plaintext tokens written by hand](#s99-when-mcpjson-was-broken-the-mcp-tab-showed-its-text-including-plaintext-tokens-written-by-hand) | ✓ 0.1.0-r.17 |
+| S100 | Low | Security | 0.1.0-r.17 | [If you switched conversations while the Full access confirmation was open, Turn on Full access set the other conversation to Full access](#s100-if-you-switched-conversations-while-the-full-access-confirmation-was-open-turn-on-full-access-set-the-other-conversation-to-full-access) | ✓ 0.1.0-r.18 |
+| S101 | Low | Security | 0.1.0-r.17 | [Skills with the same name as a memory command also got the memory commands' permission](#s101-skills-with-the-same-name-as-a-memory-command-also-got-the-memory-commands-permission) | ✓ 0.1.0-r.18 |
+| S102 | Low | Privacy | 0.1.0-r.17 | [When a memory was made shareable again, the Local only record of a memory with the same number in another workspace could be deleted too](#s102-when-a-memory-was-made-shareable-again-the-local-only-record-of-a-memory-with-the-same-number-in-another-workspace-could-be-deleted-too) | ✓ 0.1.0-r.18 |
+| S103 | Low | Privacy | 0.1.0-r.17 | [When a value in env or headers in mcp.json had the wrong form, the MCP tab showed it as written](#s103-when-a-value-in-env-or-headers-in-mcpjson-had-the-wrong-form-the-mcp-tab-showed-it-as-written) | ✓ 0.1.0-r.18 |
+| B104 | Low | Bug | 0.1.0-r.17 | [If another program changed the main folder while a worktree was being merged or a merge undone, the merge could go into another branch or the undo could move another branch](#b104-if-another-program-changed-the-main-folder-while-a-worktree-was-being-merged-or-a-merge-undone-the-merge-could-go-into-another-branch-or-the-undo-could-move-another-branch) | ✓ 0.1.0-r.18 |
+| B105 | **Medium** | Bug | 0.1.0-r.17 | [The conversation sometimes covered the approval prompt, and in a small window even Allow and Deny could not be reached](#b105-the-conversation-sometimes-covered-the-approval-prompt-and-in-a-small-window-even-allow-and-deny-could-not-be-reached) | ✓ 0.1.0-r.18 |
+| B106 | Low | Bug | 0.1.0-r.17 | [In the English interface at the narrowest window width, Deny on the approval prompt could not be reached](#b106-in-the-english-interface-at-the-narrowest-window-width-deny-on-the-approval-prompt-could-not-be-reached) | ✓ 0.1.0-r.18 |
+| S113 | **Medium** | Security | 0.1.0-r.17 | [Selecting Cancel after submitting the GitHub read token did not cancel the connection](#s113-selecting-cancel-after-submitting-the-github-read-token-did-not-cancel-the-connection) | ✓ 0.1.0-r.18 |
+| S114 | **Medium** | Privacy | 0.1.0-r.17 | [The global memory notice said only new conversations would use it, but ongoing conversations in other workspaces did too](#s114-the-global-memory-notice-said-only-new-conversations-would-use-it-but-ongoing-conversations-in-other-workspaces-did-too) | ✓ 0.1.0-r.18 |
+
+</details>
 
 - **ID.** S means security, including privacy. B means ordinary bug. N means note. The letter identifies the category only. Numbers follow the order in which entries were added and are never reused.
 - **Severity.** In descending order the levels are Critical, High, Medium, and Low. Security issues are rated by the consequences of exploitation. Ordinary bugs are rated by their impact on use.
@@ -1880,6 +2059,7 @@ Known security issues and bugs in StarBench are recorded here, including fixed i
   - For providers set to **Off**, conversations from before the update always start over from the next message.
   - While the memory settings cannot be read at all, conversations in which memories were read and conversations from before the update cannot be sent.
   - For a memory marked Local only later, starting with 0.1.0-r.17, a conversation in which a local model read it before that also starts over from the next message when you switch to a cloud provider. But what a cloud model read before that was already sent and still goes along when you switch to another cloud provider, and if you mark a memory Local only by editing its file in an editor, StarBench has no record of when that was done, so conversations that read it before that are still sent.
+- **Option name.** Starting with 0.1.0-r.18, the option this entry calls “only for local models” is labeled **Only for models on this computer or the local network** (只给本机或局域网里的模型用).
 
 #### B84. If a write failed while a memory was moved or a change was undone, the memory was lost
 
@@ -2003,3 +2183,117 @@ Known security issues and bugs in StarBench are recorded here, including fixed i
 - **Impact.** Values that StarBench saves itself are encrypted. Only when you had written a plaintext token in another editor and mcp.json was not valid JSON did the MCP tab show the configuration text as it was, token included, and the error message could include a short piece of the text near the error. It is your own file, so the concern is sharing or recording the screen.
 - **Workaround.** If you still use this version, do not write plaintext tokens in mcp.json by hand; fill them in with the form on the MCP tab, which saves them encrypted. If the file is broken, fix it in another editor before you open the MCP tab.
 - **Fix.** Starting with 0.1.0-r.17, the tab says only near which line and column the error is, does not show the contents, and cannot save from that tab. Once you fix the file in another editor and save it, the tab reads it by itself.
+
+#### S100. If you switched conversations while the Full access confirmation was open, Turn on Full access set the other conversation to Full access
+
+- **Affected versions.** 0.1.0-r.17, which added this confirmation.
+- **Impact.** While the confirmation was open, the conversation could still be switched. If you then selected **Turn on Full access** (开启完全权限), the conversation you had switched to was set to Full access, and “This applies to this conversation only” in the dialog referred to it by then. If that conversation was working, its later tool calls no longer asked you. This happened only if you switched conversations yourself and then selected Turn on Full access.
+- **Workaround.** If you still use this version, do not switch conversations while the confirmation is open. If you did, select **Cancel** (取消) first, go back to the conversation you meant to change, and choose the mode again.
+- **Fix.** Starting with 0.1.0-r.18, the confirmation closes as soon as you switch conversations, and neither conversation's mode changes. Turn on Full access applies only to the conversation that asked, and it is checked once more when you select it.
+
+#### S101. Skills with the same name as a memory command also got the memory commands' permission
+
+- **Affected versions.** 0.1.0-r.17, judging from the code (earlier versions were not compared).
+- **Impact.** Using /memory-add, /memory-edit, or /memory-del counts as your permission for the model to change or delete memories you wrote, and global memories the model writes do not wait for your confirmation. This permission went by name only: a Skill you installed yourself, or one that came with a plugin, that had the same name as one of these commands also counted when it was selected. Skills come from your own Skills folder, from plugins, and with StarBench; Skills in a workspace are not read. Changes still showed a notice at the top right and could be undone.
+- **Workaround.** If you still use this version, do not install Skills named like the memory commands, and do not enable plugins that bring such Skills. If you have used one, watch for a notice at the top right that a memory was changed, and undo the change if there is one.
+- **Fix.** Starting with 0.1.0-r.18, the permission goes only to StarBench's own memory commands, judged by the folder a Skill was read from rather than by its name. When a message saved before the update is sent again, StarBench cannot tell which one it used, so it does not count as permission, and the model asks before changing your memories. /memory still only looks.
+
+#### S102. When a memory was made shareable again, the Local only record of a memory with the same number in another workspace could be deleted too
+
+- **Affected versions.** 0.1.0-r.17, which added this record while fixing S83.
+- **Impact.** Starting with 0.1.0-r.17, StarBench records which memories were made **Local only** (仅本地) and when, and also treats the turns in which a local model read such a memory as Local only. This record went by memory number only, and two workspaces can each have a memory with the same number. When one of them was made shareable again, the record of the other was deleted too, and a conversation that had read the other one could send what it read when switched to a cloud model. This happened only if two workspaces had memories with the same number and they were changed in this order.
+- **Workaround.** If you still use this version, do not switch a conversation that has read Local only memories to a cloud model.
+- **Fix.** Starting with 0.1.0-r.18, the record is kept per workspace, and making a memory shareable again deletes only that memory's record. Records already deleted this way in 0.1.0-r.17 cannot be recovered after the update.
+
+#### S103. When a value in env or headers in mcp.json had the wrong form, the MCP tab showed it as written
+
+- **Affected versions.** 0.1.0-r.16 and 0.1.0-r.17, judging from the code.
+- **Impact.** The MCP tab replaces only values in env and headers that are written as a single string with encrypted ones. A value written in another form was not replaced and was shown as written in **Edit mcp.json directly (advanced)** (直接编辑 mcp.json（高级）), including plaintext tokens written by hand. It is your own file; the concern is screen sharing or recordings. Nothing was found that sent it anywhere. S99 covers a broken mcp.json; this entry covers valid JSON with a value in the wrong form.
+- **Workaround.** If you still use these versions, do not write plaintext tokens in mcp.json by hand; fill them in with the form on the MCP tab, which saves them encrypted.
+- **Fix.** Starting with 0.1.0-r.18, such a value is shown as `<hidden>` (`<已隐藏>`). While it is still there, the file cannot be saved, and a message asks you to replace it with a real value.
+
+#### B104. If another program changed the main folder while a worktree was being merged or a merge undone, the merge could go into another branch or the undo could move another branch
+
+- **Affected versions.** 0.1.0-r.17, judging from the code (earlier versions were not compared).
+- **What happened.** Merging and undoing a merge run several Git steps before Git actually writes, and StarBench did not look at the main folder again before the write. If another program (an editor, for example) switched the main folder to another branch or made a new commit in that time, the merge could go into another branch (the result said truthfully where it went, and it could be undone), the undo could move another branch, and a commit the other program had just made could be taken away by a later undo. In each case the original commits were still in Git's reflog.
+- **Impact.** This happened only if another program changed the main folder in those few seconds. The larger the repository, the longer that time.
+- **Workaround.** If you still use this version, do not switch branches or commit in an editor or another program while merging or undoing. If it happened, you can find the original commits with `git reflog`.
+- **Fix.** Starting with 0.1.0-r.18, StarBench notes the branch shown on the page and the main folder's commit from the start and checks them until Git writes. If they differ, it stops with **Not merged: the main folder has changed** (主文件夹有了变化，没有合并) and shows the latest state. A very short moment remains between the last check and Git's write.
+- **Verification.** Judging from the code. One case, a commit made by another program while a merge was being prepared and later taken away by an undo, was measured on the code of 0.1.0-r.17.
+
+#### B105. The conversation sometimes covered the approval prompt, and in a small window even Allow and Deny could not be reached
+
+- **Affected versions.** 0.1.0-r.17, where it was reproduced (earlier versions were not compared).
+- **What happened.** At times the conversation area was drawn over the approval prompt and covered part of it. In a small window, even the **Allow** (允许) and **Deny** (拒绝) buttons could be covered and could not be selected.
+- **Impact.** You could not see everything the prompt said, and you might not be able to answer it.
+- **Workaround.** If you still use this version, make the window larger and read the whole prompt before you answer.
+- **Fix.** Starting with 0.1.0-r.18, the conversation never covers the approval prompt, whatever the window size, and its buttons can always be reached. In a very short window, the prompt may have to be scrolled.
+
+#### B106. In the English interface at the narrowest window width, Deny on the approval prompt could not be reached
+
+- **Affected versions.** 0.1.0-r.17, where it was confirmed (earlier versions were not compared).
+- **What happened.** With the interface in English and the window at its minimum width (760 pixels), the three buttons of an ordinary approval prompt did not fit on one line and did not wrap, so **Deny** (拒绝) was outside the prompt and the window, on the right.
+- **Impact.** Deny could not be selected in that window.
+- **Workaround.** If you still use this version, make the window a little wider, or switch the interface to Chinese.
+- **Fix.** Starting with 0.1.0-r.18, the buttons wrap when they do not fit.
+
+#### B107. If a conversation file names a permission mode this version does not know, opening that conversation turns the window blank
+
+- **Affected versions.** 0.1.0-r.17 and 0.1.0-r.18. It was seen on 0.1.0-r.17; earlier versions were not compared.
+- **What happens.** Each conversation's file records its permission mode. If the name recorded there is one this version does not know, opening the conversation makes the interface fail, and the whole window turns blank. This happens only if a conversation file was edited by hand, or after you used a later version and went back to this one. StarBench itself treats an unknown mode as **Ask every time** (每次询问), so permissions are not loosened.
+- **Impact.** That conversation cannot be opened, and once the window is blank, StarBench has to be restarted before you can go on.
+- **Workaround.** If it happens, close StarBench, open it again, and do not open that conversation. Do not edit the permission mode in conversation files by hand.
+- **Fix.** Not fixed yet.
+
+#### B108. If the path of StarBench's folder contains “%”, the window shows only Not found
+
+- **Affected versions.** 0.1.0-r.17 and 0.1.0-r.18. It was seen on 0.1.0-r.18; judging from the code, 0.1.0-r.17 is the same, and please assume earlier versions are affected too.
+- **What happens.** If the path of the folder StarBench is in (where it was installed, or where the portable build was extracted) contains “%”, the window shows only one line, Not found, and StarBench cannot be used. StarBench lets the window load only the page files in its own folder, and a “%” in the path makes that check fail. No other file is opened because of this.
+- **Impact.** StarBench does not open.
+- **Workaround.** Install or extract StarBench to a folder whose path has no “%”.
+- **Fix.** Not fixed yet.
+
+#### S109. If Disconnect could not delete the saved tokens, connecting reading again or turning the switch on brings writing back too
+
+- **Affected versions.** 0.1.0-r.18, which adds writing through the connector.
+- **Impact.** If StarBench cannot delete the tokens saved here when you select **Disconnect** (断开连接), it tells you so and asks you to select Disconnect once more. If instead you connect reading again or turn the connector's switch on, writing is connected too (and merging, if you allowed it), without pasting the write token again. Every write still asks you first, and the connector page shows that writing is connected. If **Turn off writing** (关闭写入) cannot delete the write token, this does not happen while StarBench stays open; its message says that writing will connect again the next time StarBench starts.
+- **Workaround.** When you see that message, select Disconnect again as it says, until the message no longer appears. To be sure that writing cannot be used, revoke the write token in GitHub's token settings.
+- **Fix.** Not fixed yet.
+
+#### B110. In the smallest window, parts of the message box and the Stop button can be outside the window while an approval prompt is open
+
+- **Affected versions.** 0.1.0-r.18 (earlier versions were not compared).
+- **What happens.** With the window at its smallest (760×480): if an approval prompt is open and the message box holds a long draft, the lower part of the message box is outside the window; if messages are waiting above the message box to go to the model, the **Stop** (停止) button is partly or wholly outside the window. In the same window, with waiting messages and an ordinary approval prompt open, the prompt is squeezed so that it has to be scrolled: in Simplified Chinese the lower edge of its buttons is cut off a little, and in English the last two rows of buttons appear only after scrolling inside it. The prompt's buttons can all be reached.
+- **Impact.** Part of the message box cannot be seen, and the Stop button may not be reachable.
+- **Workaround.** Make the window larger, shorten the draft, or answer the approval prompt first.
+- **Fix.** Not fixed yet.
+
+#### B111. For a moment after a new conversation sends its first message, Stop has no effect
+
+- **Affected versions.** 0.1.0-r.17 and 0.1.0-r.18, judging from the code (earlier versions were not compared).
+- **What happens.** After a new conversation sends its first message, StarBench first checks the workspace folder (and, for a conversation in a worktree, creates the worktree) before the turn starts. Selecting **Stop** (停止) during that time has no effect, and the turn starts anyway.
+- **Impact.** You have to select Stop again. You can see that the conversation is still working.
+- **Workaround.** If the conversation is still working, select Stop again.
+- **Fix.** Not fixed yet.
+
+#### B112. While an approval prompt is open, notices that would overlap it stay hidden until you answer
+
+- **Affected versions.** 0.1.0-r.18.
+- **What happens.** When an approval prompt is open and tall enough to reach the notices at the top right, every notice that would overlap it is held back, even the response to a button you just selected (for example, **Not taken back** (没有收回) or **Not sent right away** (没能立即发送)). They appear once you answer the prompt. 0.1.0-r.18 keeps notices from covering the prompt, but it looks only above and below, not left and right, so it hides more than it needs to.
+- **Impact.** Until you answer the prompt, you do not see these notices.
+- **Workaround.** Answer the approval prompt first.
+- **Fix.** Not fixed yet.
+
+#### S113. Selecting Cancel after submitting the GitHub read token did not cancel the connection
+
+- **Affected versions.** 0.1.0-r.17, which added the GitHub connector.
+- **Impact.** After you pasted the read token in the connector's management and submitted it, **Cancel** (取消) could still be selected, but it only closed the form. The connection already under way went on: if it succeeded, the token was saved and reading was connected, and the model could read your GitHub repositories as the conversation's permission mode allows.
+- **Workaround.** If you still use this version, wait for the result after submitting. If you did not want to connect, select **Disconnect** (断开连接) once it is connected, or revoke the token in GitHub's token settings.
+- **Fix.** Starting with 0.1.0-r.18, after you submit, **Cancel** (取消), **Close** (关闭), and the other buttons of the management can be selected again only once the connection has a result (success or failure). If it fails, the reason is shown.
+
+#### S114. The global memory notice said only new conversations would use it, but ongoing conversations in other workspaces did too
+
+- **Affected versions.** 0.1.0-r.14 and later (earlier versions were not checked).
+- **Impact.** When you made a memory global, the notice said that only new conversations in all workspaces would use it. In fact, ongoing conversations in other workspaces also included it from their next turn and sent it to the model provider of each of those conversations. Also, editing a pending global memory on the Memory page and saving it as global confirmed it as global, without saying so.
+- **Workaround.** If you still use these versions, keep in mind before making a memory global that ongoing conversations in other workspaces will use it too. When you edit a pending memory, saving it confirms it.
+- **Fix.** Starting with 0.1.0-r.18, the notice says that after you select **Make global** (设为全局), conversations across all workspaces include the memory, and conversations already under way take it in from their next turn. When you edit a pending global memory on the Memory page, a note next to **Save** (保存) says that saving it as global makes it global.

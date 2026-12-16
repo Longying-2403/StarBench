@@ -74,8 +74,8 @@ export const memory = [
   ['已更新{0}记忆', '已更新{0}記憶', 'Updated {0} memory'],
   ['已删除一条{0}记忆', '已刪除一條{0}記憶', 'Deleted one {0} memory'],
   [
-    '标着"设为全局"的先只用在这个工作区，点了才进入所有工作区。',
-    '標示為"設為全域"的先只用在這個工作區，點了才進入所有工作區。',
+    '标着“设为全局”的先只用在这个工作区，点了才进入所有工作区。',
+    '標示為「設為全域」的先只用在這個工作區，點了才進入所有工作區。',
     ' Memories marked “Make global” stay in this workspace until you click that button to use them across all workspaces.'
   ],
   [
@@ -89,9 +89,14 @@ export const memory = [
     'It will stop being sent to the model from the next turn.'
   ],
   [
-    '点"设为全局"后，所有工作区的新对话才会带上它。不点的话，它一直只在这个工作区里用。',
-    '點"設為全域"後，所有工作區的新對話才會帶上它。不點的話，它一直只在這個工作區裡用。',
-    'Select “Make global” to include this memory in new conversations across all workspaces. Until then it stays in this workspace.'
+    '点“设为全局”后，所有工作区的对话都会带上它，已经在进行的对话从下一轮起就带上。不点的话，它一直只在这个工作区里用。',
+    '點「設為全域」後，所有工作區的對話都會帶上它，已經在進行的對話從下一輪起就帶上。不點的話，它一直只在這個工作區裡用。',
+    'Select “Make global” to include this memory in conversations across all workspaces; conversations already under way take it in from their next turn. Until then it stays in this workspace.'
+  ],
+  [
+    '这条记忆还在等你确认。按“全局”保存，就等于设为全局：所有工作区的对话从下一轮起都会带上它。',
+    '這條記憶還在等你確認。按「全域」儲存，就等於設為全域：所有工作區的對話從下一輪起都會帶上它。',
+    'This memory still waits for your confirmation. Saving it as global makes it global: conversations in every workspace take it in from their next turn.'
   ],
   [
     '全局记忆会带进所有工作区的对话，从下一个对话起进入清单。',
@@ -165,7 +170,7 @@ export const memory = [
     '僅傳送給本機或區域網路內的模型',
     'Send only to models on this computer or the local network'
   ],
-  ['只给本地模型用', '僅供本機或區域網路模型使用', 'Local models only'],
+  ['只给本机或局域网里的模型用', '僅供本機或區域網路模型使用', 'Only for models on this computer or the local network'],
   ['已移除的工作区：{0}', '已移除的工作區：{0}', 'Removed workspace: {0}'],
   ['这条已经恢复不了了。', '這條已經還原不了了。', 'This memory can no longer be restored.'],
   [
@@ -219,8 +224,8 @@ export const memory = [
   ['未放入清单', '未放入清單', 'Omitted from list'],
   ['点一下看全部', '點一下看全部', 'Click to see all'],
   [
-    '全局（待确认，目前只在"{0}"里用）',
-    '全域（待確認，目前只在"{0}"裡用）',
+    '全局（待确认，目前只在“{0}”里用）',
+    '全域（待確認，目前只在「{0}」裡用）',
     'Global (pending confirmation, currently used only in “{0}”)'
   ],
   [
@@ -265,8 +270,8 @@ export const memory = [
   ['添加记忆', '新增記憶', 'Add memory'],
   ['已删除「{0}」', '已刪除「{0}」', 'Deleted “{0}”'],
   [
-    '还没有记忆。模型会在对话里记下值得记住的事；你也可以点"添加记忆"自己写一条。',
-    '還沒有記憶。模型會在對話裡記下值得記住的事；你也可以點"新增記憶"自己寫一條。',
+    '还没有记忆。模型会在对话里记下值得记住的事；你也可以点“添加记忆”自己写一条。',
+    '還沒有記憶。模型會在對話裡記下值得記住的事；你也可以點「新增記憶」自己寫一條。',
     'No memories yet. The model will note things worth remembering during a conversation. You can also choose “Add memory” to write one yourself.'
   ],
   ['没有找到包含这些字的记忆。', '沒有找到包含這些字的記憶。', 'No memories contain this text.'],
@@ -281,9 +286,9 @@ export const memory = [
   ['{0}清单上限 {1} token，约 {2} 条', '{0}清單上限 {1} token，約 {2} 條', '{0}List limit: {1} tokens. Estimated memory count: {2}'],
   ['{0} 怎么用记忆', '{0} 怎麼用記憶', 'How {0} uses memory'],
   [
-    '前面的对话可能用过只给本地模型用的记忆，不能发给云端模型。所以「{0}」只看得到这条消息和后面的内容，以后换别的云端模型也一样。前面的消息都还在。',
+    '前面的对话可能用过只给本机或局域网里的模型用的记忆，不能发给云端模型。所以「{0}」只看得到这条消息和后面的内容，以后换别的云端模型也一样。前面的消息都还在。',
     '先前的對話可能用過僅供本機或區域網路模型使用的記憶，因此不能傳送給雲端模型。「{0}」只能看到這則訊息和之後的內容。之後即使改用其他雲端模型也一樣。先前的訊息仍然保留。',
-    'Earlier messages may have used memories restricted to local models and cannot be sent to cloud models. “{0}” can see only this message and what follows. The same applies if you switch to another cloud model. The earlier messages are still here.'
+    'Earlier messages may have used memories restricted to models on this computer or the local network and cannot be sent to cloud models. “{0}” can see only this message and what follows. The same applies if you switch to another cloud model. The earlier messages are still here.'
   ],
   [
     '「{0}」所在的服务设成了不用记忆，而前面的对话可能用过记忆，所以这次没有把前面的内容发给它，它从这条消息看起。以后云端模型也都只看得到这条消息和后面的内容。前面的消息都还在。',
@@ -305,7 +310,7 @@ export const memory = [
   ['项目', '專案', 'Project'],
   ['参考', '參考', 'Reference'],
   ['私钥', '私鑰', 'Private key'],
-  ['令牌', '權杖', 'Token'],
+  ['令牌', '令牌', 'Token'],
   ['密码', '密碼', 'Password'],
   ['密钥', '金鑰', 'Secret key'],
   ['电子邮箱', '電子郵件位址', 'Email address'],

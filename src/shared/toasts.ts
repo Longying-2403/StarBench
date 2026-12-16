@@ -40,8 +40,15 @@ export interface Toast {
   actions?: readonly ToastAction[]
   sticky: boolean
   key?: string
-  /** Whether the time it has left stands still: the pointer is on it, or the keyboard is in it. */
+  /** Whether it is being looked at: the pointer is on it, or the keyboard is in it. */
+  looked: boolean
+  /** Whether the time it has left stands still: it is looked at or held back. One that stays until it is closed has no time, and this is never so of it. */
   paused: boolean
+  /**
+   * Held back: it would lie on a question about a call, and is not drawn while that question is
+   * there (Toasts.tsx). Nothing else is to be read where a question stands.
+   */
+  covered: boolean
 }
 
 /** How long a notice that goes away by itself stays. */
@@ -71,6 +78,12 @@ interface Clock {
 /** The notices on show, newest first, and the clocks of those that go away by themselves. */
 export class ToastStore {
   private toasts: readonly Toast[] = []
+  /**
+   * Notices that wait to be closed and were pushed out because more came than are shown at once,
+   * newest first. They are not gone: each comes back as soon as there is room again, unless what
+   * it is of was taken away meanwhile (`dismissKey`) or a newer one of the same thing took its place.
+   */
+  private parked: readonly Toast[] = []
   private clocks = new Map<number, Clock>()
   private listeners = new Set<() => void>()
   private count = 0
@@ -89,16 +102,21 @@ export class ToastStore {
       ...(input.actions?.length ? { actions: [...input.actions] } : {}),
       sticky: input.sticky ?? kind === 'error',
       ...(input.key !== undefined ? { key: input.key } : {}),
-      paused: false
+      looked: false,
+      paused: false,
+      covered: false
     }
     // One of the same thing is not said twice: the newer takes its place, and its time starts anew.
     let next = input.key === undefined ? [...this.toasts] : this.toasts.filter((t) => t.key !== input.key || this.stop(t.id))
+    if (input.key !== undefined) this.parked = this.parked.filter((t) => t.key !== input.key)
     next = [toast, ...next]
     while (next.length > TOAST_LIMIT) {
       // The oldest that would have left by itself goes first; one that waits to be closed is kept as long as there is room.
       const out = [...next].reverse().find((t) => !t.sticky && t.id !== toast.id) ?? next[next.length - 1]
       this.stop(out.id)
       next = next.filter((t) => t !== out)
+      // One that waits to be closed is kept aside, and comes back once there is room (`bringBack`).
+      if (out.sticky && out.id !== toast.id) this.parked = [out, ...this.parked]
     }
     this.toasts = next
     if (!toast.sticky) this.run(toast.id, TOAST_MS)
@@ -111,30 +129,42 @@ export class ToastStore {
     if (!this.toasts.some((t) => t.id === id)) return
     this.stop(id)
     this.toasts = this.toasts.filter((t) => t.id !== id)
+    this.bringBack()
     this.tell()
   }
 
-  /** Takes away the notice of that thing, if one is on show. */
+  /** Takes away the notice of that thing, if one is on show or kept aside. */
   dismissKey(key: string): void {
+    this.parked = this.parked.filter((t) => t.key !== key)
     for (const toast of this.toasts) if (toast.key === key) this.dismiss(toast.id)
+  }
+
+  /** Brings back the notices kept aside while there is room, the newest first, each where its age puts it. */
+  private bringBack(): void {
+    while (this.toasts.length < TOAST_LIMIT && this.parked.length > 0) {
+      const [back, ...rest] = this.parked
+      this.parked = rest
+      this.toasts = [...this.toasts, { ...back, looked: false, paused: false, covered: false }].sort((a, b) => b.id - a.id)
+    }
   }
 
   /** Holds the time a notice has left where it is, for as long as it is being looked at. */
   pause(id: number): void {
-    const clock = this.clocks.get(id)
-    if (clock?.timer === undefined) return
-    clearTimeout(clock.timer)
-    clock.timer = undefined
-    clock.left = Math.max(0, clock.left - (Date.now() - clock.since))
-    this.mark(id, true)
+    this.set(id, { looked: true })
   }
 
-  /** Lets the time run on. */
+  /** Lets the time run on, unless the notice is held back. */
   resume(id: number): void {
-    const clock = this.clocks.get(id)
-    if (!clock || clock.timer !== undefined) return
-    this.run(id, clock.left)
-    this.mark(id, false)
+    this.set(id, { looked: false })
+  }
+
+  /**
+   * Holds a notice back, or lets it be drawn again (Toasts.tsx: it would lie on a question about a
+   * call). While it is held back the time it has left stands still, so that it does not go by
+   * unseen: it runs on only once the notice is drawn again and not looked at.
+   */
+  cover(id: number, covered: boolean): void {
+    this.set(id, { covered })
   }
 
   /** The notices on show, newest first. The same list until something changes, as React wants it. */
@@ -158,8 +188,26 @@ export class ToastStore {
     return false
   }
 
-  private mark(id: number, paused: boolean): void {
-    this.toasts = this.toasts.map((t) => (t.id === id ? { ...t, paused } : t))
+  /**
+   * Says of a notice on show that it is looked at or held back, or no longer, and has the time it
+   * has left stand still while it is either and run on when it is neither. One that stays until
+   * it is closed has no time to hold. Told of only where something changed.
+   */
+  private set(id: number, to: { looked?: boolean; covered?: boolean }): void {
+    const toast = this.toasts.find((t) => t.id === id)
+    if (!toast) return
+    const next = { ...toast, ...to }
+    if (next.looked === toast.looked && next.covered === toast.covered) return
+    const clock = this.clocks.get(id)
+    next.paused = clock !== undefined && (next.looked || next.covered)
+    if (clock && next.paused !== (clock.timer === undefined)) {
+      if (next.paused) {
+        clearTimeout(clock.timer)
+        clock.timer = undefined
+        clock.left = Math.max(0, clock.left - (Date.now() - clock.since))
+      } else this.run(id, clock.left)
+    }
+    this.toasts = this.toasts.map((t) => (t === toast ? next : t))
     this.tell()
   }
 
@@ -182,7 +230,8 @@ export interface DrawnToast {
  * place a newer notice of the same thing has taken is not kept: that is the same notice, said anew.
  *
  * It also knows since when each notice on show has stood still, which is what makes a press of
- * the pointer on it count (`TOAST_STILL_MS`).
+ * the pointer on it count (`TOAST_STILL_MS`). One that was held back and is drawn again has come
+ * as suddenly as a new one, and stands still from that moment.
  *
  * Where less movement is asked for, a notice is there at once and gone at once: none is kept to
  * be seen going, and one that has come or moved stands still from that moment. The moment it has
@@ -240,6 +289,8 @@ export class DrawnToasts {
       const toast = onShow.get(id)
       if (toast) {
         if (moved !== null) this.still.set(id, Math.max(this.still.get(id) ?? 0, moved))
+        // Held back until now, and drawn again where a press may be on its way to what stood there.
+        if (row.toast.covered && !toast.covered) this.still.set(id, Math.max(this.still.get(id) ?? 0, now))
         kept.push(toast === row.toast ? row : { toast, leaving: false })
       } else if (!moves || (row.toast.key !== undefined && keys.has(row.toast.key))) {
         // Not seen going, or no longer, and what is below it moves up at once: less movement is asked for,

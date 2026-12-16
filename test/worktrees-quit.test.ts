@@ -140,7 +140,7 @@ test('told to quit in the middle of a merge, the app waits for the merge and for
   const [before] = await h.main()
   assert.deepEqual(await h.main(), [before, '', null, false])
 
-  const asked = h.page('worktrees:merge', 'one', h.shown('one')) as Promise<MergeOutcome>
+  const asked = h.page('worktrees:merge', 'one', h.shown('one'), 'main') as Promise<MergeOutcome>
   void asked.catch(() => {})
   let afterRelease: Promise<MergeOutcome>
   let quit: Promise<void>
@@ -152,7 +152,7 @@ test('told to quit in the middle of a merge, the app waits for the merge and for
 
     quit = h.quit(WAITED_MS)
     // Asked for from here on, git work is not begun. The page and a model are told so at once, as after a stop.
-    await over(assert.rejects(h.page('worktrees:merge', 'two', h.shown('two')), CANCELLED))
+    await over(assert.rejects(h.page('worktrees:merge', 'two', h.shown('two'), 'main'), CANCELLED))
     assert.equal(await over(h.tool('two', 'worktree_merge', { message: 'late' })), 'Error: Cancelled.')
     // What was asked of the repository and waits for its turn there is refused when that comes.
     late = [ended(worktrees.commit(trees.two, 'late')), ended(worktrees.create(s.repo, 'three')), ended(worktrees.remove(trees.two, { discard: true }))]
@@ -211,7 +211,7 @@ test('told to quit in the middle of a merge, the app waits for the merge and for
 test('where git is not over in the time the app gives it, the app waits no longer, and quits as it did before', withGit, async (t) => {
   const h = await halfWay(t)
   const [before] = await h.main()
-  const asked = h.page('worktrees:merge', 'one', h.shown('one')) as Promise<MergeOutcome>
+  const asked = h.page('worktrees:merge', 'one', h.shown('one'), 'main') as Promise<MergeOutcome>
   void asked.catch(() => {})
   let afterRelease: Promise<MergeOutcome>
   try {
@@ -239,7 +239,7 @@ test('with no git work under way the app does not wait before it quits, whatever
   const h = await halfWay(t)
   // Nothing holds git this time.
   await h.letGo()
-  const merged = (await over(h.page('worktrees:merge', 'one', h.shown('one')))) as MergeOutcome
+  const merged = (await over(h.page('worktrees:merge', 'one', h.shown('one'), 'main'))) as MergeOutcome
   assert.equal(merged.kind, 'merged')
   assert.equal((await over(h.worktrees.commit(h.trees.two, 'the rest'))).files, 1)
   assert.match(await over(h.tool('two', 'worktree_merge', {})), /^Merged into main: 1 file\(s\), /)

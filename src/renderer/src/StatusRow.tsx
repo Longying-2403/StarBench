@@ -226,7 +226,7 @@ function ContextCard({
           </div>
           <p className="status-note">
             {view.exact ? ui('各部分按文字长度估算，合计与模型服务报告的用量一致。') : ui('模型服务没有报告用量，全部按文字长度估算。')}
-            {thinking && ui(' "思考"是报告的用量里超出文字的部分：随回复一起带回去的思考。')}
+            {thinking && ui(' “思考”是报告的用量里超出文字的部分：随回复一起带回去的思考。')}
             {view.share === undefined && ui(' 百分比是各部分占已用的比例。')}
           </p>
         </>

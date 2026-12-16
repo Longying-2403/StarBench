@@ -5,7 +5,7 @@
 // Run with: node --test test/memory-tightened.test.ts
 import assert from 'node:assert/strict'
 import { promises } from 'node:fs'
-import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { after, afterEach, test } from 'node:test'
 import type { TestContext } from 'node:test'
@@ -49,6 +49,17 @@ const kept = (notes: Record<string, number>, before: number | null = null): Tigh
 /** What is told of the notes that are kept back, as plain data. */
 const plain = (told: TightenedNotes | 'unknown'): unknown => (told === 'unknown' ? told : { notes: Object.fromEntries(told.notes), before: told.before })
 const onDisk = async (file: string): Promise<unknown> => JSON.parse(await readFile(file, 'utf8'))
+/**
+ * The file as the app writes it: the notes by name with the last time each was kept back, which is
+ * all an earlier version reads of it, and where each was, with the notes that hold everywhere
+ * unless `where` says otherwise.
+ */
+const written = (notes: Record<string, number>, { before, where = {} }: { before?: number; where?: Record<string, Record<string, number>> } = {}): unknown => ({
+  version: 1,
+  ...(before === undefined ? {} : { before }),
+  notes,
+  ...(Object.keys(notes).length ? { where: Object.fromEntries(Object.entries(notes).map(([id, at]) => [id, where[id] ?? { global: at }])) } : {})
+})
 
 // ───────────────────────── The file ─────────────────────────
 
@@ -57,12 +68,12 @@ test('what is kept back is written down with its time, read again by the next ru
   let clock = 1000
   const first = new Tightenings({ file, now: () => clock })
   assert.deepEqual(plain(await first.told()), { notes: {}, before: null })
-  await first.lift('abcd')
+  await first.lift('abcd', 'global')
   await assert.rejects(readFile(file), { code: 'ENOENT' }, 'nothing is written while nothing is kept back')
-  await first.note('abcd')
+  await first.note('abcd', 'global')
   clock = 2000
-  await first.note('efgh')
-  assert.deepEqual(await onDisk(file), { version: 1, notes: { abcd: 1000, efgh: 2000 } })
+  await first.note('efgh', 'global')
+  assert.deepEqual(await onDisk(file), written({ abcd: 1000, efgh: 2000 }))
   // What is told is a copy: whoever is told cannot change what is kept.
   const told = await first.told()
   assert.ok(told !== 'unknown')
@@ -73,11 +84,11 @@ test('what is kept back is written down with its time, read again by the next ru
   const second = new Tightenings({ file, now: () => clock })
   assert.deepEqual(plain(await second.told()), { notes: { abcd: 1000, efgh: 2000 }, before: null })
   // Kept back once more: from now on, as a turn may have read it in between.
-  await second.note('abcd')
-  assert.deepEqual(await onDisk(file), { version: 1, notes: { abcd: 9000, efgh: 2000 } })
-  await second.lift('efgh')
-  await second.lift('none')
-  assert.deepEqual(await onDisk(file), { version: 1, notes: { abcd: 9000 } })
+  await second.note('abcd', 'global')
+  assert.deepEqual(await onDisk(file), written({ abcd: 9000, efgh: 2000 }))
+  await second.lift('efgh', 'global')
+  await second.lift('none', 'global')
+  assert.deepEqual(await onDisk(file), written({ abcd: 9000 }))
   assert.deepEqual(plain(await new Tightenings({ file, now: () => clock }).told()), { notes: { abcd: 9000 }, before: null })
 })
 
@@ -90,7 +101,11 @@ test('a file that is broken, or not as the app writes it, names no note for sure
     ['notes that are a list', '{"version":1,"notes":["abcd"]}', {}],
     ['no notes at all', '{"version":1}', {}],
     ['a time that is none', '{"version":1,"notes":{"abcd":10,"efgh":"soon","ijkl":null}}', { abcd: 10 }],
-    ['a time before which all counts that is none', '{"version":1,"before":"x","notes":{"abcd":10}}', { abcd: 10 }]
+    ['a time before which all counts that is none', '{"version":1,"before":"x","notes":{"abcd":10}}', { abcd: 10 }],
+    ['places that are no names with times', '{"version":1,"notes":{"abcd":10},"where":[]}', { abcd: 10 }],
+    ['the places of a note that are none', '{"version":1,"notes":{"abcd":10},"where":{"abcd":"global"}}', { abcd: 10 }],
+    ['a place with a time that is none', '{"version":1,"notes":{"abcd":10},"where":{"abcd":{"global":"x"}}}', { abcd: 10 }],
+    ['the places of a note that is not named', '{"version":1,"notes":{"abcd":10},"where":{"abcd":{"?":10},"efgh":{"global":10}}}', { abcd: 10 }]
   ]
   for (const [name, text, notes] of cases) {
     const dir = await tempDir()
@@ -99,7 +114,8 @@ test('a file that is broken, or not as the app writes it, names no note for sure
     let clock = 5000
     const first = new Tightenings({ file, now: () => clock })
     assert.deepEqual(plain(await first.told()), { notes, before: 5000 }, name)
-    assert.deepEqual(await onDisk(file), { version: 1, before: 5000, notes }, `${name}: written anew`)
+    const where = { abcd: { '?': 10 } }
+    assert.deepEqual(await onDisk(file), written(notes, { before: 5000, where }), `${name}: written anew`)
     // What it held is kept beside it, like that of every broken file of the app's own.
     const beside = (await readdir(dir)).filter((other) => other !== 'tightened.json')
     assert.equal(beside.length, 1, name)
@@ -109,8 +125,8 @@ test('a file that is broken, or not as the app writes it, names no note for sure
     const second = new Tightenings({ file, now: () => clock })
     assert.deepEqual(plain(await second.told()), { notes, before: 5000 }, `${name}: the next run`)
     // And a note that is kept back then is written down with the rest.
-    await second.note('wxyz')
-    assert.deepEqual(await onDisk(file), { version: 1, before: 5000, notes: { ...notes, wxyz: 8000 } }, name)
+    await second.note('wxyz', 'global')
+    assert.deepEqual(await onDisk(file), written({ ...notes, wxyz: 8000 }, { before: 5000, where }), name)
     assert.equal((await readdir(dir)).length, 2, `${name}: kept once`)
   }
   // One that is as the app writes it is left as it is.
@@ -142,8 +158,8 @@ test('a file that is not as the app writes it is not written to while what it he
   const kept = new Tightenings({ file, now: () => clock })
   // All that was read up to now counts: nobody can tell what the file would have said.
   assert.deepEqual(plain(await kept.told()), { notes: { abcd: 10 }, before: 5000 })
-  await assert.rejects(kept.note('wxyz'), /could not be put in order/)
-  await kept.lift('abcd')
+  await assert.rejects(kept.note('wxyz', 'global'), /could not be put in order/)
+  await kept.lift('abcd', 'global')
   assert.ok(refused > 0)
   assert.equal(await readFile(file, 'utf8'), text, 'nothing was written over it')
   assert.deepEqual(await readdir(dir), ['tightened.json'])
@@ -151,8 +167,8 @@ test('a file that is not as the app writes it is not written to while what it he
   keeping.mock.restore()
   // Once it can be kept, the file is put in order, and a note is written down in it again.
   clock = 6000
-  await kept.note('wxyz')
-  assert.deepEqual(await onDisk(file), { version: 1, before: 5000, notes: { abcd: 10, wxyz: 6000 } })
+  await kept.note('wxyz', 'global')
+  assert.deepEqual(await onDisk(file), written({ abcd: 10, wxyz: 6000 }, { before: 5000, where: { abcd: { '?': 10 } } }))
   const beside = (await readdir(dir)).filter((other) => other !== 'tightened.json')
   assert.equal(beside.length, 1)
   assert.equal(await readFile(path.join(dir, beside[0]), 'utf8'), text)
@@ -186,8 +202,8 @@ test('where there is no file, it is asked once whether notes were kept back all 
     clock = 8000
     const second = new Tightenings({ file, now: () => clock, unwritten: refuse })
     assert.deepEqual(plain(await second.told()), { notes: {}, before: 5000 }, name)
-    await second.note('abcd')
-    assert.deepEqual(await onDisk(file), { version: 1, before: 5000, notes: { abcd: 8000 } }, name)
+    await second.note('abcd', 'global')
+    assert.deepEqual(await onDisk(file), written({ abcd: 8000 }, { before: 5000 }), name)
   }
   // Who asks nothing writes nothing before a note is kept back.
   const quiet = path.join(await tempDir(), 'tightened.json')
@@ -213,13 +229,13 @@ test('what counts from the first look on is told although it cannot be written d
   const record = new Tightenings({ file, now: () => clock, unwritten: async () => (times++, true) })
   assert.deepEqual(plain(await record.told()), { notes: {}, before: 5000 })
   clock = 6000
-  await assert.rejects(record.note('abcd'), /could not be put in order/)
+  await assert.rejects(record.note('abcd', 'global'), /could not be put in order/)
   assert.deepEqual(plain(await record.told()), { notes: {}, before: 5000 }, 'the time stays the first')
   assert.ok(refused > 0)
   assert.deepEqual(await readdir(dir), [])
   writing.mock.restore()
-  await record.note('abcd')
-  assert.deepEqual(await onDisk(file), { version: 1, before: 5000, notes: { abcd: 6000 } })
+  await record.note('abcd', 'global')
+  assert.deepEqual(await onDisk(file), written({ abcd: 6000 }, { before: 5000 }))
   assert.equal(times, 1)
 })
 
@@ -229,18 +245,18 @@ test('more notes than are kept by name: the oldest go, and all that was read bef
   const two = new Tightenings({ file, now: () => clock, max: 2 })
   for (const [id, at] of [['aaaa', 100], ['bbbb', 200], ['cccc', 300]] as const) {
     clock = at
-    await two.note(id)
+    await two.note(id, 'global')
   }
   assert.deepEqual(plain(await two.told()), { notes: { bbbb: 200, cccc: 300 }, before: 100 })
   clock = 400
-  await two.note('dddd')
-  assert.deepEqual(await onDisk(file), { version: 1, before: 200, notes: { cccc: 300, dddd: 400 } })
+  await two.note('dddd', 'global')
+  assert.deepEqual(await onDisk(file), written({ cccc: 300, dddd: 400 }, { before: 200 }))
   // One that is kept back again is the newest, and stays.
   clock = 500
-  await two.note('cccc')
+  await two.note('cccc', 'workspace-0123456789')
   clock = 600
-  await two.note('eeee')
-  assert.deepEqual(await onDisk(file), { version: 1, before: 400, notes: { cccc: 500, eeee: 600 } })
+  await two.note('eeee', 'global')
+  assert.deepEqual(await onDisk(file), written({ cccc: 500, eeee: 600 }, { before: 400, where: { cccc: { global: 300, 'workspace-0123456789': 500 } } }))
   // A file that holds more than a run keeps.
   assert.deepEqual(plain(await new Tightenings({ file, now: () => clock, max: 1 }).told()), { notes: { eeee: 600 }, before: 500 })
 })
@@ -248,42 +264,103 @@ test('more notes than are kept by name: the oldest go, and all that was read bef
 test('while the file is held, nobody is told which notes are kept back, none is written down, and nothing is written over it', onlyWindows, async () => {
   giveUpSoon()
   const file = path.join(await tempDir(), 'tightened.json')
-  await writeFile(file, JSON.stringify({ version: 1, notes: { abcd: 10 } }))
+  await writeFile(file, JSON.stringify(written({ abcd: 10 })))
   const record = new Tightenings({ file, now: () => 50, kept: soon })
   const free = hold(file)
   try {
     assert.equal(await record.told(), 'unknown')
-    await assert.rejects(record.note('efgh'), /cannot be read right now/)
-    await record.lift('abcd')
+    await assert.rejects(record.note('efgh', 'global'), /cannot be read right now/)
+    await record.lift('abcd', 'global')
+    await record.move('abcd', 'global', 'workspace-0123456789')
     assert.equal(await record.told(), 'unknown')
   } finally {
     free()
   }
   assert.deepEqual(plain(await record.told()), { notes: { abcd: 10 }, before: null })
-  await record.note('efgh')
-  assert.deepEqual(await onDisk(file), { version: 1, notes: { abcd: 10, efgh: 50 } })
+  await record.note('efgh', 'global')
+  assert.deepEqual(await onDisk(file), written({ abcd: 10, efgh: 50 }))
 })
 
 test('where it cannot be written down, all is as it was: no note is taken for kept back, and one that is shared again stays written down', onlyWindows, async () => {
   giveUpSoon()
   const file = path.join(await tempDir(), 'tightened.json')
-  await writeFile(file, JSON.stringify({ version: 1, notes: { abcd: 10 } }))
+  await writeFile(file, JSON.stringify(written({ abcd: 10 })))
   const record = new Tightenings({ file, now: () => 50, kept: soon, max: 1 })
   assert.deepEqual(plain(await record.told()), { notes: { abcd: 10 }, before: null })
   // Open elsewhere: it can be read, and not replaced.
   const free = hold(file, 'shared')
   try {
-    await assert.rejects(record.note('efgh'))
+    await assert.rejects(record.note('efgh', 'global'))
     assert.deepEqual(plain(await record.told()), { notes: { abcd: 10 }, before: null }, 'nor is the oldest gone, or the time before which all counts another')
-    await record.lift('abcd')
+    await record.lift('abcd', 'global')
+    await record.move('abcd', 'global', 'workspace-0123456789')
     assert.deepEqual(plain(await record.told()), { notes: { abcd: 10 }, before: null })
   } finally {
     free()
   }
-  assert.deepEqual(await onDisk(file), { version: 1, notes: { abcd: 10 } })
-  await record.lift('abcd')
-  await record.note('efgh')
-  assert.deepEqual(await onDisk(file), { version: 1, notes: { efgh: 50 } })
+  assert.deepEqual(await onDisk(file), written({ abcd: 10 }))
+  await record.lift('abcd', 'global')
+  await record.note('efgh', 'global')
+  assert.deepEqual(await onDisk(file), written({ efgh: 50 }))
+})
+
+test('a note that can be shared again takes away what was written down of itself, not of another of its name in another place', async () => {
+  const file = path.join(await tempDir(), 'tightened.json')
+  let clock = 1000
+  const record = new Tightenings({ file, now: () => clock })
+  await record.note('abcd', 'workspace-a')
+  clock = 2000
+  await record.note('abcd', 'workspace-b')
+  assert.deepEqual(plain(await record.told()), { notes: { abcd: 2000 }, before: null }, 'told by the name, with the last time')
+  assert.deepEqual(await onDisk(file), written({ abcd: 2000 }, { where: { abcd: { 'workspace-a': 1000, 'workspace-b': 2000 } } }))
+  await record.lift('abcd', 'global')
+  assert.deepEqual(plain(await record.told()), { notes: { abcd: 2000 }, before: null }, 'none of that name was kept back there')
+  await record.lift('abcd', 'workspace-b')
+  assert.deepEqual(plain(await record.told()), { notes: { abcd: 1000 }, before: null })
+  // Moved to another place, kept to this computer as before.
+  await record.move('abcd', 'workspace-a', 'global')
+  await record.move('abcd', 'workspace-b', 'workspace-c')
+  await record.lift('abcd', 'workspace-a')
+  assert.deepEqual(await onDisk(file), written({ abcd: 1000 }), 'it is with the notes that hold everywhere now, and what was told of none is as it was')
+  assert.deepEqual(plain(await new Tightenings({ file, now: () => clock }).told()), { notes: { abcd: 1000 }, before: null }, 'the next run')
+  await record.lift('abcd', 'global')
+  assert.deepEqual(await onDisk(file), { version: 1, notes: {} })
+})
+
+test('where an earlier version wrote notes down by their names alone, where they are is found out once every note can be read, and what is nowhere stays', async () => {
+  const file = path.join(await tempDir(), 'tightened.json')
+  const text = '{"version":1,"notes":{"abcd":10,"efgh":20,"ijkl":30}}'
+  await writeFile(file, text)
+  const here = new Map([['abcd', ['workspace-a', 'workspace-b']], ['efgh', ['global']], ['wxyz', ['global']]])
+  let whole = false
+  let times = 0
+  const ask = async () => (times++, { places: here, whole })
+  // Not while one cannot be read: it may be the one.
+  const first = new Tightenings({ file, now: () => 50, places: ask })
+  assert.deepEqual(plain(await first.told()), { notes: { abcd: 10, efgh: 20, ijkl: 30 }, before: null })
+  await first.told()
+  assert.equal(times, 1, 'asked once for what is told, not for each message')
+  assert.equal(await readFile(file, 'utf8'), text, 'nothing is written while nothing is known')
+  // Before a note is changed it is asked again: while it is still kept to this computer, where it is can be found.
+  whole = true
+  await first.settle()
+  assert.equal(times, 2)
+  const found = { abcd: { 'workspace-a': 10, 'workspace-b': 10 }, efgh: { global: 20 }, ijkl: { '': 30 } }
+  assert.deepEqual(await onDisk(file), written({ abcd: 10, efgh: 20, ijkl: 30 }, { where: found }), 'only what was written down, with every place it may have been')
+  await first.settle()
+  assert.equal(times, 2, 'once that is known, nothing is asked')
+  // Whose ijkl was, nobody can tell any more: no note of that name that can be shared again takes it away.
+  for (const place of ['global', 'workspace-a', 'workspace-b']) for (const id of ['abcd', 'efgh', 'ijkl']) await first.lift(id, place)
+  assert.deepEqual(await onDisk(file), written({ ijkl: 30 }, { where: { ijkl: { '': 30 } } }))
+  const refuse = async () => assert.fail('asked although that is told')
+  assert.deepEqual(plain(await new Tightenings({ file, now: () => 50, places: refuse }).told()), { notes: { ijkl: 30 }, before: null }, 'the next run')
+  // One that cannot be told counts like one that cannot be read.
+  await writeFile(file, text)
+  const unable = new Tightenings({ file, now: () => 50, places: async () => Promise.reject(new Error('a folder cannot be looked into')) })
+  await unable.settle()
+  await unable.lift('abcd', 'workspace-a')
+  assert.deepEqual(plain(await unable.told()), { notes: { abcd: 10, efgh: 20, ijkl: 30 }, before: null })
+  assert.equal(await readFile(file, 'utf8'), text)
 })
 
 // ───────────────────────── Which turns count ─────────────────────────
@@ -400,7 +477,7 @@ test('a note is written down before it is kept to this computer: by the page, by
   // By the page.
   clock = 2000
   assert.equal((await memory.save({ id: first.id, text: 'first-line', kind: 'project', scope: 'global', localOnly: true })).localOnly, true)
-  assert.deepEqual(await record(), { version: 1, notes: { [first.id]: 2000 } })
+  assert.deepEqual(await record(), written({ [first.id]: 2000 }))
   assert.match(await noteFile(dir, first.id), /^local-only: true\r?$/m)
   assert.deepEqual(plain((await memory.forRequest(cloudTurn(dir), new ToolRegistry())).memoryTightened), { notes: { [first.id]: 2000 }, before: null })
   // Shared again by the page: what was written down of it goes.
@@ -414,7 +491,7 @@ test('a note is written down before it is kept to this computer: by the page, by
   const atHome = await memory.forTurn(homeTurn(dir), new ToolRegistry())
   const changed = await atHome.tools.execute('remember', JSON.stringify({ text: 'first-line, changed at home', kind: 'project', scope: 'global', replaces: first.id }), { workspace: dir, signal, confirmMemory: async () => true })
   assert.match(changed, new RegExp(`^Updated note #${first.id}`))
-  assert.deepEqual(await record(), { version: 1, notes: { [first.id]: 4000 } })
+  assert.deepEqual(await record(), written({ [first.id]: 4000 }))
   assert.match(await noteFile(dir, first.id), /^local-only: true\r?$/m)
   // Undone: it can be shared again, and is not written down any more.
   const change = events.filter((event): event is Extract<MemoryEvent, { type: 'notice' }> => event.type === 'notice').at(-1)?.change
@@ -427,12 +504,132 @@ test('a note is written down before it is kept to this computer: by the page, by
   clock = 5000
   const moved = await memory.save({ id: first.id, from: { scope: 'global' }, text: 'first-line', kind: 'project', scope: 'workspace', workspace: dir, localOnly: true })
   assert.equal(moved.scope, 'workspace')
-  assert.deepEqual(await record(), { version: 1, notes: { [first.id]: 5000 } })
+  const [own] = await readdir(path.join(dir, 'workspaces'))
+  const inWorkspace = written({ [first.id]: 5000 }, { where: { [first.id]: { [`workspace-${own.slice(-10)}`]: 5000 } } })
+  assert.match(own, /-[0-9a-f]{10}$/)
+  assert.deepEqual(await record(), inWorkspace)
   await assert.rejects(noteFile(dir, first.id), { code: 'ENOENT' })
   // Deleted: what its turns have of it is still in their conversations, so it stays written down.
   await memory.remove({ id: first.id, scope: 'workspace', workspace: dir })
-  assert.deepEqual(await record(), { version: 1, notes: { [first.id]: 5000 } })
+  assert.deepEqual(await record(), inWorkspace)
   assert.deepEqual(plain(await memory.tightened()), { notes: { [first.id]: 5000 }, before: null })
+})
+
+/** The folder a workspace's notes are in. */
+const ownFolder = async (dir: string, workspace: string): Promise<string> => {
+  const name = (await readdir(path.join(dir, 'workspaces'))).find((one) => one.startsWith(`${path.basename(workspace)}-`))
+  assert.ok(name, workspace)
+  return path.join(dir, 'workspaces', name)
+}
+/**
+ * A note of another workspace that has the name of one there is already: a name is taken once
+ * among the notes that hold everywhere and those of one workspace.
+ */
+async function sameName(dir: string, memory: MemoryService, workspace: string, id: string, text: string): Promise<void> {
+  const made = await memory.save({ text, kind: 'project', scope: 'workspace', workspace })
+  const folder = await ownFolder(dir, workspace)
+  await rename(path.join(folder, `${made.id}.md`), path.join(folder, `${id}.md`))
+}
+
+test('a note of one workspace that can be shared again leaves one of its name in another workspace kept back, and so are the turns that read that one', async () => {
+  const dir = await tempDir()
+  const [alpha, beta] = [path.join(dir, 'alpha'), path.join(dir, 'beta')]
+  let clock = 1000
+  const memory = new MemoryService({ dir, windows: false, emit() {}, now: () => clock })
+  const { id } = await memory.save({ text: 'of alpha', kind: 'project', scope: 'workspace', workspace: alpha })
+  await sameName(dir, memory, beta, id, 'of beta')
+  assert.deepEqual(plain(await memory.tightened()), { notes: {}, before: null })
+  const keep = (workspace: string, localOnly: boolean): Promise<unknown> =>
+    memory.save({ id, text: `of ${path.basename(workspace)}`, kind: 'project', scope: 'workspace', workspace, localOnly })
+  // A conversation in alpha: a model on this computer was told of alpha's note while it could be shared.
+  const turn = [asked('what do you know?', 1500, [id]), said('what alpha knows', 'home')]
+  const now = asked('now', 9000, undefined, 'none')
+  const sent = async (): Promise<ReturnType<typeof historyRange>> => historyRange([...turn, now], cloud, 'allowed', remote, now, await memory.tightened())
+
+  clock = 2000
+  await keep(alpha, true)
+  clock = 3000
+  await keep(beta, true)
+  clock = 4000
+  await keep(beta, false)
+  assert.deepEqual(plain(await memory.tightened()), { notes: { [id]: 2000 }, before: null })
+  assert.deepEqual(await sent(), { start: 3, reason: 'local' }, 'alpha is kept to this computer as before')
+  assert.match(await readFile(path.join(await ownFolder(dir, alpha), `${id}.md`), 'utf8'), /^local-only: true\r?$/m)
+  // The next run knows it as well.
+  assert.deepEqual(plain(await new MemoryService({ dir, windows: false, emit() {}, now: () => 9000 }).tightened()), { notes: { [id]: 2000 }, before: null })
+  // Alpha's own can be shared again: nothing is kept back any more.
+  clock = 5000
+  await keep(alpha, false)
+  assert.deepEqual(await sent(), { start: 0 })
+  assert.deepEqual(await onDisk(path.join(dir, 'tightened.json')), { version: 1, notes: {} })
+})
+
+test('what was written down of a note goes along where it is moved, kept to this computer as before', async () => {
+  const dir = await tempDir()
+  const alpha = path.join(dir, 'alpha')
+  let clock = 1000
+  const memory = new MemoryService({ dir, windows: false, emit() {}, now: () => clock })
+  const note = await memory.save({ text: 'a line', kind: 'project', scope: 'workspace', workspace: alpha })
+  clock = 2000
+  await memory.save({ id: note.id, text: 'a line', kind: 'project', scope: 'workspace', workspace: alpha, localOnly: true })
+  clock = 3000
+  await memory.save({ id: note.id, from: { scope: 'workspace', workspace: alpha }, text: 'a line', kind: 'project', scope: 'global', localOnly: true })
+  assert.deepEqual(await onDisk(path.join(dir, 'tightened.json')), written({ [note.id]: 2000 }))
+  clock = 4000
+  await memory.save({ id: note.id, text: 'a line', kind: 'project', scope: 'global' })
+  assert.deepEqual(await onDisk(path.join(dir, 'tightened.json')), { version: 1, notes: {} })
+})
+
+test('what an earlier version wrote down of notes by their names alone counts for each note of that name, until each of them can be shared again', async () => {
+  for (const deleted of [false, true]) {
+    const dir = await tempDir()
+    const [alpha, beta] = [path.join(dir, 'alpha'), path.join(dir, 'beta')]
+    const earlier = new MemoryService({ dir, windows: false, emit() {}, now: () => 1000 })
+    const { id } = await earlier.save({ text: 'of alpha', kind: 'project', scope: 'workspace', workspace: alpha, localOnly: true })
+    await sameName(dir, earlier, beta, id, 'of beta')
+    await earlier.save({ id, text: 'of beta', kind: 'project', scope: 'workspace', workspace: beta, localOnly: true })
+    if (deleted) await earlier.remove({ id, scope: 'workspace', workspace: alpha })
+    // As version 0.1.0-r.17 wrote it.
+    await writeFile(path.join(dir, 'tightened.json'), JSON.stringify({ version: 1, notes: { [id]: 1500 } }, null, 2))
+
+    const memory = new MemoryService({ dir, windows: false, emit() {}, now: () => 3000 })
+    assert.deepEqual(plain(await memory.tightened()), { notes: { [id]: 1500 }, before: null })
+    const share = (workspace: string): Promise<unknown> => memory.save({ id, text: `of ${path.basename(workspace)}`, kind: 'project', scope: 'workspace', workspace })
+    if (deleted) {
+      // Beta's is the only one of that name that is kept to this computer: it is taken for the one that was written down.
+      await share(beta)
+      assert.deepEqual(plain(await memory.tightened()), { notes: {}, before: null })
+      continue
+    }
+    await share(beta)
+    assert.deepEqual(plain(await memory.tightened()), { notes: { [id]: 1500 }, before: null }, 'alpha is still kept to this computer')
+    await share(alpha)
+    assert.deepEqual(plain(await memory.tightened()), { notes: {}, before: null })
+  }
+})
+
+test('while a note cannot be read, what an earlier version wrote down stays for every note of that name, and is settled before one is changed', onlyWindows, async () => {
+  giveUpSoon()
+  const dir = await tempDir()
+  const alpha = path.join(dir, 'alpha')
+  const earlier = new MemoryService({ dir, windows: false, emit() {}, now: () => 1000 })
+  const { id } = await earlier.save({ text: 'of alpha', kind: 'project', scope: 'workspace', workspace: alpha, localOnly: true })
+  const other = await earlier.save({ text: 'another', kind: 'user', scope: 'global' })
+  const file = path.join(dir, 'tightened.json')
+  const text = JSON.stringify({ version: 1, notes: { [id]: 1500 } }, null, 2)
+  await writeFile(file, text)
+  const memory = new MemoryService({ dir, windows: false, emit() {}, now: () => 3000 })
+  const free = hold(path.join(dir, 'global', `${other.id}.md`))
+  try {
+    assert.deepEqual(plain(await memory.tightened()), { notes: { [id]: 1500 }, before: null })
+    assert.equal(await readFile(file, 'utf8'), text)
+  } finally {
+    free()
+  }
+  // Every note can be read again: the one that is shared again is found while it is kept to this computer still.
+  await memory.save({ id, text: 'of alpha', kind: 'project', scope: 'workspace', workspace: alpha })
+  assert.deepEqual(plain(await memory.tightened()), { notes: {}, before: null })
+  assert.deepEqual(await onDisk(file), { version: 1, notes: {} })
 })
 
 test('with nothing written down yet, a note that is kept to this computer already makes all that was read up to then count: one that holds everywhere, or one of any workspace', async () => {
@@ -510,7 +707,7 @@ test('where it cannot be written down that a note is kept back, the note stays a
 
   await rm(path.join(dir, 'tightened.json'), { recursive: true })
   await memory.save({ id: note.id, text: 'a line', kind: 'project', scope: 'global', localOnly: true })
-  assert.deepEqual(await onDisk(path.join(dir, 'tightened.json')), { version: 1, notes: { [note.id]: 1000 } })
+  assert.deepEqual(await onDisk(path.join(dir, 'tightened.json')), written({ [note.id]: 1000 }))
   assert.match(await noteFile(dir, note.id), /^local-only: true\r?$/m)
 })
 
@@ -532,7 +729,7 @@ test('a note that could not be changed after it was written down stays written d
   writing.mock.restore()
   assert.ok(refused > 0)
   assert.doesNotMatch(await noteFile(dir, note.id), /local-only/)
-  assert.deepEqual(await onDisk(path.join(dir, 'tightened.json')), { version: 1, notes: { [note.id]: 1000 } })
+  assert.deepEqual(await onDisk(path.join(dir, 'tightened.json')), written({ [note.id]: 1000 }))
   // Until the note is let be shared again by the app.
   await memory.save({ id: note.id, text: 'a line', kind: 'project', scope: 'global', localOnly: true })
   await memory.save({ id: note.id, text: 'a line', kind: 'project', scope: 'global', localOnly: false })
@@ -636,7 +833,7 @@ test('a conversation with a model on this computer that read a note is not sent 
   assert.deepEqual(cut.message.memoryContextStart, { model: 'fake', reason: 'local' })
   const notice = events.find((event) => event.type === 'notice' && event.code === 'memory-context-restarted')
   assert.ok(notice?.type === 'notice')
-  assert.equal(notice.message, '前面的对话可能用过只给本地模型用的记忆，不能发给云端模型。所以「fake」只看得到这条消息和后面的内容，以后换别的云端模型也一样。前面的消息都还在。')
+  assert.equal(notice.message, '前面的对话可能用过只给本机或局域网里的模型用的记忆，不能发给云端模型。所以「fake」只看得到这条消息和后面的内容，以后换别的云端模型也一样。前面的消息都还在。')
   // The model at home sees all of it, as before.
   const back = asked('home again', clock, undefined, 'none')
   const atHome = [...structuredClone(conversation), back]

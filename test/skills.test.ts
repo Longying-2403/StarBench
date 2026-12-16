@@ -53,6 +53,9 @@ test('the store lists, loads and guards skills', async () => {
 
   const store = new SkillStore(userDir)
   const remove = store.addRoot(pluginDir, 'my-plugin')
+  // What is read of a skill comes with the folder it was read from: the one that is taken.
+  assert.deepEqual(await store.open('code-review'), { text: await store.load('code-review'), dir: reviewDir })
+  assert.equal((await store.open('deploy')).dir, path.join(pluginDir, 'deploy'))
 
   assert.deepEqual(await store.list(), [
     // folder name used when there is no usable name; the invalid folder is skipped entirely

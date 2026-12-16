@@ -342,6 +342,9 @@ export const chat = [
   ['{0} 个文件过大', '{0} 個檔案過大', 'Files over the size limit: {0}'],
   ['文件过大', '檔案過大', 'File too large'],
   ['添加文件没有成功', '新增檔案沒有成功', 'Could not add files'],
+  // Sent while files are still being put with the message (Composer.tsx, A31).
+  ['还没有发送', '還沒有傳送', 'Not sent yet'],
+  ['文件还没添加好，等它们出现在输入框里再发送。', '檔案還沒新增好，等它們出現在輸入框裡再傳送。', 'Your files are still being added. Send once they appear in the message box.'],
   ['模型只会拿到文件的位置', '模型只會拿到檔案的位置', 'Only the file’s location reaches the model'],
   ['模型只会拿到 {0} 个文件的位置', '模型只會拿到 {0} 個檔案的位置', 'Files of which only the location reaches the model: {0}'],
   ['{0}（当前模型收不到 PDF 原文）', '{0}（目前模型收不到 PDF 原檔）', '{0} (this model is not sent PDFs as they are)'],
@@ -406,9 +409,9 @@ export const chat = [
   ],
   ['完全权限', '完全權限', 'Full access'],
   [
-    '全部直接执行，不再询问；命令不限于工作文件夹',
-    '所有操作都直接執行，不再詢問。指令的執行範圍不限於工作資料夾',
-    'Run everything without asking. Commands are not limited to the working folder'
+    '全部直接执行，不再询问（StarBench 内置的 GitHub 连接器写入时除外）；命令不限于工作文件夹',
+    '所有操作都直接執行，不再詢問（StarBench 內建的 GitHub 連接器寫入時除外）。指令的執行範圍不限於工作資料夾',
+    'Run everything without asking, except writes through StarBench’s built-in GitHub connector. Commands are not limited to the working folder'
   ],
   ['要开启“完全权限”吗？', '要開啟「完全權限」嗎？', 'Turn on Full access?'],
   [
@@ -420,12 +423,16 @@ export const chat = [
   ['读取、创建、修改和删除工作文件夹里的文件', '讀取、建立、修改和刪除工作資料夾中的檔案', 'Read, create, change and delete files in the working folder'],
   ['终端命令', '終端機指令', 'Terminal commands'],
   [
-    '运行任何命令，不限于工作文件夹：可以改动这台电脑上你有权限的文件、安装软件、上网',
-    '執行任何指令，不限於工作資料夾：可以改動這台電腦上你有權限的檔案、安裝軟體、上網',
-    'Run any command, not only in the working folder: change any file you have access to on this computer, install software, use the internet'
+    '运行任何命令，不限于工作文件夹：可以改动这台电脑上你有权限的文件、安装软件、上网。命令用的是这台电脑上已经登录的账号（比如 gh、git），也可能写入 GitHub、合并 Pull Request，不管连接器那边允不允许',
+    '執行任何指令，不限於工作資料夾：可以改動這台電腦上你有權限的檔案、安裝軟體、上網。指令用的是這台電腦上已經登入的帳號（例如 gh、git），也可能寫入 GitHub、合併 Pull Request，不管連接器那邊允不允許',
+    'Run any command, not only in the working folder: change any file you have access to on this computer, install software, use the internet. Commands use the accounts signed in on this computer (gh or git, for example) and may also write to GitHub or merge pull requests, whatever the connector allows'
   ],
   ['MCP、连接器和插件', 'MCP、連接器和外掛程式', 'MCP, connectors and plugins'],
-  ['直接调用 MCP 服务器、连接器和插件提供的工具', '直接呼叫 MCP 伺服器、連接器和外掛程式提供的工具', 'Call the tools of MCP servers, connectors and plugins'],
+  [
+    '直接调用 MCP 服务器、连接器和插件提供的工具。StarBench 内置的 GitHub 连接器的写入工具除外：那些每次都会先问你；别的 MCP 服务器和插件就算能写 GitHub，也直接调用',
+    '直接呼叫 MCP 伺服器、連接器和外掛程式提供的工具。StarBench 內建的 GitHub 連接器的寫入工具除外：那些每次都會先問你；其他 MCP 伺服器和外掛程式就算能寫入 GitHub，也會直接呼叫',
+    'Call the tools of MCP servers, connectors and plugins. The tools of StarBench’s built-in GitHub connector that write are the exception: you are asked before every one of those calls. Other MCP servers and plugins are called without asking, even where they can write to GitHub'
+  ],
   [
     '这可能导致文件被删、资料外泄。文件、网页和仓库里别人写的文字，也可能让模型去做你没让它做的事（提示注入）。',
     '這可能導致檔案被刪除、資料外洩。檔案、網頁和儲存庫中別人寫的文字，也可能讓模型去做你沒要它做的事（提示注入）。',
@@ -834,5 +841,91 @@ export const chat = [
     '這則訊息和你看到的不一樣了（可能剛改過或刪掉了），沒有重新傳送。',
     'This message is no longer what you saw (it may have just been changed or deleted), so it was not sent again.'
   ],
-  ['这条消息已经压缩进摘要，不能再修改或重新发送。', '這則訊息已經壓縮進摘要，不能再修改或重新傳送。', 'This message is part of a summary now and can no longer be edited or sent again.']
+  ['这条消息已经压缩进摘要，不能再修改或重新发送。', '這則訊息已經壓縮進摘要，不能再修改或重新傳送。', 'This message is part of a summary now and can no longer be edited or sent again.'],
+  // 插话: what the person sends into a conversation at work (main/interjections.ts, Waiting.tsx).
+  ['已经有 {0} 条消息在等模型了，等它看到一些再发。', '已經有 {0} 則訊息在等模型了，等它看到一些再傳送。', '{0} messages are already waiting for the model. Send more once it has read some.'],
+  [
+    '等着的消息里已经带了不少文件，加上这条就超过 {0} 个了。等模型看到一些再发。',
+    '等著的訊息裡已經帶了不少檔案，加上這則就超過 {0} 個了。等模型看到一些再傳送。',
+    'The waiting messages already carry files, and this one would bring them past {0}. Send it once the model has read some.'
+  ],
+  ['等着交给模型的话', '等著交給模型的話', 'Messages waiting for the model'],
+  ['等模型做完这一步就交给它', '等模型做完這一步就交給它', 'Goes to the model after this step'],
+  ['已换模型：这一轮结束后发给新选的模型', '已換模型：這一輪結束後傳給新選的模型', 'Model changed: goes to the newly picked model after this turn'],
+  [
+    '模型正在工作。这些话排在这里，等它做完手上这一步（正在跑的工具调用结束）就一起交给它，它会接着往下做。这一轮自己正常结束、你正看着这个对话时还没交出去的，会在结束后当作新消息发出；按了停止或出错时就留在这里，由你决定发不发。中途换了模型的话，这些话不会交给正在工作的模型，而是等这一轮结束后发给新选的模型。想让它马上看到，点“立即发送”。',
+    '模型正在工作。這些話排在這裡，等它做完手上這一步（正在執行的工具呼叫結束）就一起交給它，它會接著往下做。這一輪自己正常結束、你正看著這個對話時還沒交出去的，會在結束後當作新訊息傳送；按了停止或出錯時就留在這裡，由你決定要不要傳送。中途換了模型的話，這些話不會交給正在工作的模型，而是等這一輪結束後傳給新選的模型。想讓它馬上看到，點「立即傳送」。',
+    'The model is at work. These messages wait here and go to it together once it has finished the step it is on (once the running tool calls are done); it then carries on. What has not reached it when the turn ends by itself, while you are looking at this conversation, is sent as a new message right after; after a stop or an error it stays here, and you decide whether to send it. If you picked another model meanwhile, they are not given to the model at work: they go to the newly picked one once this turn is over. To have it read them right away, press "Send now".'
+  ],
+  ['这个对话正在工作。', '這個對話正在工作。', 'This conversation is at work.'],
+  ['没有收回', '沒有收回', 'Not taken back'],
+  [
+    '一条消息最多带 {0} 个文件。输入框里已经有 {1} 个，要收回的还带着 {2} 个，放不下。先把输入框里的发出去，或者去掉几个文件，再收回。',
+    '一條訊息最多帶 {0} 個檔案。輸入框裡已經有 {1} 個，要收回的還帶著 {2} 個，放不下。先把輸入框裡的傳送出去，或者移除幾個檔案，再收回。',
+    'A message can include up to {0} files. The message box already holds {1}, and what you are taking back brings {2} more. Send what is in the box, or remove some files, then take it back.'
+  ],
+  [
+    '这些话一共带着 {0} 个文件，输入框最多放 {1} 个，放不下。可以一条一条收回，或者点“发送”，会分成几条发。',
+    '這些話一共帶著 {0} 個檔案，輸入框最多放 {1} 個，放不下。可以一則一則收回，或者點「傳送」，會分成幾則傳送。',
+    'These messages carry {0} files together, and the message box holds up to {1}. Take them back one at a time, or press "Send": they then go as several messages.'
+  ],
+  [
+    '文件一共 {0} 个，一条消息最多带 {1} 个。会分成几条，按顺序发；这次发不完的还留在这里。',
+    '檔案一共 {0} 個，一則訊息最多帶 {1} 個。會分成幾則，按順序傳送；這次傳不完的還留在這裡。',
+    '{0} files in all, and a message can include up to {1}. They go as several messages, in order; what does not go this time stays here.'
+  ],
+  ['这些话还留在输入框上面。{0}', '這些話還留在輸入框上面。{0}', 'Your messages are still here, above the message box. {0}'],
+  ['这些话还留在那个对话里。{0}', '這些話還留在那個對話裡。{0}', 'Your messages are still in that conversation. {0}'],
+  ['有 {0} 个文件放不下', '有 {0} 個檔案放不下', '{0} files did not fit'],
+  ['有一个文件放不下', '有一個檔案放不下', 'One file did not fit'],
+  ['一条消息最多带 {0} 个文件。没有留在输入框里的：{1}', '一條訊息最多帶 {0} 個檔案。沒有留在輸入框裡的：{1}', 'A message can include up to {0} files. Not kept in the message box: {1}'],
+  ['收回', '收回', 'Take back'],
+  ['收回这条，放回输入框', '收回這則，放回輸入框', 'Take this one back into the message box'],
+  ['全部收回', '全部收回', 'Take all back'],
+  ['全部收回，放回输入框', '全部收回，放回輸入框', 'Take them all back into the message box'],
+  ['这些话还没有发出', '這些話還沒有傳送', 'Not sent yet'],
+  [
+    '这一轮已经结束或停止，这些话没有交给模型。可以现在发送，或者收回到输入框。',
+    '這一輪已經結束或停止，這些話沒有交給模型。可以現在傳送，或者收回到輸入框。',
+    'The turn has ended or was stopped, and the model never got these. Send them now, or take them back into the message box.'
+  ],
+  ['（只有文件）', '（只有檔案）', '(files only)'],
+  ['正在工作，可以插话：模型做完这一步就会看到', '正在工作，可以插話：模型做完這一步就會看到', 'Working. You can add a message: the model reads it after this step'],
+  ['已换模型：现在插话，这一轮结束后发给新选的模型', '已換模型：現在插話，這一輪結束後傳給新選的模型', 'Model changed: a message added now goes to the newly picked model after this turn'],
+  ['插话（{0}）：模型做完这一步就会看到', '插話（{0}）：模型做完這一步就會看到', 'Add a message ({0}): the model reads it after this step'],
+  ['插话（{0}）：已换模型，这一轮结束后发给新选的模型', '插話（{0}）：已換模型，這一輪結束後傳給新選的模型', 'Add a message ({0}): model changed, it goes to the newly picked model after this turn'],
+  ['带 Skill 的消息要等这一轮结束再发', '帶 Skill 的訊息要等這一輪結束再傳送', 'A message with a Skill has to wait until this turn is over'],
+  ['插话', '插話', 'Mid-turn'],
+  [
+    '这条是在模型工作途中发的，已经加进对话：模型的下一次请求就会读到它。',
+    '這則是在模型工作途中傳送的，已經加進對話：模型的下一次請求就會讀到它。',
+    'Sent while the model was at work and added to the conversation: the model’s next request reads it.'
+  ],
+  ['这句话没有排上', '這句話沒有排上', 'Your message was not queued'],
+  ['{0} 你写的内容放回输入框了。', '{0} 你寫的內容放回輸入框了。', '{0} Your text is back in the message box.'],
+  // 立即发送: what waits goes to the model at once, which is cut short in what it is at.
+  ['立即发送', '立即傳送', 'Send now'],
+  [
+    '不等这一步做完，现在就交给模型：它正在想或正在写的内容会被打断，已经写出的部分留在对话里，然后它带着这些话接着做。',
+    '不等這一步做完，現在就交給模型：它正在想或正在寫的內容會被打斷，已經寫出的部分留在對話裡，然後它帶著這些話接著做。',
+    'Hand these to the model now instead of after this step: what it is thinking or writing is cut short, what it has written so far stays in the conversation, and it carries on with your messages.'
+  ],
+  [
+    '现在没法立即交给模型：它正在执行工具、在等你回答询问、正在压缩上下文，或者这个对话换了模型。这些话仍然排着。',
+    '現在沒辦法立即交給模型：它正在執行工具、在等你回答詢問、正在壓縮上下文，或者這個對話換了模型。這些話仍然排著。',
+    'These cannot go to the model right now: it is running a tool, waiting for your answer to a question, or compacting the context, or you picked another model for this conversation. They stay queued.'
+  ],
+  ['没能立即发送', '沒能立即傳送', 'Not sent right away'],
+  [
+    '模型这会儿没有在想或在写，或者这个对话换了模型。这些话仍然排着。',
+    '模型這會兒沒有在想或在寫，或者這個對話換了模型。這些話仍然排著。',
+    'The model is not thinking or writing just now, or you picked another model for this conversation. Your messages stay queued.'
+  ],
+  // What was left in a conversation the person is not in: a notice in the corner, which opens it and does no more.
+  ['有几句话还没有发出', '有幾句話還沒有傳送', 'Some messages were not sent'],
+  [
+    '{0}的工作结束了，你途中发的话还没有交给模型。打开它，可以发送或收回。',
+    '{0}的工作結束了，你途中傳送的話還沒有交給模型。開啟它，可以傳送或收回。',
+    '{0} has finished working, and what you sent meanwhile has not reached the model. Open it to send your messages or take them back.'
+  ]
 ] as const

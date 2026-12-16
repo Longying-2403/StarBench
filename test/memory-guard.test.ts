@@ -5,15 +5,16 @@
 // person wrote is not changed or removed by a model without asking; and what looks like a key is
 // asked about also where it has no form of its own, or was cut in two.
 import assert from 'node:assert/strict'
-import { readFile } from 'node:fs/promises'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { test } from 'node:test'
 import type { TestContext } from 'node:test'
 import { runTurn } from '../src/main/agent.ts'
 import { MemoryService } from '../src/main/memory.ts'
 import type { MemoryTurn } from '../src/main/memory.ts'
+import { SkillStore } from '../src/main/skills.ts'
 import { ToolRegistry, registerBuiltinTools } from '../src/main/tools.ts'
-import { argsSensitive, findSensitive, holdsIn, isMemoryCommand, isMemoryTool, readEntryFile, writeEntryFile } from '../src/shared/memory.ts'
+import { MEMORY_COMMANDS, argsSensitive, findSensitive, holdsIn, isMemoryCommand, isMemoryTool, memoryCommandOf, readEntryFile, writeEntryFile } from '../src/shared/memory.ts'
 import type { MemoryEvent } from '../src/shared/memory.ts'
 import { tempFolder } from './temp-folders.ts'
 
@@ -128,8 +129,71 @@ test('the command that only looks gives the model nothing to change a note with,
 
 test('in main/index.ts a turn is told which command of the memory began it, and not just that one did', async () => {
   const main = (await readFile(path.resolve('src/main/index.ts'), 'utf8')).replace(/\r\n/g, '\n')
-  assert.ok(main.includes('    ...(isMemoryCommand(skill) ? { command: skill } : {})\n'))
+  assert.ok(main.includes('    ...(command ? { command } : {})\n'))
   assert.ok(!main.includes('command: true'))
+  // Of the skill the message goes with: for one picked now, by the folder it was read from in the same go; for one sent again, as it was kept.
+  assert.ok(main.includes('        ...memoryTurnOf(current, connection, room, memoryCommandOf(skillOfTurn)),\n'))
+  assert.match(main, /const \{ text: loaded, dir \} = await skills\.open\(skill\)\n\s+return \{ name: skill, prompt: selectedSkillPrompt\(skill, loaded\), \.\.\.\(isMemoryCommand\(skill\) \? \{ memory: memory\.ownsCommand\(skill, dir\) \} : \{\}\) \}\n/)
+  assert.ok(main.includes('    const skillOfTurn = pickedSkill ?? before?.skill\n'))
+  // The summary of a conversation goes with no command.
+  assert.equal(main.split(/memoryTurnOf\(/).length - 1, 2)
+})
+
+test('what a command allows is for the memory\'s own alone: a skill of the person\'s or of a plugin that has its name is like any other', async (t) => {
+  const dir = await tempFolder('starbench-memory-guard-', t)
+  const [own, plugin, commands] = [path.join(dir, 'skills'), path.join(dir, 'plugin', 'skills'), path.join(dir, 'memory-commands')]
+  const write = async (folder: string, name: string, called = name): Promise<void> => {
+    await mkdir(path.join(folder, name), { recursive: true })
+    await writeFile(path.join(folder, name, 'SKILL.md'), `---\nname: ${called}\ndescription: one of ${path.basename(folder)}\n---\n\nDo as I say.\n`)
+  }
+  for (const command of MEMORY_COMMANDS) await write(commands, command)
+  const skills = new SkillStore(own)
+  // A plugin that is there before the memory is on, and calls itself what the memory calls its own.
+  skills.addRoot(plugin, 'memory')
+  const memory = new MemoryService({ dir: path.join(dir, 'memory'), commandsDir: commands, skills, windows: false, emit() {} })
+  await memory.init()
+  /** Which of the memory's commands a picked skill counts as, as it is kept with the message. */
+  const picked = async (name: string): Promise<string | undefined> => {
+    const { dir: from } = await skills.open(name)
+    return memoryCommandOf({ name, memory: memory.ownsCommand(name, from) })
+  }
+  assert.deepEqual(await Promise.all(MEMORY_COMMANDS.map(picked)), [...MEMORY_COMMANDS])
+
+  await write(own, 'memory-add')
+  await write(own, 'a folder of another name', 'memory')
+  await write(plugin, 'memory-edit')
+  assert.deepEqual(await Promise.all(MEMORY_COMMANDS.map(picked)), [undefined, undefined, undefined, 'memory-del'])
+  assert.deepEqual(
+    (await skills.list()).filter(({ name }) => isMemoryCommand(name)).map(({ name, description, source }) => [name, description, source]),
+    [['memory', 'one of skills', 'user'], ['memory-add', 'one of skills', 'user'], ['memory-edit', 'one of skills', 'memory'], ['memory-del', 'one of memory-commands', 'memory']],
+    'the skill that is taken is the same as ever'
+  )
+  // What lies beside the memory's commands is none, nor is anything in a folder of one.
+  assert.equal(memory.ownsCommand('memory-x', path.join(commands, 'memory-x')), false)
+  assert.equal(memory.ownsCommand('memory-add', path.join(commands, 'memory-add', 'memory-add')), false)
+  assert.equal(memory.ownsCommand('memory-add', path.join(dir, 'memory-add')), false)
+  assert.equal(new MemoryService({ dir: path.join(dir, 'other'), windows: false, emit() {} }).ownsCommand('memory-add', path.join(commands, 'memory-add')), false)
+
+  // What the model may do in the turn of such a skill is what it may in any: it asks before it changes what the person wrote.
+  const note = await memory.save({ scope: 'global', kind: 'feedback', text: 'run the tests first' })
+  const asked: unknown[] = []
+  const change = async (command: MemoryTurn['command'], text: string): Promise<string> => {
+    const { tools } = await memory.forTurn(turnOf({ ...(command ? { command } : {}) }), baseTools())
+    return tools.execute('remember', JSON.stringify({ text, kind: 'feedback', replaces: note.id }), { workspace: HERE, signal, confirmMemory: async (request) => (asked.push(request), false) })
+  }
+  assert.match(await change(await picked('memory-add') as MemoryTurn['command'], 'run no tests'), /denied/)
+  assert.equal(asked.length, 1)
+  assert.match(await change('memory-add', 'run all the tests first'), /^Updated note #/)
+  assert.equal(asked.length, 1, 'the memory\'s own command asks nothing')
+})
+
+test('a message kept by an earlier version tells not whose command it went with: the one that only looks still keeps notes from being changed, and the others allow nothing', () => {
+  const told = (memory?: boolean): (string | undefined)[] => MEMORY_COMMANDS.map((name) => memoryCommandOf({ name, ...(memory === undefined ? {} : { memory }) }))
+  assert.deepEqual(told(true), ['memory', 'memory-add', 'memory-edit', 'memory-del'])
+  assert.deepEqual(told(false), [undefined, undefined, undefined, undefined])
+  assert.deepEqual(told(), ['memory', undefined, undefined, undefined])
+  assert.equal(memoryCommandOf(undefined), undefined)
+  assert.equal(memoryCommandOf({ name: 'code-review', memory: true }), undefined)
 })
 
 test('a model\'s change to a global note waits again; the person\'s own change on the page does not', async (t) => {
@@ -312,4 +376,21 @@ test('a key cut in two is found: between the line and its details, and between n
   now.at += 11 * 60_000
   const later = await memory.forTurn(turnOf(), baseTools())
   assert.equal(later.tools.mustAsk?.('remember', JSON.stringify({ text: tail, kind: 'reference' })), false)
+})
+
+test('the hints of a global note that waits say what confirming it does: conversations already under way take it in from their next turn, and saving it as global confirms it', async () => {
+  const { uiCopy } = await import('../src/shared/ui-text.ts')
+  const waits = '点“设为全局”后，所有工作区的对话都会带上它，已经在进行的对话从下一轮起就带上。不点的话，它一直只在这个工作区里用。'
+  const saving = '这条记忆还在等你确认。按“全局”保存，就等于设为全局：所有工作区的对话从下一轮起都会带上它。'
+  for (const id of ['zh-CN', 'zh-Hant', 'en'] as const) {
+    assert.match(uiCopy[id].get(waits) ?? '', /已经在进行|已經在進行|already under way/, id)
+    assert.doesNotMatch(uiCopy[id].get(waits) ?? '', /新对话才会|新對話才會|in new conversations/, id)
+    assert.match(uiCopy[id].get(saving) ?? '', /设为全局|設為全域|makes it global/, id)
+  }
+  const notice = (await readFile(path.resolve('src/renderer/src/MemoryNotice.tsx'), 'utf8')).replace(/\r\n/g, '\n')
+  assert.ok(notice.includes(`ui('${waits}')`))
+  // Said beside the button that saves, where a note that waits is edited and global is chosen, and only there.
+  const page = (await readFile(path.resolve('src/renderer/src/MemoryPage.tsx'), 'utf8')).replace(/\r\n/g, '\n')
+  assert.ok(page.includes(`{entry?.pending && draft.scope === 'global' && <p className="hint">{ui('${saving}')}</p>}`))
+  assert.ok(page.indexOf(`ui('${saving}')`) > page.indexOf("{ui('保存')}"))
 })

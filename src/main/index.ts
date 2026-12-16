@@ -1,8 +1,10 @@
+// First, before anything that could make a request: the connections of Node's own fetch go through undici from npm (G6).
+import './net-dispatcher.ts'
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, net, protocol, shell } from 'electron'
 import { randomUUID } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import type {
   AskFirst,
   CompactionReport,
@@ -22,9 +24,11 @@ import type {
   Settings,
   SignInOptions,
   SignInResult,
+  WaitingMessage,
+  WorkOver,
   WorkspaceRemoval
 } from '../shared/types.ts'
-import { UNSENT } from '../shared/own-files.ts'
+import { AT_WORK, UNSENT, unsentWith } from '../shared/own-files.ts'
 import { PLUGIN_UI_SCHEME, parsePluginUiUrl, pluginUiType } from '../shared/plugin-ui.ts'
 import { againIndex, readAgain, takeBackTo } from '../shared/again.ts'
 import { categoryOf, cleanCategoryName } from '../shared/archive-categories.ts'
@@ -39,7 +43,8 @@ import { ABOUT } from '../shared/about.ts'
 import { buildOf } from '../shared/update.ts'
 import { DEFAULT_THEME } from '../shared/theme.ts'
 import { webPlace } from '../shared/links.ts'
-import { MEMORY_COMMANDS, isMemoryCommand } from '../shared/memory.ts'
+import { isMemoryCommand, memoryCommandOf } from '../shared/memory.ts'
+import type { MemoryCommand } from '../shared/memory.ts'
 import { isLocalAddress, isSessionIcon, notReadyText } from '../shared/types.ts'
 import { failureOf, withFailure } from '../shared/failures.ts'
 import { ui } from '../shared/ui-text.ts'
@@ -80,7 +85,9 @@ import { NewsKeeper, registerNewsIpc, usedBefore } from './news.ts'
 import type { MemoryTurn } from './memory.ts'
 import { UpdateChecker, askReleases, registerUpdateIpc } from './update-check.ts'
 import { UsageService, registerUsageIpc } from './usage.ts'
-import { guardSession, mayNavigate } from './page-guard.ts'
+import { fromPageAlone, guardSession, isFromPage, mayFrameNavigate, mayNavigate, pageLoads } from './page-guard.ts'
+import { LeftWhileDeleted, SaidEarly, WAITING_MAX, sentAt } from './interjections.ts'
+import type { Interjections } from './interjections.ts'
 import { PluginChannel } from './plugin-channel.ts'
 import { PluginManager } from './plugins.ts'
 import { SamplingRegistry, targetOf } from './sampling.ts'
@@ -373,6 +380,16 @@ interface ActiveRun {
   pending: Set<string>
   /** What the model may do in the conversation without asking. The person can change it while the run goes on; it is read before every tool call. */
   mode: PermissionMode
+  /** What the person sent into the conversation while the run was at work, and the model has not been handed (插话, interjections.ts). */
+  said: Interjections
+  /**
+   * Cuts short the request the turn has under way, so that what waits goes to the model at once
+   * (立即发送, `sayNow`). There while such a request is under way; not while a tool runs, a
+   * question waits for the person, or the conversation is compacted (`TurnOptions.asking`).
+   */
+  cut?: () => void
+  /** Whether what waits is for the model at work: not once the person has picked another one for the conversation. */
+  fits?: () => boolean
 }
 const activeRuns = new Map<string, ActiveRun>()
 const permissionResolvers = new Map<string, (decision: PermissionDecision) => void>()
@@ -384,6 +401,64 @@ const permissionResolvers = new Map<string, (decision: PermissionDecision) => vo
 function stopRun(run: ActiveRun): void {
   run.controller.abort()
   for (const id of [...run.pending]) permissionResolvers.get(id)?.('deny')
+}
+/**
+ * Whether what waits in a run can go to the model at once (立即发送): a request of the turn is
+ * under way that may be cut short, and it goes to the model the words are for.
+ */
+const canSayNow = (run: ActiveRun): boolean => run.cut !== undefined && run.fits?.() !== false
+/**
+ * Whether what is said into a run goes only once its turn is over: another model was picked for
+ * the conversation than the one at work, and the words are for that one.
+ */
+const saidLater = (run: ActiveRun): boolean => run.fits?.() === false
+/**
+ * Tells the page what waits in a conversation at work, as it stands now (`ActiveRun.said`),
+ * whether it can go at once, and whether it is for another model by now.
+ */
+function tellWaiting(id: string, run: ActiveRun): void {
+  send({ sessionId: id, event: { type: 'waiting', messages: run.said.shown(), now: canSayNow(run), later: saidLater(run) } })
+}
+/**
+ * 立即发送: what waits goes to the model now. The request the turn has under way is cut short;
+ * what had come of the reply is kept as after a stop, and the turn makes the request again with
+ * the person's words at the end (`runTurn` in agent.ts). From here on none of them is taken
+ * back (`Interjections.go`). False where that cannot be done: nothing waits, no request is
+ * under way (a tool runs, a question waits), or the words are for another model by now. They
+ * wait on then, as they did.
+ */
+function sayNow(run: ActiveRun): boolean {
+  if (!canSayNow(run) || !run.said.go()) return false
+  run.cut?.()
+  return true
+}
+/**
+ * The work of a session is over, and the session counts as at work no longer: what the person sent
+ * into it meanwhile and the model was never handed is the page's from here on, which is told how
+ * the work ended. Where that was by itself, the page sends it as any message is sent, to the model
+ * in use then; after a stop or an error it gives it back to the person. Nothing is sent from here:
+ * a message of the person's begins a turn by the page alone, where the folder and the model are
+ * looked at as for any other.
+ */
+function tellLeft(id: string, run: ActiveRun, over: WorkOver): void {
+  tellOver(id, run.said.drain(), over)
+}
+/** The sessions that are being deleted (`dropSession`), each with what was left in it meanwhile. */
+const dropping = new LeftWhileDeleted()
+/**
+ * Tells the page what was left in a session, handed to nobody: the page's from here on. Nothing
+ * of a conversation that is deleted: it is gone, with what was said into it, and the page is not
+ * to hold words, nor show a notice, for a conversation it cannot open. Of one that is being
+ * deleted it is kept back, and told only where the conversation stays after all (`dropped`).
+ */
+function tellOver(id: string, messages: WaitingMessage[], over: WorkOver): void {
+  if (messages.length === 0 || store.isDeleted(id) || dropping.keep(id, messages, over)) return
+  send({ sessionId: id, event: { type: 'waiting', messages, over } })
+}
+/** The deleting of a session is through: what was left in it meanwhile is told where the session is still there. */
+function dropped(id: string): void {
+  const left = dropping.end(id)
+  if (left) tellOver(id, left.messages, left.over)
 }
 /**
  * Sessions in which the server turned out to take no tool definitions, with the provider and
@@ -419,6 +494,8 @@ const asLearned = (sessionId: string, connection: Connection): Connection => ({
 
 /** The folder the page and its own scripts are in. */
 const PAGE_DIR = path.join(import.meta.dirname, '../renderer')
+/** The page itself, once packaged: a file. */
+const PAGE_FILE = path.join(PAGE_DIR, 'index.html')
 /** Set while developing: the page then comes from a local server and not from a file. */
 const DEV_PAGE_URL = app.isPackaged ? undefined : process.env.ELECTRON_RENDERER_URL
 
@@ -485,6 +562,15 @@ function createWindow(): void {
     // The page goes nowhere; while developing it reloads from the development server (page-guard.ts).
     if (!mayNavigate(event.url, DEV_PAGE_URL)) event.preventDefault()
   })
+  // The same where a navigation starts in any frame, the top one or one inside the page, and where
+  // a server sends a navigation on to another address: the top frame goes where it may go above,
+  // and a frame inside the page goes nowhere at all.
+  mainWindow.webContents.on('will-frame-navigate', (event) => {
+    if (!mayFrameNavigate(event.url, event.isMainFrame, DEV_PAGE_URL)) event.preventDefault()
+  })
+  mainWindow.webContents.on('will-redirect', (event) => {
+    if (!mayFrameNavigate(event.url, event.isMainFrame, DEV_PAGE_URL)) event.preventDefault()
+  })
   // Of what a browser asks permission for, or checks it has, the page gets the clipboard and
   // nothing else; Electron would grant all of it (page-guard.ts). Every other session gets the
   // same as it is made (`session-created` below).
@@ -496,9 +582,13 @@ function createWindow(): void {
     mainWindow.webContents.on('console-message', (event) => {
       if (event.level === 'error' || event.level === 'warning') console.error(`[renderer] ${event.message}`)
     })
+    // Which page this window shows is noted right where it is loaded: what only the person can
+    // say is taken from the top frame only while it shows that page (page-guard.ts, `isFromPage`).
+    pageLoads(mainWindow.webContents, DEV_PAGE_URL)
     void mainWindow.loadURL(DEV_PAGE_URL)
   } else {
-    void mainWindow.loadFile(path.join(PAGE_DIR, 'index.html'))
+    pageLoads(mainWindow.webContents, pathToFileURL(PAGE_FILE).href)
+    void mainWindow.loadFile(PAGE_FILE)
   }
 }
 
@@ -607,6 +697,30 @@ function takeStop(id: string, run: ActiveRun): void {
   if (pendingStops.delete(id)) stopRun(run)
 }
 /**
+ * What the person sent into a session whose work is on its way (插话): its turn was asked for and
+ * has not begun (`opening`). It waits here and is the run's as that begins; where no work begins
+ * after all, it is the page's, held for the person (`leftEarly`).
+ */
+const earlySaid = new SaidEarly()
+/**
+ * The session is on its way to its work no longer. What was sent into it meanwhile and no run
+ * took up was handed to nobody: it is the page's from here on, which holds it for the person.
+ * Never as after an end by itself: nothing of it goes without their word.
+ */
+function leftEarly(id: string, over: Exclude<WorkOver, 'done'>): void {
+  tellOver(id, earlySaid.left(id), over)
+}
+/**
+ * Tells the page what waits in a session: with its run, or, on its way to its work, for the run
+ * to come (`earlySaid`). Nothing can go at once before a run is there.
+ */
+function tellSaid(id: string): void {
+  const run = activeRuns.get(id)
+  if (run) return tellWaiting(id, run)
+  const early = earlySaid.peek(id)
+  if (early) send({ sessionId: id, event: { type: 'waiting', messages: early.shown(), now: false, later: false } })
+}
+/**
  * Saves the mode of a session whose work is over, where the person changed it after the work last
  * saved the session: after what that work saved, so that it is not undone by it.
  */
@@ -674,6 +788,11 @@ async function keepModel(id: string, chosen: ConversationModel): Promise<void> {
   const live = liveSessions.get(id)
   if (live) {
     apply(live.session)
+    // Words sent into a turn at work are for the model it talks to (插话): whether they still
+    // reach it has changed with the pick. The page hears of it whether or not any wait: it offers
+    // 立即发送 only while they can go at once, and the message box says where one sent now goes.
+    const run = activeRuns.get(id)
+    if (run) tellWaiting(id, run)
     live.checkpoint()
     await live.saved()
   } else if (opening.has(id)) {
@@ -1086,15 +1205,15 @@ function registerIpc(): void {
   }
 
   /** The conversation and the model a turn is for, as the memory needs to know them (memory.ts). */
-  /** `skill`: the one the person picked for the message, if any; one of the memory's commands says what the model may do to the notes. */
-  const memoryTurnOf = (session: Session, connection: Connection, room: RoomOptions, skill?: string): MemoryTurn => ({
+  /** `command`: the memory's own command the person picked for the message, if any; it says what the model may do to the notes. */
+  const memoryTurnOf = (session: Session, connection: Connection, room: RoomOptions, command?: MemoryCommand): MemoryTurn => ({
     session: session.id,
     // The notes of a workspace are those of the repository, also for a conversation in a worktree of it.
     workspace: projectFolder(session),
     provider: { id: connection.provider, ...(connection.providerName ? { name: connection.providerName } : {}), local: isLocalAddress(connection.baseURL) },
     model: connection.model,
     ...(room.window ? { window: room.window } : {}),
-    ...(isMemoryCommand(skill) ? { command: skill } : {})
+    ...(command ? { command } : {})
   })
 
   pageIpc.handle('workspace:pick', async () => {
@@ -1284,6 +1403,29 @@ function registerIpc(): void {
     await connectors.disconnect(id)
     return connectors.status()
   })
+  // What a connector may write: switched on with a second token, tried again, and switched off.
+  // Each of the three is taken from the window's own page and from nowhere else (page-guard.ts):
+  // switching it on and trying it again bring writing about, and switching it off is not to be
+  // set going from a frame inside the page either. The interface of a plugin is part of that
+  // page and is not told apart from it: a plugin is trusted code (page-guard.ts, `isFromPage`).
+  pageIpc.handle('connectors:enableWrite', fromPageAlone(() => mainWindow?.webContents, async (_e, id: unknown, token: unknown) => {
+    await connectors.enableWrite(id, token)
+    return connectors.status()
+  }))
+  pageIpc.handle('connectors:retryWrite', fromPageAlone(() => mainWindow?.webContents, async (_e, id: unknown) => {
+    await connectors.retryWrite(id)
+    return connectors.status()
+  }))
+  pageIpc.handle('connectors:disableWrite', fromPageAlone(() => mainWindow?.webContents, async (_e, id: unknown) => {
+    await connectors.disableWrite(id)
+    return connectors.status()
+  }))
+  // Whether a model may ask to merge a pull request: allowed by itself, and off until then. The
+  // person's alone as well: from the window's own page and from nowhere else.
+  pageIpc.handle('connectors:setMerge', fromPageAlone(() => mainWindow?.webContents, async (_e, id: unknown, allowed: unknown) => {
+    await connectors.setMerge(id, allowed)
+    return connectors.status()
+  }))
 
   ipcMain.handle('skills:list', () => skills.list())
   pageIpc.handle('skills:openFolder', async () => {
@@ -1446,10 +1588,17 @@ function registerIpc(): void {
    * leave it to the other, which goes as well.
    */
   const dropSession = async (id: string, leave = false): Promise<LeftTree | null> => {
-    stopSession(id)
-    const name = await store.peekSession(id, (session) => session.worktree?.name)
-    // No session has such an id.
-    return name ? oneByOne(`worktree ${name}`, () => dropInTurn(id, leave)) : dropInTurn(id, leave)
+    // What its work leaves as it is stopped is told to nobody from here on, unless the session
+    // stays after all (`tellOver`). The first that deletes it sees to that.
+    const first = dropping.begin(id)
+    try {
+      stopSession(id)
+      const name = await store.peekSession(id, (session) => session.worktree?.name)
+      // No session has such an id.
+      return await (name ? oneByOne(`worktree ${name}`, () => dropInTurn(id, leave)) : dropInTurn(id, leave))
+    } finally {
+      if (first) dropped(id)
+    }
   }
   const dropInTurn = async (id: string, leave: boolean): Promise<LeftTree | null> => {
     const left = await dropWorktree(id, leave)
@@ -1589,7 +1738,8 @@ function registerIpc(): void {
       const stays = await dropSession(id, leave)
       if (stays && !leaving.includes(stays.by.id)) left.set(stays.name, stays)
     }
-    const removed = { kind: 'removed' as const, left: [...left.values()] }
+    // The conversations deleted with it, by their ids: the page lets go of what it shows of them.
+    const removed = { kind: 'removed' as const, left: [...left.values()], ids: going.map((s) => s.id) }
     // A session that came since keeps the workspace in the list, and its folder is then still one to offer.
     if (all.some((s) => !s.archived && !going.includes(s))) return { ...removed, settings: await store.getSettings() }
     // What is archived of it stays, and says from then on which folder it ran in.
@@ -1635,24 +1785,49 @@ function registerIpc(): void {
    * Takes a message into its session and starts the turn that answers it. Resolves, with the
    * session's id, once the turn has begun; or, with nothing done, with the folder the person has
    * to say yes to first. Called by way of `beginTurn` below, which tells what `first` is.
+   *
+   * A message turned down before anything of it was saved is in no file (A30): it goes back with
+   * the mark that has the page give it back to the person, words and files (UNSENT). Drawn as a
+   * message that failed, it was gone once its conversation was read again. Not a message sent
+   * again (重新发送, 修改), which stays in its conversation, where the page shows it as kept.
    */
-  const beginTurnWith = async (first: { begun: () => void }, sessionId: string | null, workspace: string, text: string, skill?: string, extras?: unknown): Promise<Sent | AskFirst> => {
+  const beginTurnWith = (first: { begun: () => void }, sessionId: string | null, workspace: string, text: string, skill?: string, extras?: unknown): Promise<Sent | AskFirst> => {
+    const saved = { now: false }
+    return beginTurnSaving(first, saved, sessionId, workspace, text, skill, extras).catch((err: unknown) => {
+      throw saved.now ? err : turnedDown(err, extras)
+    })
+  }
+  /** Why a message was turned down, with the mark where nothing of it was saved (`beginTurnWith`). */
+  const turnedDown = (err: unknown, extras: unknown): unknown => {
+    if (typeof extras === 'object' && extras !== null && readAgain((extras as { again?: unknown }).again)) return err
+    const problem = errorForPage(err)
+    return new Error(unsentWith(problem instanceof Error ? problem.message : String(problem)))
+  }
+  /** What `beginTurnWith` does. `saved` says from when on the message is in its session. */
+  const beginTurnSaving = async (first: { begun: () => void }, saved: { now: boolean }, sessionId: string | null, workspace: string, text: string, skill?: string, extras?: unknown): Promise<Sent | AskFirst> => {
     // Before anything that can take a while. It goes to the model in use as it is sent, and a
     // conversation the person opens meanwhile can bring another one with it, of another service.
     const connection = await store.getConnection()
     if (!connection?.model) throw new Error(await notReady(connection))
-    if (sessionId && activeRuns.has(sessionId)) throw new Error(ui('This session is already running.'))
+    if (sessionId && activeRuns.has(sessionId)) throw new Error(AT_WORK + ui('This session is already running.'))
     // Whether the message goes out as a plain chat, with no tools and nothing of the app's beside
     // it (`TurnOptions.plain`): a plugin says so, for this model, and the page has no say in it.
     // Asked once, as the message is sent, and that is what the turn is.
     const plain = forModel(() => sampling.plainFor(targetOf(connection)))
+    // Loaded before anything is saved, so a skill that vanished fails the send instead of the turn.
+    // One with the name of a command of the memory's is kept with whether it is the memory's own,
+    // by the folder it was read from just now: what the command allows is for that one alone.
+    const pickedSkill = skill
+      ? await forModel(async () => {
+          const { text: loaded, dir } = await skills.open(skill)
+          return { name: skill, prompt: selectedSkillPrompt(skill, loaded), ...(isMemoryCommand(skill) ? { memory: memory.ownsCommand(skill, dir) } : {}) }
+        })
+      : undefined
     // The memory's commands are carried out with the memory's tools, and a plain chat has none: sent
     // all the same, the model would be told to keep a note it cannot keep, and might say it did.
-    if (plain && skill && (MEMORY_COMMANDS as readonly string[]).includes(skill)) {
+    if (plain && pickedSkill?.memory) {
       throw new Error(ui('This message would go out as a plain chat, which has no tools, and the memory commands need tools to read or change a note. Switch the plain chat off in the debug panel, or send the message without the command.'))
     }
-    // Loaded before anything is saved, so a skill that vanished fails the send instead of the turn.
-    const pickedSkill = skill ? await forModel(async () => ({ name: skill, prompt: selectedSkillPrompt(skill, await skills.load(skill)) })) : undefined
     // A plain chat is told of no skills. One the person picked for the message is part of what they say, and goes.
     const skillsText = plain ? undefined : await forModel(async () => skillsPrompt(await skills.list()))
     // What goes with the message arrives from the page, and is checked like everything that does.
@@ -1742,7 +1917,7 @@ function registerIpc(): void {
       if (index === 'summed-up') throw new Error(ui('这条消息已经压缩进摘要，不能再修改或重新发送。'))
       const kept = current.messages[index]
       if (kept.role !== 'user' || (!text.trim() && !kept.attachments?.length)) throw new Error(ui('There is nothing to send.'))
-      if (plain && kept.skill && (MEMORY_COMMANDS as readonly string[]).includes(kept.skill.name)) {
+      if (plain && kept.skill && isMemoryCommand(kept.skill.name) && kept.skill.memory !== false) {
         throw new Error(ui('This message would go out as a plain chat, which has no tools, and the memory commands need tools to read or change a note. Switch the plain chat off in the debug panel, or send the message without the command.'))
       }
       // Named only where it still has the name a new chat is given, its first words (as above): one
@@ -1788,10 +1963,19 @@ function registerIpc(): void {
     // Where that fails, they stay in the session's file as before.
     await keepPictures(current, store.picturesRoot()).catch((err: unknown) => console.error('[store] pictures stay in the session file:', err instanceof Error ? err.message : err))
 
-    const run: ActiveRun = { controller: new AbortController(), provider: connection.provider, pending: new Set(), mode }
+    // What the person sent into it while it was on its way waits with the turn from here on (`earlySaid`).
+    const run: ActiveRun = { controller: new AbortController(), provider: connection.provider, pending: new Set(), mode, said: earlySaid.take(current.id) }
+    // What waits is for the model this turn talks to. Another one picked for the conversation
+    // meanwhile: it is for that one, as the box says by then, and goes once this turn is over.
+    run.fits = () => {
+      const picked = current.model
+      return !picked || (picked.provider === connection.provider && picked.model === connection.model)
+    }
     activeRuns.set(current.id, run)
     takeMode(current.id, run)
     takeStop(current.id, run)
+    // Told as the run's from here on: the page hears with it whether it is for another model by now.
+    if (run.said.all().length > 0) tellWaiting(current.id, run)
     let allowed = alwaysAllowed.get(current.id)
     if (!allowed) alwaysAllowed.set(current.id, (allowed = new Set()))
 
@@ -1814,10 +1998,15 @@ function registerIpc(): void {
     // was to be changed of it meanwhile (`pendingChanges`).
     const named = takeTitle(current)
     takeChanges(current)
+    // A model picked meanwhile is among them: the turn goes to the one it began with, and what
+    // is sent into it is for the other (`run.fits`), which the page is told.
+    if (saidLater(run)) tellWaiting(current.id, run)
     checkpoint()
     // From here on the save says that the chat is in its file, whatever becomes of the turn.
     void saves.saved().finally(first.begun)
     first.begun = () => {}
+    // So is the message: what turns it down from here on came after it was saved (`beginTurnWith`).
+    saved.now = true
     if (named) void saves.saved().then(() => send({ sessionId: current.id, event: { type: 'titled', title: current.title } }))
     // Preparation, plugin events and the title request after the turn all use the original wording.
     return forModel(async () => {
@@ -1831,7 +2020,7 @@ function registerIpc(): void {
       // What the memory tells the model in this conversation, and the tools it adds: nothing of it while the memory is off for this service.
       // And nothing of it in a plain chat, where the memory is not asked at all: no note is read for the turn, and none can be written in it.
       const remembered = await memory.forRequest({
-        ...memoryTurnOf(current, connection, room, skillOfTurn?.name),
+        ...memoryTurnOf(current, connection, room, memoryCommandOf(skillOfTurn)),
         onMemoryRead: (visibility, ids) => {
           if (userMessage.memoryContext !== 'local') userMessage.memoryContext = visibility
           // Which notes they were is kept with the message: one of them can be kept to this computer later on (memory-history.ts).
@@ -1885,6 +2074,37 @@ function registerIpc(): void {
         },
         alwaysAllowed: allowed,
         permissionMode: () => run.mode,
+        // 立即发送: while a request of the turn is under way, the person can cut it short to have
+        // what waits go to the model at once (`sayNow`). The page offers that only while it can
+        // be done, so it is told whenever that changes for words that wait.
+        asking: (cut) => {
+          run.cut = cut
+          if (run.said.all().length > 0) tellWaiting(current.id, run)
+        },
+        // What the person sent meanwhile (插话): handed over between two steps, or at once where
+        // they cut a request short for it, as one message of theirs, kept with the conversation
+        // like the one the turn began with.
+        interjected: async () => {
+          // Another model was picked for the conversation meanwhile: what waits is for that one
+          // (`ActiveRun.fits`), and not for the one at work. It goes once this turn is over.
+          if (run.fits?.() === false) return undefined
+          const taken = run.said.take(Date.now())
+          if (!taken) return undefined
+          // Sent into a plain chat, it is marked plain as the message the turn began with is. What the model is sent does not change.
+          const said = plain ? { ...taken, plain: true as const } : taken
+          current.messages.push(said)
+          // Its pictures go into files of their own, as those of any message do; where that fails, they stay in the session's file.
+          await keepPictures(current, store.picturesRoot()).catch((err: unknown) => console.error('[store] pictures stay in the session file:', err instanceof Error ? err.message : err))
+          // One more message of the person's: counted as each of theirs is.
+          if (counting) {
+            current.stats = addTurn(current.stats ?? emptyStats())
+            send({ sessionId: current.id, event: { type: 'stats', stats: current.stats } })
+          }
+          tellWaiting(current.id, run)
+          // What the person said, for the plugins that listen (plugin-chat.ts), like the message a turn begins with.
+          chat.emit({ type: 'message', conversation: current.id, role: 'user', text: said.content, at: said.at ?? Date.now() })
+          return said
+        },
         emit: (event) => {
           // What ended the turn in an error is written down with the conversation (shared/failures.ts):
           // the turn saves it once more as it ends, right after it has said so. Until this was kept,
@@ -1960,6 +2180,8 @@ function registerIpc(): void {
           // The plugins that listen hear that the turn is over, and then of the messages written after it.
           chat.emit({ type: 'turn-end', conversation: current.id, reason: run.controller.signal.aborted ? 'stopped' : failed ? 'error' : 'done' })
           toldOfPluginMessages(current.id, waiting)
+          // What the person sent meanwhile and the model was never handed: the page's from here on.
+          tellLeft(current.id, run, run.controller.signal.aborted ? 'stopped' : failed ? 'error' : 'done')
           // DeepSeek's balance after what the turn cost, where something shows it or waits on it.
           void usage.turnEnded(connection.provider, counting)
         })
@@ -1987,7 +2209,7 @@ function registerIpc(): void {
 
   pageIpc.handle('agent:send', async (_e, sessionId: string | null, workspace: string, text: string, skill?: string, extras?: unknown) => {
     // One at a time: of two messages on their way at once, each would be saved without the other.
-    if (sessionId && opening.has(sessionId)) throw new Error(ui('This session is already running.'))
+    if (sessionId && opening.has(sessionId)) throw new Error(AT_WORK + ui('This session is already running.'))
     // From here until its turn has begun the session is on its way into memory: a name that
     // arrives for it meanwhile waits for it there, and is not written into a file it is being read from.
     if (sessionId) opening.add(sessionId)
@@ -1997,11 +2219,13 @@ function registerIpc(): void {
       if (sessionId) {
         opening.delete(sessionId)
         pendingModes.delete(sessionId)
-        pendingStops.delete(sessionId)
+        const stopped = pendingStops.delete(sessionId)
         settleChanges(sessionId)
         // What plugins wrote into it while it was on its way, where no turn is there to write it in:
         // its turn did not begin, or is over already (a turn writes in what came before it ended).
         if (!activeRuns.has(sessionId)) writeWaitingPluginMessages(sessionId)
+        // What the person sent into it meanwhile, where no turn took it up: theirs again, held.
+        leftEarly(sessionId, stopped ? 'stopped' : 'error')
       }
     }
   })
@@ -2016,12 +2240,16 @@ function registerIpc(): void {
     if (!session) throw new Error(ui('This session no longer exists.'))
     return forModel(async () => {
       // No tool runs while a conversation is compacted, so its mode has nothing to say here; it is kept as the session has it.
-      const run: ActiveRun = { controller: new AbortController(), provider: connection.provider, pending: new Set(), mode: session.permissionMode ?? DEFAULT_PERMISSION_MODE }
+      const run: ActiveRun = { controller: new AbortController(), provider: connection.provider, pending: new Set(), mode: session.permissionMode ?? DEFAULT_PERMISSION_MODE, said: earlySaid.take(id) }
       activeRuns.set(id, run)
       takeMode(id, run)
       takeStop(id, run)
+      if (run.said.all().length > 0) tellWaiting(id, run)
       // Each save goes into the queue of the session's file as it is made, as in a turn (session-queue.ts).
       const saves = saver((text) => own.checkpoint(id, session.title, store.saveSessionText(id, text)))
+      // How it ended, for what the person sent meanwhile: by itself only once it is through, and
+      // not where the summary that was called for could not be made.
+      let over: WorkOver = 'error'
       try {
         const counting = await store.countsStats()
         const checkpoint = (): void => {
@@ -2091,6 +2319,7 @@ function registerIpc(): void {
           requestPermission: async () => 'deny'
         })
         await saves.saved()
+        if (!report.problem) over = 'done'
         return report
       } finally {
         // What plugins wrote into the conversation meanwhile goes in after the summary, saved after what
@@ -2108,6 +2337,10 @@ function registerIpc(): void {
         else if (waiting.length > 0) {
           putPluginMessages(id, waiting).catch((err: unknown) => console.error('[chat] what plugins wrote was not kept:', err instanceof Error ? err.message : err))
         }
+        // What the person sent meanwhile: no step of a turn was there to take it up. The page's from
+        // here on. A compaction that failed is no end of its own accord, as a turn that failed is none:
+        // nothing goes by itself after it.
+        tellLeft(id, run, run.controller.signal.aborted ? 'stopped' : over)
       }
     })
   }
@@ -2121,10 +2354,12 @@ function registerIpc(): void {
     } finally {
       opening.delete(id)
       pendingModes.delete(id)
-      pendingStops.delete(id)
+      const stopped = pendingStops.delete(id)
       settleChanges(id)
       // What plugins wrote into it while it was on its way, where the compaction did not begin.
       writeWaitingPluginMessages(id)
+      // What the person sent into it meanwhile, where the compaction did not begin: theirs again, held.
+      leftEarly(id, stopped ? 'stopped' : 'error')
     }
   })
 
@@ -2153,9 +2388,55 @@ function registerIpc(): void {
     undone: recordUndo
   })
 
+  // 插话: a message of the person's for a conversation that is at work (interjections.ts). It waits
+  // with the run, which takes it up between two steps. From the app's own page alone, like the
+  // answer to a question about a tool call (page-guard.ts): what stands in a conversation as the
+  // person's is what they sent. It answers no such question, and changes nothing a run may do.
+  pageIpc.handle('agent:interject', fromPageAlone(() => mainWindow?.webContents, (_e, sessionId: unknown, text: unknown, extras?: unknown) => {
+    const id = String(sessionId ?? '')
+    // At work, or on its way to its work: its turn was asked for and has not begun, and what is
+    // said meanwhile waits for it (`earlySaid`). Otherwise nothing is taken: the page keeps it
+    // for the person, and nothing of it goes by itself.
+    if (!activeRuns.has(id) && !opening.has(id)) return { idle: true as const }
+    // What goes with the message arrives from the page, and is checked like everything that does.
+    const attachments = readAttachments(typeof extras === 'object' && extras !== null ? (extras as { attachments?: unknown }).attachments : undefined)
+    if (typeof text !== 'string' || (!text.trim() && attachments.length === 0)) throw new Error(ui('There is nothing to send.'))
+    const taken = (activeRuns.get(id)?.said ?? earlySaid.of(id)).add(text, attachments, sentAt(extras, Date.now()))
+    if (taken === 'full') throw new Error(ui('已经有 {0} 条消息在等模型了，等它看到一些再发。', WAITING_MAX))
+    if (taken === 'files') throw new Error(ui('等着的消息里已经带了不少文件，加上这条就超过 {0} 个了。等模型看到一些再发。', MAX_ATTACHMENTS))
+    tellSaid(id)
+    return { id: taken.id }
+  }))
+  // Takes one back that still waits: the person has it again, in the box. Null where the model has it by now, or is about to (立即发送).
+  pageIpc.handle('agent:withdraw', fromPageAlone(() => mainWindow?.webContents, (_e, sessionId: unknown, name: unknown) => {
+    const id = String(sessionId ?? '')
+    const said = activeRuns.get(id)?.said ?? earlySaid.peek(id)
+    const back = said && typeof name === 'string' ? said.withdraw(name) : null
+    if (back) tellSaid(id)
+    return back
+  }))
+  // 立即发送: what waits goes to the model at once, by cutting short the request it has under way
+  // (`sayNow`). From the app's own page alone, as the words themselves are: it is the person who
+  // says that the model is to leave what it is at for them. It answers no question about a tool
+  // call, runs nothing and stops no tool: where no request of the model's is under way, it does nothing.
+  pageIpc.handle('agent:now', fromPageAlone(() => mainWindow?.webContents, (_e, sessionId: unknown) => {
+    const run = activeRuns.get(String(sessionId ?? ''))
+    return run ? sayNow(run) : false
+  }))
+  // What waits in a conversation just now, whether it can go at once and whether it is for another
+  // model by now, for a page that did not follow its turn from the start. From the app's own page
+  // alone, like the rest: it reads only, but what it answers with is the person's own words.
+  pageIpc.handle('agent:waiting', fromPageAlone(() => mainWindow?.webContents, (_e, sessionId: unknown) => {
+    const id = String(sessionId ?? '')
+    const run = activeRuns.get(id)
+    return { messages: (run?.said ?? earlySaid.peek(id))?.shown() ?? [], now: run ? canSayNow(run) : false, later: run ? saidLater(run) : false }
+  }))
+
   ipcMain.handle('agent:stop', (_e, sessionId: string) => stopSession(sessionId))
 
-  ipcMain.handle('permission:respond', (_e, id: string, decision: unknown) => {
+  ipcMain.handle('permission:respond', (event, id: string, decision: unknown) => {
+    // An answer counts from the window's own page alone: from no frame inside it, and from no other contents (page-guard.ts).
+    if (!isFromPage(event, mainWindow?.webContents)) return
     // One of the three answers there are; anything else from the page answers nothing, and the question waits on.
     if (decision !== 'allow' && decision !== 'always' && decision !== 'deny') return
     permissionResolvers.get(id)?.(decision)

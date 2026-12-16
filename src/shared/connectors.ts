@@ -23,10 +23,20 @@ export interface ConnectorPlace {
   tokenPage: string
   /** Where the person's tokens are listed, to revoke one. */
   tokenSettings: string
+  /**
+   * The second connection, which the person switches on by itself: it has a token of its own, and
+   * offers the tools that write (shared/connector-writes.ts) and no others. `server` is what those
+   * tools go by, a name nobody else's tools can have (`isReservedToolName`). `address` is the one
+   * place the second token is sent to: the same service without the limit to reading. `tokenPage`
+   * fills the form in for a token that may write.
+   */
+  write: { server: string; address: string; tokenPage: string }
 }
 
 /** How many days a token lasts as `tokenPage` fills the form in. The person can change that on the page. */
 export const TOKEN_DAYS = 90
+/** The same for a token that may write: shorter, as more can be done with it. */
+export const WRITE_TOKEN_DAYS = 30
 
 export const CONNECTORS: Readonly<Record<ConnectorId, ConnectorPlace>> = {
   github: {
@@ -34,8 +44,37 @@ export const CONNECTORS: Readonly<Record<ConnectorId, ConnectorPlace>> = {
     server: 'github',
     address: 'https://api.githubcopilot.com/mcp/readonly',
     tokenPage: `https://github.com/settings/personal-access-tokens/new?name=StarBench&description=Read-only+access+for+the+StarBench+app&expires_in=${TOKEN_DAYS}&contents=read&issues=read&pull_requests=read`,
-    tokenSettings: 'https://github.com/settings/personal-access-tokens'
+    tokenSettings: 'https://github.com/settings/personal-access-tokens',
+    write: {
+      server: 'github-write',
+      address: 'https://api.githubcopilot.com/mcp/',
+      tokenPage: `https://github.com/settings/personal-access-tokens/new?name=StarBench+write&description=Write+access+for+the+StarBench+app&expires_in=${WRITE_TOKEN_DAYS}&contents=write&issues=write&pull_requests=write`
+    }
   }
+}
+
+/** What the names of the tools that write through a connector begin with (`mcp__<server>__`), in small letters. */
+const RESERVED_PREFIXES: readonly string[] = CONNECTOR_IDS.map((id) => `mcp__${CONNECTORS[id].write.server}__`.toLowerCase())
+
+/**
+ * Whether a tool's name is one that only the write connection of a connector gives. Compared
+ * without regard to capitals. No plugin registers such a name, and a server of mcp.json whose
+ * tools would get such names is not connected: so a tool of that name is the app's own, whichever
+ * was there first.
+ */
+export const isReservedToolName = (name: string): boolean => RESERVED_PREFIXES.some((prefix) => name.toLowerCase().startsWith(prefix))
+
+/** What the names of a connector's tools begin with, with either of its connections (`mcp__<server>__`), in small letters. */
+const CONNECTOR_PREFIXES: readonly string[] = CONNECTOR_IDS.flatMap((id) => [CONNECTORS[id].server, CONNECTORS[id].write.server]).map((server) => `mcp__${server}__`.toLowerCase())
+
+/**
+ * Whether a name is that of a connector's tool that merges a pull request, whether or not that tool
+ * is offered: it begins as a connector's tools do and ends in merge_pull_request. Compared without
+ * regard to capitals.
+ */
+export const isConnectorMergeName = (name: string): boolean => {
+  const lower = name.toLowerCase()
+  return lower.endsWith('merge_pull_request') && CONNECTOR_PREFIXES.some((prefix) => lower.startsWith(prefix))
 }
 
 /** Why a token is not taken. */
@@ -77,6 +116,31 @@ export interface ConnectorStatus {
   tools: string[]
   /** Once connected: a guess at the tokens its tools take in every request. */
   toolTokens?: number
+  /** How it stands with what it may write. */
+  write: ConnectorWriteStatus
+}
+
+/** How it stands with the write connection of a connector. No token is in it, sealed or not. */
+export interface ConnectorWriteStatus {
+  /**
+   * `none`: no token for writing is kept. `waiting`: one is kept, and as the connection for reading
+   * is not there, this one is not either. `error`: one is kept and it is not connected; `error` says why.
+   */
+  state: 'none' | 'waiting' | 'connecting' | 'connected' | 'error'
+  error?: string
+  /**
+   * With `error`: the person switched writing off, and the token for it could not be deleted here.
+   * Nothing is connected with it while the app runs, and nothing is offered but switching it off
+   * once more: no other press brings writing back.
+   */
+  closed?: true
+  /** The names of its tools as the model sees them. */
+  tools: string[]
+  toolTokens?: number
+  /** Whether the person allowed merging pull requests as well, which is asked by itself. Not there where they did not. */
+  merge?: true
+  /** Where merging was taken back and that could not be written down: what the person is told of it. The tool that merges is not offered then. */
+  mergeNote?: string
 }
 
 export interface ConnectorsState {

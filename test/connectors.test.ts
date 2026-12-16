@@ -202,7 +202,9 @@ const keptIn = async (file: string): Promise<Record<string, Record<string, unkno
 const turns = async (): Promise<void> => {
   for (let i = 0; i < 5; i++) await new Promise<void>((resolve) => setImmediate(resolve))
 }
-const NONE = [{ id: 'github', state: 'none', tools: [] }]
+/** How it stands with writing where it was never switched on. */
+const NO_WRITE = { state: 'none', tools: [] }
+const NONE = [{ id: 'github', state: 'none', tools: [], write: NO_WRITE }]
 /** Until `done` holds, asked again every few milliseconds, for a while at most: what is waited for is said, not how long it takes. */
 async function until(done: () => boolean, what: string): Promise<void> {
   for (let i = 0; !done(); i++) {
@@ -576,7 +578,7 @@ test('a call: what the tool answers goes to the model without the token, and a 4
   t.after(() => setInterfaceLanguage('zh-CN'))
   assert.match(forInterface(() => connectors.status()).connectors[0].error ?? '', /^GitHub did not accept this token \(401\)/)
   setInterfaceLanguage('zh-Hant')
-  assert.match(forInterface(() => connectors.status()).connectors[0].error ?? '', /^GitHub 沒有接受這個權杖（401）/)
+  assert.match(forInterface(() => connectors.status()).connectors[0].error ?? '', /^GitHub 沒有接受這個令牌（401）/)
 
   // The person asks for it again: it is tried once.
   await connectors.retry('github')
@@ -694,7 +696,7 @@ test('switching off keeps the token and takes the tools back; disconnecting dele
   assert.equal(grants.get('chat-1')?.size, 2)
 
   await connectors.setEnabled('github', false)
-  assert.deepEqual(connectors.status().connectors, [{ id: 'github', state: 'disabled', account: 'octocat', tools: [] }])
+  assert.deepEqual(connectors.status().connectors, [{ id: 'github', state: 'disabled', account: 'octocat', tools: [], write: NO_WRITE }])
   assert.deepEqual(offered(tools), [])
   assert.deepEqual(await keptIn(file), { github: { token: sealed, disabled: true, account: 'octocat' } })
   assert.deepEqual([...(grants.get('chat-1') ?? [])], ['bash'], 'what was allowed of its tools is gone')
@@ -788,7 +790,7 @@ test('a new token that does not connect leaves the kept one kept; one that conne
   const kept = await keptIn(file)
   assert.equal(await box.open(String(kept.github.token)), OTHER)
   assert.equal(kept.github.account, 'hubot')
-  assert.deepEqual(connectors.status().connectors[0], { id: 'github', state: 'connected', account: 'hubot', tools: offered(tools), toolTokens: connectors.status().connectors[0].toolTokens })
+  assert.deepEqual(connectors.status().connectors[0], { id: 'github', state: 'connected', account: 'hubot', tools: offered(tools), toolTokens: connectors.status().connectors[0].toolTokens, write: NO_WRITE })
   assert.equal(service.asked.at(-1)?.authorization, `Bearer ${OTHER}`)
   assert.equal(await call(tools, 'mcp__github__echo_auth'), 'you sent Bearer [token] and ')
 })
@@ -814,7 +816,7 @@ test('the texts say in each language what the code does: the modes, where the to
   const MODES = '在“每次询问”和“工作区内修改”模式下，每次调用连接器的工具前都会先问你；在确认框里选了“本次会话不再询问”的那个工具，在那个对话里不再问，重启应用后恢复。在“完全权限”模式下直接执行，不再询问；在“仅可查看”模式下不执行。'
   const KEPT = '只收细粒度令牌（fine-grained token，以 github_pat_ 开头）。令牌只保存在这台电脑上，用系统凭据加密；只发给 {0}，页面上不再显示，也不会发给模型。换电脑或换 Windows 账户后需要重新连接。'
   const END = '断开 {0}？这里保存的令牌会删掉，模型不再有它的工具。{0} 那边的令牌还在：请到 {0} 的令牌设置里撤销它。'
-  const SENT = '模型读到的内容（包括私人仓库里的）会发给这个对话所用的模型服务；用本地模型时留在这台电脑上。'
+  const SENT = '模型读到的内容（包括私人仓库里的）会发给这个对话所用的模型服务；用本机或局域网里的模型时，会发到运行这个模型的机器：这台电脑，或者局域网里的另一台。'
   const OTHERS = '仓库、Issue 和 Pull Request 里的文字可能是别人写的，里面可能夹着让模型去做别的事的话；在“完全权限”模式下，模型照着做之前不会先问你。'
   const MCP_HINT =
     'MCP 服务器给模型提供现成的工具。配置使用通用的 mcpServers 格式，可以直接粘贴其他应用里的配置。在“每次询问”和“工作区内修改”模式下，每次调用 MCP 工具前都会先问你；在确认框里选了“本次会话不再询问”的那个工具，在那个对话里不再问，重启应用后恢复。在“完全权限”模式下直接执行，不再询问；在“仅可查看”模式下不执行。环境变量和请求头里的值会用系统凭据加密后保存在本机的 mcp.json 里，换电脑或换 Windows 账户后需要重新填写。'
@@ -849,23 +851,27 @@ test("the app gives the connectors no other address, the page keeps no token, an
   const from = main.indexOf('\nconst connectors = new Connectors({\n')
   assert.ok(from > 0)
   const made = main.slice(from, main.indexOf('\n})\n', from))
-  assert.ok(!made.includes('addresses'), 'only tests name another address')
+  assert.doesNotMatch(made, /addresses/i, 'only tests name another address, for reading or for writing')
   assert.match(made, /secrets: \{ seal: store\.sealSecret, open: store\.openSecret \}/)
-  for (const channel of ['state', 'connect', 'retry', 'setEnabled', 'disconnect']) assert.ok(main.includes(`  pageIpc.handle('connectors:${channel}', `), channel)
+  for (const channel of ['state', 'connect', 'retry', 'setEnabled', 'disconnect', 'enableWrite', 'retryWrite', 'disableWrite', 'setMerge']) {
+    assert.ok(main.includes(`  pageIpc.handle('connectors:${channel}', `), channel)
+  }
   assert.doesNotMatch(main, /ipcMain\.handle\('connectors:/)
-  assert.equal(main.split("'connectors:").length - 1, 5)
+  assert.equal(main.split("'connectors:").length - 1, 9)
 
   const panel = await read('src/renderer/src/ConnectorsPanel.tsx')
   assert.match(panel, /type="password"/)
   assert.match(panel, /autoComplete="off"/)
-  // Out of the box before it is sent.
+  // Out of the box before it is sent: in the form for the token that reads, and in the one for the token that writes.
   const cleared = panel.indexOf("setToken('')")
   assert.ok(cleared > 0 && cleared < panel.indexOf('onSubmit(token)'))
+  assert.equal(panel.split('type="password"').length - 1, 2)
+  assert.equal(panel.split("        setToken('')\n        onSubmit(token)\n").length - 1, 2)
   assert.doesNotMatch(panel, /clipboard|localStorage|sessionStorage|console\./i)
   // The tab says what text that others wrote may ask of the model.
   assert.ok(panel.includes("{ui('仓库、Issue 和 Pull Request 里的文字可能是别人写的，里面可能夹着让模型去做别的事的话；在“完全权限”模式下，模型照着做之前不会先问你。')}"))
-  // The two ways out of the app are those of shared/connectors.ts, opened as links.
-  assert.deepEqual([...panel.matchAll(/href=\{([^}]+)\}/g)].map((found) => found[1]).sort(), ['place.tokenPage', 'place.tokenSettings'])
+  // The three ways out of the app are those of shared/connectors.ts, opened as links.
+  assert.deepEqual([...panel.matchAll(/href=\{([^}]+)\}/g)].map((found) => found[1]).sort(), ['place.tokenPage', 'place.tokenSettings', 'place.write.tokenPage'])
   assert.doesNotMatch(panel, /window\.open|openExternal/)
 
   // The connection of one of the app's own servers is made with its fetch and nothing else: no headers, no second transport.

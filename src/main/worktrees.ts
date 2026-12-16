@@ -852,6 +852,18 @@ interface Place {
   commit: string | null
 }
 
+/** Where the main folder is (`Worktrees.standing`): the commit it is at, and the git branch it is on by its whole name, or `HEAD` on none. */
+interface Standing {
+  commit: string
+  branch: string
+}
+
+/**
+ * Whether a git branch told by its whole name is the one that was told by its short one
+ * (`targetOf`): that leaves out `refs/heads/`, or only `refs/` where a tag has the same name.
+ */
+const isNamed = (branch: string, short: string): boolean => branch === `refs/heads/${short}` || branch === `refs/${short}`
+
 /** Nor where the file has another name as well: one file, which is also the file of whoever has the other name. */
 function notToldByNames(file: string): Explained {
   return new Explained(
@@ -1398,6 +1410,27 @@ export class Worktrees {
   private async targetOf(main: GitAt, signal?: AbortSignal): Promise<string | null> {
     const named = await main.run(['symbolic-ref', '--quiet', '--short', 'HEAD'], { signal })
     return named.code === 0 ? named.stdout.trim() || null : null
+  }
+
+  /**
+   * Where the main folder is: the commit it is at, and the git branch it is on by its whole name
+   * (`HEAD` on none). Asked of git with one command, so that nothing comes between the two.
+   */
+  private async standing(main: GitAt, signal?: AbortSignal): Promise<Standing> {
+    const [commit, branch] = (await main.read(['rev-parse', 'HEAD^{commit}', '--symbolic-full-name', 'HEAD'], { signal })).split(/\r?\n/)
+    return { commit, branch: branch ?? '' }
+  }
+
+  /**
+   * Whether the main folder is where it was when a merge, or its undoing, was begun. Asked last,
+   * with nothing but the start of git between it and the one command that writes. What comes
+   * before that takes a while in a large repository, and another program beside the app, such as
+   * an editor, can switch the main folder to another git branch meanwhile, which git would move
+   * then, or commit there.
+   */
+  private async stillStands(main: GitAt, stood: Standing, signal?: AbortSignal): Promise<boolean> {
+    const now = await this.standing(main, signal)
+    return now.commit === stood.commit && now.branch === stood.branch
   }
 
   /** Check every component in the actual tree or index. A directory in the checkout commit can be absent
@@ -2042,9 +2075,12 @@ export class Worktrees {
    * the commits that only the worktree has. So nothing is committed or merged where the person
    * has moved it to another branch, or to no branch at commits that are not all its own
    * (`elsewhere`). With `shown`, the commit its state was shown at, nor where it is at another by
-   * now (`moved`). It is looked at again once what was changed is committed: that commit has to lie
-   * on top of the one looked at, as has a merge that brings the main folder's commits in. The merge
-   * into the main folder is made by the commit found then, not by a name.
+   * now (`moved`). With `onto`, the git branch of the main folder that was shown with it (null for
+   * none), nor where the main folder is on another by now; and nothing is merged where it is
+   * switched to another at any time until git is asked to merge (`mainMoved`). The worktree is
+   * looked at again once what was changed is committed: that commit has to lie on top of the one
+   * looked at, as has a merge that brings the main folder's commits in. The merge into the main
+   * folder is made by the commit found then, not by a name.
    *
    * Git cannot delete or write a file that another program has open. Where it only could not
    * delete one, it warns, leaves the file, and makes the merge. Where it could not write one, it
@@ -2053,7 +2089,7 @@ export class Worktrees {
    * and those that are not as they should be are told with the outcome. Nothing is done to them
    * here.
    */
-  merge(info: WorktreeInfo, message: string, signal?: AbortSignal, shown?: string): Promise<MergeOutcome> {
+  merge(info: WorktreeInfo, message: string, signal?: AbortSignal, shown?: string, onto?: string | null): Promise<MergeOutcome> {
     /** What was done in the worktree on the way, for a stop that is heard after it. */
     const done: StepsDone = { commit: null, files: 0, updated: null }
     return this.queued<MergeOutcome>(info.repo, async () => {
@@ -2066,6 +2102,9 @@ export class Worktrees {
       const elsewhere = await this.elsewhere(info, main, before, signal)
       if (elsewhere) return elsewhere
       if (shown !== undefined && before.commit !== shown) return { kind: 'moved' }
+      // Looked at before anything is committed, which can take a while as well: the merge is into that branch, or into none.
+      const asked = await this.standing(main, signal)
+      if (onto !== undefined && !(onto === null ? asked.branch === 'HEAD' : isNamed(asked.branch, onto))) return { kind: 'mainMoved' }
       const pending = await this.commitNow(info, message, signal)
       done.commit = pending.commit
       done.files = pending.files
@@ -2085,7 +2124,9 @@ export class Worktrees {
       const target = await this.targetOf(main, signal)
       if (!target) return { kind: 'detached' }
       if (await this.busy(info.repo)) return { kind: 'busy' }
-      const head = await main.read(['rev-parse', '--verify', 'HEAD^{commit}'], { signal })
+      const stood = await this.standing(main, signal)
+      if (stood.branch !== asked.branch || !isNamed(stood.branch, target)) return { kind: 'mainMoved' }
+      const head = stood.commit
       let tip: string = after.commit
       const within = async (older: string, newer: string): Promise<boolean> => (await main.run(['merge-base', '--is-ancestor', older, newer], { signal })).code === 0
       if (await within(tip, head)) return { kind: 'nothing' }
@@ -2136,6 +2177,7 @@ export class Worktrees {
       // they are looked at again once git was asked to make it.
       const touched = await this.touchedBy(main, head, tip, signal)
       const was = await this.notAsCommitted(main, touched.all, signal)
+      if (!(await this.stillStands(main, stood, signal))) return { kind: 'mainMoved' }
       const moved = await main.run(['merge', '--ff-only', '--no-stat', '--no-overwrite-ignore', tip], { signal, toTheEnd: true, timeoutMs: LONG_MS })
       // What git keeps, it names before it writes anything: nothing was touched then.
       const kept = moved.code === 0 ? [] : keptFromMerge(moved.stderr)
@@ -2189,7 +2231,8 @@ export class Worktrees {
    * Takes a merge back: the main folder goes back to the commit it was at before. Only while it
    * is still where the merge left it: at that commit, and on the git branch that took the merge.
    * On another branch that stands at the same commit, the step back would move that branch and
-   * leave the merge where it is. What is changed in the main folder and not committed stays, and
+   * leave the merge where it is. That is looked at first, and once more just before git is asked
+   * to go back (`stillStands`). What is changed in the main folder and not committed stays, and
    * stops the step where it is in the way. So does what git ignores there, which git would write
    * over, or delete. The worktree keeps its commits.
    *
@@ -2203,7 +2246,8 @@ export class Worktrees {
     return this.queued(repo, async () => {
       const main = this.git.at(repo, repo)
       if ((await this.targetOf(main, signal)) !== merged.target) return { kind: 'moved' }
-      if ((await main.read(['rev-parse', '--verify', 'HEAD^{commit}'], { signal })) !== merged.after) return { kind: 'moved' }
+      const stood = await this.standing(main, signal)
+      if (stood.commit !== merged.after || !isNamed(stood.branch, merged.target)) return { kind: 'moved' }
       // For this, git takes a file for changed as soon as it was written anew, whatever is in it, unless
       // it has looked at it before. It ends with 1 where one has changed: that stops it below where it
       // is in the way. Where there is no index, it makes none.
@@ -2219,6 +2263,7 @@ export class Worktrees {
       // they are looked at again once git was asked to go back.
       const touched = await this.touchedBy(main, merged.after, merged.before, signal)
       const was = await this.notAsCommitted(main, touched.all, signal)
+      if (!(await this.stillStands(main, stood, signal))) return { kind: 'moved' }
       // The one command here that writes. A stop keeps it from being started, and does not end it: half of the step back
       // would be left in the main folder. Nothing after it is given the stop to hear.
       const back = await main.run(['reset', '--keep', merged.before], { signal, toTheEnd: true, timeoutMs: LONG_MS })

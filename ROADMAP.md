@@ -10,12 +10,10 @@ StarBench 接下来打算做什么，先做哪些。
 
 这里只写方向，不写日期。顺序可能会变，有的最后也可能不做。做好并发布的功能会从这里拿掉，写进[更新日志](CHANGELOG.md)。
 
-最后更新：2026-12-14
+最后更新：2026-12-17
 
 ### 正在做
 
-- **模型工作时也能发消息。** 现在要等这一轮结束，或者先按停止，才能发下一条。以后随时可以发：消息先排队，模型做完手上这一步就会收到；等不了的话，也可以立即发给它。
-- **GitHub 连接器可以写入。** 现在只能读。以后模型还能建 Issue、留言、在单独的 git 分支上改文件、提 Pull Request。写入默认关闭，合并 Pull Request 还要另外开启；每一次写入都先问你。
 - **Windows 代码签名。** 现有的版本都还没有签名，所以第一次运行时 Windows 会提醒，见 README 的[打包成独立应用](README.md#打包成独立应用)。
 
 ### 接下来
@@ -51,12 +49,10 @@ What StarBench plans to do next, and what comes first.
 
 This page gives direction, not dates. The order may change, and some items may never be built. Once a feature is finished and released, it moves from here to the [changelog](CHANGELOG.md#english).
 
-Last updated: 2026-12-14
+Last updated: 2026-12-17
 
 ### In progress
 
-- **Messages while the model is working.** Today you have to wait for the turn to end, or stop it, before you can send the next message. You will be able to send one at any time. It is queued and reaches the model once the current step is done. If it cannot wait, you can have it sent right away.
-- **Writing through the GitHub connector.** The connector is read-only today. The model will also be able to open issues, comment, change files on a separate Git branch, and open pull requests. Writing is off by default, and merging pull requests has to be turned on separately. StarBench asks you before every write.
 - **Code signing for Windows.** No version is signed so far, so Windows shows a warning on first launch. See [Packaging a standalone app](README.en.md#packaging-a-standalone-app) in the README.
 
 ### Next

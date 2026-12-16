@@ -4,6 +4,7 @@ import { ABOUT } from '../../shared/about.ts'
 import type { Again } from '../../shared/again.ts'
 import type { Attachment, ImageAttachment, TextAttachment } from '../../shared/attachments.ts'
 import { keptModel, modelNotResumed, modelToResume } from '../../shared/conversation-model.ts'
+import { isReservedToolName } from '../../shared/connectors.ts'
 import { folderKey, workspaceName } from '../../shared/folders.ts'
 import { hasHidden } from '../../shared/hidden-chars.ts'
 import { DEFAULT_PERMISSION_MODE, VIEW_ONLY_RESULT, runsOnItsOwnPart } from '../../shared/permissions.ts'
@@ -26,6 +27,7 @@ import type {
   SessionSummary,
   Settings,
   ToolCall,
+  WaitingMessage,
   WorkspaceRemoval
 } from '../../shared/types.ts'
 import { DEFAULT_UI_LANGUAGE } from '../../shared/ui-language.ts'
@@ -33,22 +35,26 @@ import { selectUiLanguage, ui } from '../../shared/ui-text.ts'
 import { AnswerText, problemWith } from './AnswerText.tsx'
 import { AttachmentRow } from './Attachments.tsx'
 import { AttachmentViewer } from './AttachmentViewer.tsx'
+import { backWhy } from './box-back.ts'
 import { Composer } from './Composer.tsx'
 import type { Returned } from './Composer.tsx'
 import { FolderMenu } from './FolderMenu.tsx'
 import { ChevronRightIcon, FolderIcon, PromptIcon, StarIcon, WarningIcon } from './icons.tsx'
-import { UNSENT, reasonAfter } from '../../shared/own-files.ts'
+import { AT_WORK, UNSENT, reasonAfter } from '../../shared/own-files.ts'
 import { whenExact, whenText } from '../../shared/when.ts'
 import { answerOf, hasAnswer, itemsFromSession, lastSummaryAt, turnEnds } from './items.ts'
 import { groupSummary, grouped, opensByItself, runKind, toolRuns } from './tool-groups.ts'
 import type { Item } from './items.ts'
+import { leftGoes, saidTogether } from '../../shared/interject.ts'
 import { LongMessage } from './LongMessage.tsx'
 import { AskAgain, EditMessage, ReplyActions, SentActions } from './MessageActions.tsx'
 import { ChatTitle } from './ChatTitle.tsx'
 import { MEMORY_DENIED_LABEL, MEMORY_TOOL_LABELS, MemoryNotice, MemorySensitiveBar, isSensitiveMemoryCall, memoryCallSummary } from './MemoryNotice.tsx'
 import { MemoryPage } from './MemoryPage.tsx'
 import type { MemoryScope } from '../../shared/memory.ts'
+import { filesShown } from '../../shared/connector-writes.ts'
 import { Notice } from './Notice.tsx'
+import { WriteAskHead } from './WriteAsk.tsx'
 import { PluginPanel, PluginRow, useAnnouncePlace } from './PluginUi.tsx'
 import { PluginsPage } from './PluginsPage.tsx'
 import { PromptDialog } from './PromptDialog.tsx'
@@ -71,7 +77,7 @@ import { folderTrusted, useTrustCount } from './trust-count.ts'
 import { TurnRail } from './TurnRail.tsx'
 import { useUncaught } from './Uncaught.tsx'
 import { uiNodes, useUiLanguage } from './ui-nodes.tsx'
-import { EMPTY_VIEW, draftKey, unseenIds, viewsReducer, workingIds } from './views.ts'
+import { EMPTY_VIEW, draftKey, goingOf, unseenIds, viewsReducer, workingIds } from './views.ts'
 import { SettingsUnread, sayFailure, useFirstSettings, useOwnFileNotices } from './OwnFiles.tsx'
 import { errorText, isWindows, useNow } from './util.ts'
 import { leftNotice, notAllowedText, suggestWorktreeName, uncheckedWords, worktreeOfFolder } from '../../shared/worktree.ts'
@@ -156,16 +162,27 @@ function noArgs(text: string): boolean {
  * What is shown of a call's arguments: each by its name, the value as written or as JSON; with
  * none to name, the raw text, so that what cannot be read is still seen as it is. A call that was
  * given none has neither.
+ * `files`: for a write through a connector, the files of a list are shown each by itself, the
+ * path and then what the file is to say as text, so that it is read line by line and not as one
+ * line of JSON (shared/connector-writes.ts, `filesShown`). A list of any other form stays as JSON.
  */
-function shownArgs(call: ToolCall): { entries: [string, string][]; raw: string | null } {
+function shownArgs(call: ToolCall, files = false): { entries: [string, string][]; raw: string | null } {
   const entries = Object.entries(parseArgs(call))
   if (entries.length === 0) return { entries: [], raw: noArgs(call.arguments) ? null : call.arguments }
-  return { entries: entries.map(([key, value]): [string, string] => [key, typeof value === 'string' ? value : JSON.stringify(value, null, 2)]), raw: null }
+  return {
+    entries: entries.flatMap(([key, value]): [string, string][] => {
+      if (typeof value === 'string') return [[key, value]]
+      const each = files && key === 'files' ? filesShown(value) : null
+      if (each) return each.flatMap((file, at): [string, string][] => [[`files[${at}].path`, file.path], [`files[${at}].content`, file.content]])
+      return [[key, JSON.stringify(value, null, 2)]]
+    }),
+    raw: null
+  }
 }
 
 /** Whether what is shown of a call holds a character that would not show (shared/hidden-chars.ts). */
-function hidesCharacters(call: ToolCall): boolean {
-  const { entries, raw } = shownArgs(call)
+function hidesCharacters(call: ToolCall, files = false): boolean {
+  const { entries, raw } = shownArgs(call, files)
   return [raw ?? '', ...entries.flat()].some(hasHidden)
 }
 
@@ -181,8 +198,8 @@ function runsOnItsOwnTarget(call: ToolCall, workspace: string): string | null {
   return typeof target === 'string' ? runsOnItsOwnPart(workspace, target) : null
 }
 
-function ToolDetails({ call }: { call: ToolCall }) {
-  const { entries, raw } = shownArgs(call)
+function ToolDetails({ call, files = false }: { call: ToolCall; files?: boolean }) {
+  const { entries, raw } = shownArgs(call, files)
   if (raw !== null) {
     return (
       <pre className="code">
@@ -249,7 +266,9 @@ function ToolCard({ item, faded }: { item: Extract<Item, { kind: 'tool' }>; fade
       {item.output !== undefined && (
         <div className="arg">
           <div className="arg-name">{ui('结果')}</div>
-          <pre className="code">{item.output}</pre>
+          {/* What came of a write through a connector can say back what a model wrote and what a
+              server answered: shown with every character that would not show marked where it is. */}
+          <pre className="code">{isReservedToolName(item.call.name) ? <Shown text={item.output} /> : item.output}</pre>
           {item.cleared && <div className="hint">{ui('为了给上下文腾出空间，这个结果已经不再发给模型；模型需要时会重新读取或执行。')}</div>}
         </div>
       )}
@@ -473,6 +492,7 @@ function MessageTime({
   now,
   sent,
   plain,
+  interjected,
   written,
   done,
   faded,
@@ -485,6 +505,8 @@ function MessageTime({
   sent?: boolean
   /** The message went out as a plain chat, which is said in front of its time. */
   plain?: boolean
+  /** The person sent it while the conversation was at work (插话), which is said in front of its time. */
+  interjected?: boolean
   /** Under a message a plugin wrote into the conversation, which was written then, not sent or finished. */
   written?: boolean
   /** Where a turn ended, under the last thing of it: the row reaches up to that, for its button. */
@@ -502,6 +524,11 @@ function MessageTime({
       {plain && (
         <span className="badge msg-plain" data-tip={ui('这条消息是以纯对话发出的：没有给模型任何工具，也没有带 StarBench 的提示词、Skills 列表和记忆。')}>
           {ui('纯对话')}
+        </span>
+      )}
+      {interjected && (
+        <span className="badge msg-plain" data-tip={ui('这条是在模型工作途中发的，已经加进对话：模型的下一次请求就会读到它。')}>
+          {ui('插话')}
         </span>
       )}
       {at !== undefined && <span data-tip={`${sent ? ui('发送于') : written ? ui('写入于') : ui('完成于')} ${whenExact(at)}`}>{whenText(at, now)}</span>}
@@ -644,6 +671,7 @@ function Transcript({
             now={now}
             sent
             plain={item.plain}
+            interjected={item.interjected}
             faded={faded}
             actions={
               <SentActions
@@ -777,14 +805,42 @@ function Transcript({
 
 function PermissionBar({
   call,
+  earlier,
   workspace,
   onDecide
 }: {
   call: PermissionCall
+  /** What the conversation holds so far: the card for a write through a connector looks there for the same write. */
+  earlier: readonly Item[]
   /** The folder of the conversation that asks: where its files are, and where a command runs. */
   workspace: string
   onDecide: (decision: PermissionDecision) => void
 }) {
+  // A write through a connector is asked about in its own way (WriteAsk.tsx): where it goes and what
+  // it does stand above the arguments, and there is no answer that stands for the calls after it.
+  // Drawn for a question the main process marked as one, whatever the tool is called.
+  if (call.write) {
+    return (
+      <div className="permission permission-write" role="alertdialog" aria-label={ui('权限确认')}>
+        <WriteAskHead call={call} mark={call.write} earlier={earlier.flatMap((item) => (item.kind === 'tool' ? [{ name: item.call.name, arguments: item.call.arguments, output: item.output }] : []))} />
+        {hidesCharacters(call, true) && (
+          <Notice role="alert">{ui('这次调用里有看不见的字符，已用红框标出。显示出来的内容可能和实际执行的不一样，看清楚再决定。')}</Notice>
+        )}
+        {/* The arguments as they are sent; of a list of files, each file by itself, to be read as text. */}
+        <div className="permission-body">
+          <ToolDetails call={call} files />
+        </div>
+        <div className="permission-actions">
+          <button className="btn btn-primary" onClick={() => onDecide('allow')}>
+            {ui('允许')}
+          </button>
+          <button className="btn" onClick={() => onDecide('deny')}>
+            {ui('拒绝')}
+          </button>
+        </div>
+      </div>
+    )
+  }
   // A note that looks sensitive is asked about in the memory's own words (MemoryNotice.tsx).
   if (isSensitiveMemoryCall(call)) return <MemorySensitiveBar call={call} onDecide={onDecide} />
   const label = TOOL_LABELS[call.name] ?? MEMORY_TOOL_LABELS[call.name]
@@ -886,8 +942,18 @@ export function App() {
   const choices = useRef(0)
   /** How often the person said yes to a folder: what was turned down before is asked again then. */
   const trustCount = useTrustCount()
-  /** The last message that was not sent after all, for the message box to take back. */
-  const [returned, setReturned] = useState<Returned | null>(null)
+  /**
+   * The messages that go back into the message box and are not in it yet, oldest first: one that
+   * was not sent after all, one taken back while it waited, what was left when the work ended.
+   * A list, and each is added to it: two can come back in the same moment (two are taken back,
+   * or one comes back as another is turned down), and one place for the last of them lost the
+   * first. The box takes them in (`returnedTaken`).
+   */
+  const [returned, setReturnedAll] = useState<readonly Returned[]>([])
+  /** Gives a message back to the person, in the box: after those on their way there, never in place of one. */
+  const setReturned = useCallback((message: Returned): void => setReturnedAll((now) => [...now, message]), [])
+  /** The box holds these now. By what they are, not by how many: others can have come back since. */
+  const returnedTaken = useCallback((taken: readonly Returned[]): void => setReturnedAll((now) => now.filter((one) => !taken.includes(one))), [])
   /**
    * The worktree the conversation on the page works in (shared/worktree.ts), and how it stands
    * against the main folder: asked for when the conversation is opened, when a turn of it ends,
@@ -925,12 +991,24 @@ export function App() {
   const drafts = useRef(0)
   /** Which view is on show: that of the session on the page, or of the chat that has no id yet. */
   const pageKey = sessionId ?? draft
-  const { items, running, compacting, betweenTurns, stats } = views[pageKey] ?? EMPTY_VIEW
+  const { items, running, compacting, betweenTurns, stats, waiting, canSayNow, saidLater, left } = views[pageKey] ?? EMPTY_VIEW
   /** Both again for what runs later than this drawing of the page: an answer of the main process, an event. */
   const pageKeyRef = useRef(pageKey)
   pageKeyRef.current = pageKey
   const viewsRef = useRef(views)
   viewsRef.current = views
+  /** Which page of the app is in front, for what hears of a conversation outside a drawing of the page. */
+  const pageRef = useRef(page)
+  pageRef.current = page
+  /**
+   * The conversations a message of this page is on its way to, by the key each had as it was sent:
+   * known at once, where `running` is only what was last drawn (`send`).
+   */
+  const sending = useRef(new Set<string>())
+  /** Counts the messages the page itself keeps, for names of their own (`interject`). */
+  const keptCount = useRef(0)
+  /** The names of what the page took of what was left: taken once, whatever is drawn just then (`takeLeft`). */
+  const takenLeft = useRef(new Set<string>())
   /** Says in the conversation on show that something went wrong. */
   const complain = (message: string): void => dispatchViews({ type: 'event', key: pageKeyRef.current, event: { type: 'error', message }, onPage: true })
   /** The modes set here for conversations that are at work: their files hold them only once the turn is over. */
@@ -1108,7 +1186,7 @@ export function App() {
       if (event.type === 'error' && event.hint === 'chatgpt-sign-in') void api.getSettings().then(setSettings)
       // Every conversation keeps what happens in it, on show or not (views.ts). With the time, for
       // what the event finishes: the conversation says under a reply when it was done.
-      dispatchViews({ type: 'event', key: id, event, at: Date.now(), onPage })
+      dispatchViews({ type: 'event', key: id, event, at: Date.now(), onPage, ...(onPage && pageRef.current !== 'chat' ? { away: true } : {}) })
     })
   }, [refreshSessions, refreshTree])
 
@@ -1169,15 +1247,19 @@ export function App() {
     }
   }, [activeProviderId, model, ready, saves])
 
-  useEffect(keepEndInView, [items, permission, keepEndInView])
+  // What waits above the message box takes its room from the conversation, and so does what was
+  // left unsent: the end is brought back into view as they come, grow and go, and not only with
+  // the next piece of the reply, which a model that runs a tool does not send for a while.
+  useEffect(keepEndInView, [items, permission, waiting, left, keepEndInView])
 
   /**
    * Lets go of the conversation on show as another takes its place. One that is at work is kept:
-   * it goes on being followed, and shows as it stands by then when it is gone back to.
+   * it goes on being followed, and shows as it stands by then when it is gone back to. What the
+   * person sent into it and was handed to nobody stays with it too (插话): it is in no file.
    */
   const leave = (next: string): void => {
     const from = pageKeyRef.current
-    if (from !== next && !viewsRef.current[from]?.running) dispatchViews({ type: 'dropped', key: from })
+    if (from !== next && !viewsRef.current[from]?.running) dispatchViews({ type: 'dropped', key: from, keep: 'left' })
   }
 
   /**
@@ -1255,6 +1337,16 @@ export function App() {
     else {
       const atWork = held?.running ?? sessions.find((s) => s.id === id)?.running === true
       dispatchViews({ type: 'opened', id, items: itemsFromSession(session), stats: session.stats ?? null, running: atWork })
+      // What the person sent into it meanwhile and still waits (插话) is in no file: the main process
+      // says, and whether another model was picked for it than the one at work.
+      if (atWork) {
+        void api.waiting(id).then(
+          ({ messages, now, later }) => {
+            if ((messages.length > 0 || later) && viewsRef.current[id]?.running) dispatchViews({ type: 'event', key: id, event: { type: 'waiting', messages, now, later }, onPage: sessionRef.current === id })
+          },
+          () => {}
+        )
+      }
     }
   }
 
@@ -1293,6 +1385,42 @@ export function App() {
       toasts.dismissKey(`permission:${id}`)
     }
   }, [prompts, sessionId, page, sessions])
+
+  /**
+   * What the person sent into a conversation at work and was handed to nobody (插话) is shown
+   * above the message box of that conversation only (Waiting.tsx). Where the person is elsewhere
+   * when the work ends, a notice in the corner names the conversation, staying until it is
+   * opened or nothing is left there. It opens the conversation and does no more: whether those
+   * words are sent or taken back is said there, by the person.
+   */
+  const toldLeft = useRef(new Map<string, string | undefined>())
+  const heldLeft = Object.entries(views)
+    .filter(([, view]) => view.left?.how === 'held')
+    .map(([id]) => id)
+    .join('\n')
+  useEffect(() => {
+    const onShow = page === 'chat' ? sessionId : null
+    const kept = new Map<string, string | undefined>()
+    for (const id of heldLeft ? heldLeft.split('\n') : []) if (id !== onShow) kept.set(id, sessions.find((s) => s.id === id)?.title)
+    for (const [id, title] of kept) {
+      // Told already, by the name it has: nothing new to say. A name learnt since is said anew in its place.
+      if (toldLeft.current.has(id) && toldLeft.current.get(id) === title) continue
+      toldLeft.current.set(id, title)
+      notify(() => ({
+        kind: 'info',
+        sticky: true,
+        key: `left:${id}`,
+        title: ui('有几句话还没有发出'),
+        text: ui('{0}的工作结束了，你途中发的话还没有交给模型。打开它，可以发送或收回。', title ? ui('「{0}」', title) : ui('另一个对话')),
+        actions: [{ label: ui('打开对话'), run: () => (id === sessionRef.current ? setPage('chat') : void openSessionRef.current(id)) }]
+      }))
+    }
+    for (const id of [...toldLeft.current.keys()]) {
+      if (kept.has(id)) continue
+      toldLeft.current.delete(id)
+      toasts.dismissKey(`left:${id}`)
+    }
+  }, [heldLeft, sessionId, page, sessions])
 
   /**
    * Whether the person said a model may read a folder, as far as its path tells. Where it leads now
@@ -1569,6 +1697,9 @@ export function App() {
         }
       }
       if (sessionId ? ids.includes(sessionId) : same(workspace)) newChat()
+      // What the page shows of the conversations deleted with it goes too, as where one is deleted by
+      // itself: what was left unsent in one, and with that the notice that names it (`toldLeft`).
+      for (const id of done.ids) dispatchViews({ type: 'dropped', key: id })
     } finally {
       refreshSessions()
     }
@@ -1638,21 +1769,63 @@ export function App() {
   }
 
   /**
+   * Sends what was left, at a press: into the turn where the conversation is at work again, and as
+   * any message otherwise. As one message, unless it holds more files than one carries
+   * (`leftGoes`): then as much as goes now, and the rest stays left. What does not go after all is
+   * left again.
+   */
+  const sendLeft = (): void => sendThese(leftNow())
+  /** What goes by itself as the work ended (below), and only that (`goingOf`): what is held beside it waits for a press. */
+  const sendGoing = (): void => sendThese(goingNow())
+  const sendThese = (left: readonly WaitingMessage[]): void => {
+    // Taken out of its view only where it can go: `send` does nothing without a folder.
+    if (!workspace) return
+    const goes = leftGoes(left, running)
+    if (goes.send) {
+      const { text, attachments } = takeLeft(goes.send)
+      void send(text, undefined, attachments, undefined, goes.send)
+    }
+    if (goes.say) {
+      const { text, attachments } = takeLeft(goes.say)
+      if (!interject(text, attachments, goes.say)) leaveAgain(pageKey, goes.say)
+    }
+  }
+  // Where the work ended by itself while the person was looking at the conversation, what was
+  // left goes at once, as they meant it to: to the model in use, which is this conversation's, by
+  // the same way as any message (the folder is looked at, the model has to be ready). Once the
+  // page has heard the turn end, and only then and there: after a stop or an error, or with the
+  // person elsewhere, nothing goes by itself (views.ts). Where it cannot go just now (no folder,
+  // another page of the app in front), it is held from here on, and does not go by itself later,
+  // when they have long stopped expecting it. Before the page is painted (a layout effect): what
+  // goes is never drawn among what is left, where it would show for a frame and be gone.
+  useLayoutEffect(() => {
+    if (left?.how !== 'send' || running) return
+    if (!sessionId || !workspace || page !== 'chat') {
+      dispatchViews({ type: 'left', key: pageKey, messages: [], how: 'held' })
+      return
+    }
+    sendGoing()
+  }, [left, running, sessionId, workspace, page])
+
+  /**
    * Takes back a message that was not sent: it is gone from the conversation and back in the
    * message box, which is the same one for all of them. Left under its conversation, it would be
    * lost: a conversation is read from its file again, and a new chat cannot be gone back to.
    * Says whether that conversation is still on show. A person who is in another one by now (a
    * notice in the corner can take them there) is told, and `why` it was not sent. So are they
-   * where nothing else shows them why (`tell`).
+   * where nothing else shows them why (`tell`). What had been left in the conversation and was to
+   * go as that message (`wasLeft`) is left there again: the box may hold files of its own by now,
+   * and has no room for more than one message carries.
    */
-  const takeBack = (key: string, at: number, message: Returned, why: string, tell = false): boolean => {
+  const takeBack = (key: string, at: number, message: Returned, why: string, tell = false, working = false, wasLeft?: WaitingMessage[]): boolean => {
     const onPage = pageKeyRef.current === key
-    dispatchViews({ type: 'unsent', key, at })
-    setReturned(message)
+    dispatchViews({ type: 'unsent', key, at, ...(working ? { working: true } : {}) })
+    if (wasLeft) leaveAgain(key, wasLeft)
+    else setReturned(message)
     if (!onPage || tell) notify(() => ({
       kind: 'warning',
       title: ui('刚才的消息没有发送'),
-      text: why ? ui('{0}你写的内容放回输入框了。', why) : ui('你写的内容放回输入框了。')
+      text: wasLeft ? stillLeft(why, onPage) : backWhy(why)
     }))
     return onPage
   }
@@ -1662,17 +1835,120 @@ export function App() {
    * did not go: the page had taken the conversation back to that message, and the file, which the
    * main process changes only once the message goes, still holds all of it.
    */
-  const showAsKept = async (id: string): Promise<void> => {
+  const showAsKept = async (id: string, working = false): Promise<void> => {
     const kept = await api.loadSession(id).catch(() => null)
-    if (kept) dispatchViews({ type: 'opened', id, items: itemsFromSession(kept), stats: kept.stats ?? null, running: false })
+    if (kept) dispatchViews({ type: 'opened', id, items: itemsFromSession(kept), stats: kept.stats ?? null, running: working })
   }
 
-  /** `again`: the message is one of the conversation's, sent once more as `text` (MessageActions.tsx, shared/again.ts). */
-  const send = async (text: string, skill: string | undefined, attachments: Attachment[], again?: Again): Promise<void> => {
+  /**
+   * 插话: sends a message into the conversation on show while it is at work. It waits in the main
+   * process, which hands it to the model once that has finished the step it is at (Waiting.tsx).
+   * False where there is nothing to send into yet: a new chat whose first message is on its way.
+   * `wasLeft`: it is what was left there before (`sendLeft`), and where it is not taken it is left again.
+   */
+  const interject = (text: string, attachments: Attachment[], wasLeft?: WaitingMessage[]): boolean => {
+    if (!sessionId) return false
+    const key = sessionId
+    api.interject(key, text, { ...(attachments.length ? { attachments } : {}), ...(wasLeft ? { at: wasLeft[0].at } : {}) }).then(
+      (taken) => {
+        // Not at work, as the main process found it: the turn ended a moment ago, by itself or by
+        // a stop or an error, which is not known here. The page keeps the words, held: the person
+        // says what becomes of them, and nothing begins a turn by itself after a stop.
+        if ('idle' in taken) {
+          if (wasLeft) return leaveAgain(key, wasLeft)
+          const kept = { id: `page-${Date.now()}-${++keptCount.current}`, text, ...(attachments.length ? { attachments } : {}), at: Date.now() }
+          dispatchViews({ type: 'left', key, messages: [kept], how: 'held' })
+        }
+      },
+      (err: unknown) => {
+        const onPage = pageKeyRef.current === key
+        if (wasLeft) leaveAgain(key, wasLeft)
+        else setReturned({ text, attachments })
+        notify(() => ({ kind: 'error', title: ui('这句话没有排上'), text: wasLeft ? stillLeft(errorText(err), onPage) : ui('{0} 你写的内容放回输入框了。', errorText(err)) }))
+      }
+    )
+    return true
+  }
+  /** Takes back a message that still waits: it is in the box again. One the model has by now stays where it is. */
+  const withdraw = (id: string): void => {
+    if (!sessionId) return
+    api.withdraw(sessionId, id).then(
+      (back) => {
+        if (back) setReturned({ text: back.text, attachments: back.attachments ?? [] })
+      },
+      () => {}
+    )
+  }
+  /**
+   * 立即发送: what waits goes to the model at once. The main process cuts short the request the
+   * model is at and makes it again with these words at the end; what the model had written by
+   * then stays in the conversation (Waiting.tsx). Where that cannot be done just now they wait
+   * on, and the person is told, since the button they pressed did nothing.
+   */
+  const sayNow = (): void => {
+    if (!sessionId) return
+    const told = (): void => {
+      notify(() => ({ kind: 'warning', title: ui('没能立即发送'), text: ui('模型这会儿没有在想或在写，或者这个对话换了模型。这些话仍然排着。') }))
+    }
+    api.sayNow(sessionId).then((went) => {
+      if (!went) told()
+    }, told)
+  }
+  /**
+   * What is left of the conversation on show: as it was last drawn, less what was taken since.
+   * Asked for twice before the page is drawn again (it goes by itself, and the person presses a
+   * button of it), it goes once.
+   */
+  const leftNow = (): WaitingMessage[] => (viewsRef.current[pageKeyRef.current]?.left?.messages ?? []).filter((message) => !takenLeft.current.has(message.id))
+  /** What of that goes by itself (`goingOf`), less what was taken since. */
+  const goingNow = (): WaitingMessage[] => {
+    const left = viewsRef.current[pageKeyRef.current]?.left
+    return left ? goingOf(left).filter((message) => !takenLeft.current.has(message.id)) : []
+  }
+  /** Takes these of what is left (`leftNow`) out of the view, as they go in one message. */
+  const takeLeft = (kept: readonly WaitingMessage[]): { text: string; attachments: Attachment[] } => {
+    for (const message of kept) takenLeft.current.add(message.id)
+    // By name, and no more than was seen here: one left a moment later stays in its view.
+    dispatchViews({ type: 'left_gone', key: pageKeyRef.current, ids: kept.map((message) => message.id) })
+    return saidTogether(kept)
+  }
+  /**
+   * Puts back what was taken of what was left (`takeLeft`) and did not go after all: it is left
+   * where it was, whole and in its place, and the person says what becomes of it. Never into the
+   * box, whose files it may not fit beside, and never nowhere: it is in no file.
+   */
+  const leaveAgain = (key: string, messages: WaitingMessage[]): void => {
+    for (const message of messages) takenLeft.current.delete(message.id)
+    dispatchViews({ type: 'left', key, messages, how: 'held' })
+  }
+  /** What is said of that: where it is, and why it did not go. */
+  const stillLeft = (why: string, onPage: boolean): string => (onPage ? ui('这些话还留在输入框上面。{0}', why) : ui('这些话还留在那个对话里。{0}', why))
+  /** Gives what was left back to the person, in the box: the message of this name, or all of it. */
+  const backLeft = (id?: string): void => {
+    const kept = leftNow().filter((message) => id === undefined || message.id === id)
+    if (kept.length > 0) setReturned(takeLeft(kept))
+  }
+  /**
+   * `again`: the message is one of the conversation's, sent once more as `text` (MessageActions.tsx,
+   * shared/again.ts). `wasLeft`: it is what was left in the conversation (`sendLeft`), and where it
+   * does not go, whatever the reason, it is left there again.
+   */
+  const send = async (text: string, skill: string | undefined, attachments: Attachment[], again?: Again, wasLeft?: WaitingMessage[]): Promise<void> => {
     // Of the conversation on show: others may be at work at the same time.
     if (running || !workspace) return
     if (again && !sessionId) return
     const message: Returned = { text, skill, attachments }
+    // One message at a time is on its way to a conversation, and that is known here at once:
+    // `running` is the page as it was last drawn, and two can be sent before it is drawn again
+    // (what was left goes by itself, and the person presses Enter in the same moment). The main
+    // process turns the second down. It is said into the turn that is about to begin instead,
+    // where it waits like any other (插话); with a skill, or in a chat that has no id yet, the
+    // person has it back in the box.
+    if (sending.current.has(pageKey)) {
+      if (again) return
+      if (skill || !interject(text, attachments, wasLeft)) setReturned(message)
+      return
+    }
     // A new chat that is to work in a worktree, where git may not be run any more: without one it
     // would work in the main folder, so the person is asked first, and has the message back.
     if (!sessionId && tree.on && repo?.kind === 'main' && !repo.allowed) {
@@ -1688,11 +1964,12 @@ export function App() {
     const sentAt = Date.now()
     // Sent again, the conversation shows itself taken back to that message, as it will be kept.
     if (again) dispatchViews({ type: 'cut', key, turn: again.turn })
+    sending.current.add(key)
     dispatchViews({ type: 'user', key, text, skill, attachments, at: sentAt })
-    /** Not sent after all: the person has it back in the box, and a conversation that was taken back is shown whole again. */
-    const back = (why: string, tell = false): boolean => {
-      const onPage = takeBack(key, sentAt, message, why, tell)
-      if (again && sessionId) void showAsKept(sessionId)
+    /** Not sent after all: the person has it back in the box, and a conversation that was taken back is shown whole again. `working`: because it is at work already. */
+    const back = (why: string, tell = false, working = false): boolean => {
+      const onPage = takeBack(key, sentAt, message, why, tell, working, wasLeft)
+      if (again && sessionId) void showAsKept(sessionId, working)
       return onPage
     }
     const sentMode = mode
@@ -1773,10 +2050,21 @@ export function App() {
       refreshSessions()
     } catch (err) {
       const why = errorText(err)
-      // Its conversation could not be read, so it is in none: they have it back.
+      // Its conversation could not be read, or the main process turned it down before anything of it
+      // was saved (A30): it is in no file, so they have it back, and why is said in the corner. Drawn
+      // as a message that failed, it was gone once the conversation was read again.
       const unsent = reasonAfter(why, UNSENT)
       if (unsent !== undefined) {
         back(unsent, true)
+        // A sign-in that turned out to be over is the usual reason: the page goes by it from here on.
+        void api.getSettings().then(setSettings)
+        return
+      }
+      // The conversation is at work already, as the main process says: a turn of it the page had
+      // not heard of. They have the message back, and the conversation counts as at work here from
+      // now on, as it is: taken for idle, everything sent next would be turned down the same way.
+      if (reasonAfter(why, AT_WORK) !== undefined) {
+        back(ui('这个对话正在工作。'), true, true)
         return
       }
       // Sent again, nothing of the conversation was changed: it shows whole again, and why the message did not go is said in the corner.
@@ -1786,9 +2074,18 @@ export function App() {
         void api.getSettings().then(setSettings)
         return
       }
+      // What was left there is in no file, and no turn has begun with it: it is left again, and why is said in the corner.
+      if (wasLeft) {
+        back(why, true)
+        void api.getSettings().then(setSettings)
+        return
+      }
+      // Turned down after it was saved, as its turn began: it is in its conversation, and why is said under it.
       dispatchViews({ type: 'failed', key, message: why })
-      // A sign-in that turned out to be over is the usual reason; the page then says so by the message box.
       void api.getSettings().then(setSettings)
+    } finally {
+      // Sent or not, it is on its way no longer: the page has been drawn at work since, or the message is back.
+      sending.current.delete(key)
     }
   }
 
@@ -1818,8 +2115,8 @@ export function App() {
     const id = sessionId
     setMerging(true)
     try {
-      // With the commit the worktree is shown at: what comes over is what the person has before them.
-      const outcome = await worktreesApi.merge(id, treeState?.at ?? null)
+      // With the commit the worktree is shown at, and the git branch the button names: what comes over, and where to, is what the person has before them.
+      const outcome = await worktreesApi.merge(id, treeState?.at ?? null, treeState?.target ?? null)
       if (mergeNotice(outcome)) notify(() => mergeNotice(outcome)!)
     } catch (err) {
       notify(() => ({ kind: 'error', title: ui('没有合并'), text: errorText(err) }))
@@ -2117,7 +2414,7 @@ export function App() {
             </>
           )}
 
-          {permission && <PermissionBar call={permission.call} workspace={workspace} onDecide={decide} />}
+          {permission && <PermissionBar call={permission.call} earlier={items} workspace={workspace} onDecide={decide} />}
           {/* A note a model kept, changed or removed in this conversation: told where a question would be asked, for a while. */}
           <MemoryNotice
             sessionId={sessionId}
@@ -2174,6 +2471,7 @@ export function App() {
                 settings={settings}
                 modelInfo={modelInfo}
                 mode={mode}
+                conversation={sessionId ?? ''}
                 onModeChange={changeMode}
                 onEffortChange={changeEffort}
                 onFastChange={changeFast}
@@ -2181,8 +2479,24 @@ export function App() {
                 onSelectModel={selectModel}
                 onOpenSettings={() => setPage('settings')}
                 returned={returned}
+                onReturnedTaken={returnedTaken}
+                waiting={waiting}
+                canSayNow={canSayNow}
+                saidLater={saidLater}
+                left={left}
                 onSend={(text, skill, attachments) => void send(text, skill, attachments)}
-                onStop={() => sessionId && void api.stop(sessionId)}
+                onInterject={interject}
+                onWithdraw={withdraw}
+                onSayNow={sayNow}
+                onSendLeft={sendLeft}
+                onBackLeft={backLeft}
+                onStop={() => {
+                  // Noted here as it is pressed: the stop can reach the main process a moment after the
+                  // work ended by itself, where it stops nothing, and what was left must not go by
+                  // itself after a press of 停止 (views.ts).
+                  dispatchViews({ type: 'stop', key: pageKey })
+                  if (sessionId) void api.stop(sessionId)
+                }}
               />
             </div>
             {/* Under the box, in the middle: what the conversation has cost, once there is a reply to count. */}

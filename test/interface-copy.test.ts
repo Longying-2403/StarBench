@@ -255,7 +255,7 @@ test('English sentences and colon labels leave a space before the next fragment'
       check(text)
       assert.ok(text.endsWith('.\n' + raw))
     }
-    for (const hint of ['', ui('标着"设为全局"的先只用在这个工作区，点了才进入所有工作区。')]) check(ui('新写入和改过的从下一个对话起进入清单，删掉的从下一轮起不再发给模型。{0}', hint))
+    for (const hint of ['', ui('标着“设为全局”的先只用在这个工作区，点了才进入所有工作区。')]) check(ui('新写入和改过的从下一个对话起进入清单，删掉的从下一轮起不再发给模型。{0}', hint))
     for (const why of ['', raw]) {
       const suffix = why ? '\n' + why : ''
       assert.ok(notRead('settings', why).endsWith('Its contents are intact.' + suffix))
@@ -330,7 +330,7 @@ test('English sentences and colon labels leave a space before the next fragment'
       assert.ok(uncheckedWords(entry, [name], 1).text.startsWith(ui('这个工作区里有 {0} 个会话在 worktree 里进行（{1}）', 1, named)))
       const left = leftNotice([name, 'B'].map(name => ({ name, by: { id: 'id', title: 'Title' } })))
       assert.equal(left.title, ui('worktree{0}还留着', named + '「B」'))
-      assert.ok(ui('可以添加多个模型服务，各用各的 API Key，也可以用 ChatGPT 套餐登录，或者连接自己电脑上运行的本地模型。用哪个模型，在输入框右下角点模型名切换。').includes('本地模型'))
+      assert.ok(ui('可以添加多个模型服务，各用各的 API Key，也可以用 ChatGPT 套餐登录，或者连接本机或局域网里运行的本地模型。用哪个模型，在输入框右下角点模型名切换。').includes('本地模型'))
     }
     selectUiLanguage('en')
   })
@@ -371,11 +371,11 @@ test('the provider form and transcript compaction mark render in each interface 
   ] as const
   const text = {
     'zh-CN': {
-      hint: '使用系统凭据加密后保存在本机，不会写入项目文件。没有 API Key？点"返回"，可以改用 ChatGPT 套餐登录。',
+      hint: '使用系统凭据加密后保存在本机，不会写入项目文件。没有 API Key？点“返回”，可以改用 ChatGPT 套餐登录。',
       saved: '8.2K → 约 2.8K token'
     },
     'zh-Hant': {
-      hint: '使用系統認證資訊加密後儲存在本機，不會寫入專案檔案。沒有 API Key？點"返回"，可以改用 ChatGPT 方案登入。',
+      hint: '使用系統認證資訊加密後儲存在本機，不會寫入專案檔案。沒有 API Key？點「返回」，可以改用 ChatGPT 方案登入。',
       saved: '8.2K → 約 2.8K token'
     },
     en: {

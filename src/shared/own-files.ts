@@ -76,9 +76,22 @@ export const NOT_LISTED = "对话暂时读不到，读到后会自动列出来�
 /** What comes before why a message did not go into its conversation. The page gives the message back then. */
 export const UNSENT = "消息没有发送。"
 
-/** These two IPC prefixes are fixed, even when the explanation following one is localized. */
-export const reasonAfter = (message: string, prefix: typeof UNSENT | typeof NOT_SAVED): string | undefined =>
+/**
+ * What comes before why a message did not go where its conversation is at work already: a turn of
+ * it had begun, or was about to, that the page had not heard of. The page gives the message back
+ * and takes the conversation for at work from then on, as it is.
+ */
+export const AT_WORK = "对话正在工作。"
+
+/** These IPC prefixes are fixed, even when the explanation following one is localized. */
+export const reasonAfter = (message: string, prefix: typeof UNSENT | typeof NOT_SAVED | typeof AT_WORK): string | undefined =>
   message.startsWith(prefix) ? message.slice(prefix.length) : undefined
+
+/**
+ * Why a message was turned down before anything of it was saved, with the mark that has the page
+ * give it back to the person (A30). One that has a mark of its own keeps that one.
+ */
+export const unsentWith = (why: string): string => ([UNSENT, AT_WORK, NOT_SAVED].some((mark) => why.startsWith(mark)) ? why : UNSENT + why)
 
 /** Said of one whose file is broken. It is left as it is. */
 export const SESSION_BROKEN = "这个对话的文件坏了，读不出里面的内容。文件没有改动，还在应用数据文件夹的 sessions 里。"

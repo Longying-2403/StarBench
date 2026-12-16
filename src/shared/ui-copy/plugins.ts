@@ -53,8 +53,8 @@ export const plugins = [
   ],
   ['打开插件文件夹', '開啟外掛程式資料夾', 'Open plugins folder'],
   [
-    '还没有插件。把插件文件夹放进插件目录，然后点"刷新"。修改插件的文件后点它的"重新加载"。',
-    '還沒有外掛程式。把外掛程式資料夾放進外掛程式目錄，然後點"重新整理"。修改外掛程式的檔案後點它的"重新載入"。',
+    '还没有插件。把插件文件夹放进插件目录，然后点“刷新”。修改插件的文件后点它的“重新加载”。',
+    '還沒有外掛程式。把外掛程式資料夾放進外掛程式目錄，然後點「重新整理」。修改外掛程式的檔案後點它的「重新載入」。',
     'No plugins yet. Place a plugin folder in the plugins directory, then select “Refresh”. After editing its files, select “Reload” on that plugin.'
   ],
   ['随应用一起安装的插件', '隨應用程式一起安裝的外掛程式', 'Plugins installed with the app'],
@@ -208,6 +208,17 @@ export const plugins = [
     'The format is shared with other apps. Encrypted values appear as {0}: leave it to keep the value, or type a new one, or use the edit button on its row in the list.'
   ],
   ['<已加密>', '<已加密>', '<encrypted>'],
+  [
+    '写作 {0} 的值写法不对，所以没有显示：值要是一段带引号的文字。换成真正的值才能保存；想看原来写了什么，用别的编辑器打开 mcp.json。',
+    '寫作 {0} 的值寫法不對，所以沒有顯示：值要是一段帶引號的文字。換成真正的值才能儲存；想看原來寫了什麼，用別的編輯器開啟 mcp.json。',
+    'A value that appears as {0} is not written the way mcp.json takes it, so it is not shown: a value has to be text in quotes. Replace it with the real value to save. To see what was written, open mcp.json in another editor.'
+  ],
+  ['<已隐藏>', '<已隱藏>', '<hidden>'],
+  [
+    '“{0}”还写着 {1}，没有保存。请换成真正的值，要写成一段带引号的文字。',
+    '「{0}」還寫著 {1}，沒有儲存。請換成真正的值，要寫成一段帶引號的文字。',
+    '“{0}” still says {1}, so nothing was saved. Replace it with the real value, as text in quotes.'
+  ],
   ['搜索 MCP 服务器或工具', '搜尋 MCP 伺服器或工具', 'Search MCP servers or tools'],
   ['服务器', '伺服器', 'Servers'],
   ['还没有 MCP 服务器。点右上的“添加”开始。', '還沒有 MCP 伺服器。點右上的「新增」開始。', 'No MCP servers yet. Use “Add” at the upper right to start.'],
@@ -290,6 +301,6 @@ export const plugins = [
     '「{0}」寫著 {1}：這是「直接編輯 mcp.json」裡代替值的預留位置，不是真正的值。請換成真正的值。',
     '“{0}” says {1}: that is the placeholder for a value in “Edit mcp.json directly”, not the value itself. Put the real value in its place.'
   ],
-  ['参数不加密，会照原样写进 mcp.json：token 之类请放进环境变量。', '參數不加密，會照原樣寫進 mcp.json：token 之類請放進環境變數。', 'Arguments are not encrypted and are written to mcp.json as they are: put tokens in environment variables.'],
-  ['网址不加密，会照原样写进 mcp.json：token 之类请放进请求头。', '網址不加密，會照原樣寫進 mcp.json：token 之類請放進請求標頭。', 'The URL is not encrypted and is written to mcp.json as it is: put tokens in request headers.']
+  ['参数不加密，会照原样写进 mcp.json：令牌之类请放进环境变量。', '參數不加密，會照原樣寫進 mcp.json：令牌之類請放進環境變數。', 'Arguments are not encrypted and are written to mcp.json as they are: put tokens in environment variables.'],
+  ['网址不加密，会照原样写进 mcp.json：令牌之类请放进请求头。', '網址不加密，會照原樣寫進 mcp.json：令牌之類請放進請求標頭。', 'The URL is not encrypted and is written to mcp.json as it is: put tokens in request headers.']
 ] as const

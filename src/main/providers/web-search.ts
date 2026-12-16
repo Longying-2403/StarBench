@@ -283,7 +283,8 @@ export function geminiGrounding(metadata: unknown, id: string): WebActivity | nu
  */
 export function geminiEarlierSearch(messages: readonly ChatMessage[], found: WebActivity): WebActivity | undefined {
   const searches = new Map<string, WebActivity>()
-  for (const message of messages.slice(messages.findLastIndex((m) => m.role === 'user') + 1)) {
+  // The turn began with the last message the person sent to begin one: what they sent while it was at work (插话) is in the middle of it.
+  for (const message of messages.slice(messages.findLastIndex((m) => m.role === 'user' && !m.interjected) + 1)) {
     if (message.role !== 'assistant') continue
     for (const activity of message.web ?? []) {
       if (activity.kind !== 'search') continue

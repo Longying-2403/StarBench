@@ -2,8 +2,10 @@
 // and what can come of it. It is asked each time that mode is chosen; the other modes are chosen at
 // once (ModeMenu.tsx). The no has the keyboard, Escape is a no, and so is a press beside the
 // question. What it says is what the code does: the file tools stay in the working folder
-// (tools.ts), a command can go anywhere the person can, and the tools of MCP servers, connectors
-// and plugins run as any other call does in that mode (permissions.ts, `rulingFor`).
+// (tools.ts), a command can go anywhere the person can, with the accounts signed in on this computer
+// and whatever a connector allows, and the tools of MCP servers, connectors
+// and plugins run as any other call does in that mode (permissions.ts, `rulingFor`), but for the
+// tools a connector writes with, which are asked about in every mode (tools.ts, `ToolGate`).
 
 import { useEffect } from 'react'
 import { ui } from '../../shared/ui-text.ts'
@@ -48,14 +50,14 @@ export function FullAccessAsk({ onConfirm, onCancel }: { onConfirm: () => void; 
             <TerminalIcon />
             <span>
               <strong>{ui('终端命令')}</strong>
-              <span>{ui('运行任何命令，不限于工作文件夹：可以改动这台电脑上你有权限的文件、安装软件、上网')}</span>
+              <span>{ui('运行任何命令，不限于工作文件夹：可以改动这台电脑上你有权限的文件、安装软件、上网。命令用的是这台电脑上已经登录的账号（比如 gh、git），也可能写入 GitHub、合并 Pull Request，不管连接器那边允不允许')}</span>
             </span>
           </li>
           <li>
             <PluginIcon />
             <span>
               <strong>{ui('MCP、连接器和插件')}</strong>
-              <span>{ui('直接调用 MCP 服务器、连接器和插件提供的工具')}</span>
+              <span>{ui('直接调用 MCP 服务器、连接器和插件提供的工具。StarBench 内置的 GitHub 连接器的写入工具除外：那些每次都会先问你；别的 MCP 服务器和插件就算能写 GitHub，也直接调用')}</span>
             </span>
           </li>
         </ul>

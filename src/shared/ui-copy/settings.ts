@@ -189,8 +189,8 @@ export const settings = [
     'Only you can select this Skill. The model cannot invoke it on its own'
   ],
   [
-    '这里写的内容每条消息都会发给"{0}"的模型。它跟着模型服务走：换用别的服务时，用的是那个服务自己的提示词。',
-    '這裡寫的內容每條訊息都會傳送給"{0}"的模型。它跟著模型服務走：換用別的服務時，用的是那個服務自己的提示詞。',
+    '这里写的内容每条消息都会发给“{0}”的模型。它跟着模型服务走：换用别的服务时，用的是那个服务自己的提示词。',
+    '這裡寫的內容每條訊息都會傳送給「{0}」的模型。它跟著模型服務走：換用別的服務時，用的是那個服務自己的提示詞。',
     'The text here is sent with every message to models from “{0}”. Each model service has its own prompt. Switching services also switches prompts.'
   ],
   ['自定义系统提示', '自訂系統提示', 'Custom system prompt'],
@@ -275,8 +275,8 @@ export const settings = [
     'Encrypted with your system credentials and saved on this computer, outside project files.'
   ],
   [
-    '没有 API Key？点"返回"，可以改用 ChatGPT 套餐登录。',
-    '沒有 API Key？點"返回"，可以改用 ChatGPT 方案登入。',
+    '没有 API Key？点“返回”，可以改用 ChatGPT 套餐登录。',
+    '沒有 API Key？點「返回」，可以改用 ChatGPT 方案登入。',
     ' No API key? Select “Back” to sign in with your ChatGPT plan instead.'
   ],
   [
@@ -318,9 +318,9 @@ export const settings = [
   ['未填 API Key', '未填 API Key', 'No API key'],
   ['未登录', '未登入', 'Not signed in'],
   [
-    '可以添加多个模型服务，各用各的 API Key，也可以用 ChatGPT 套餐登录，或者连接自己电脑上运行的本地模型。用哪个模型，在输入框右下角点模型名切换。',
-    '可以新增多個模型服務，各用各的 API Key，也可以用 ChatGPT 方案登入，或者連線自己電腦上執行的本地模型。用哪個模型，在輸入框右下角點模型名切換。',
-    'Add multiple model services with separate API keys, sign in with a ChatGPT plan, or connect a model on your own computer. Switch models at the lower right of the message box.'
+    '可以添加多个模型服务，各用各的 API Key，也可以用 ChatGPT 套餐登录，或者连接本机或局域网里运行的本地模型。用哪个模型，在输入框右下角点模型名切换。',
+    '可以新增多個模型服務，各用各的 API Key，也可以用 ChatGPT 方案登入，或者連線本機或區域網路內執行的本地模型。用哪個模型，在輸入框右下角點模型名切換。',
+    'Add multiple model services with separate API keys, sign in with a ChatGPT plan, or connect a model running on this computer or the local network. Switch models at the lower right of the message box.'
   ],
   ['{0} 个新模型', '{0} 個新模型', 'New models: {0}'],
   ['尚未选择模型', '尚未選擇模型', 'No model selected'],
@@ -486,6 +486,46 @@ export const settings = [
     '简体界面里还是英文的提示，补上了简体。',
     '簡體介面裡還是英文的提示，補上了簡體。',
     'Messages that were still in English in the Simplified Chinese interface are now in Simplified Chinese.'
+  ],
+  [
+    '模型工作时也能发消息：它做完这一步就会看到；等不了可以点“立即发送”。',
+    '模型工作時也能傳送訊息：它做完這一步就會看到；等不及可以點「立即傳送」。',
+    'You can send messages while the model is working: it reads them after its current step, or at once with Send now.'
+  ],
+  [
+    'GitHub 连接器可以写入了：要另外开启，每一次写入都会先问你。',
+    'GitHub 連接器可以寫入了：要另外開啟，每一次寫入都會先問你。',
+    'The GitHub connector can now write. Writing is turned on separately, and you are asked before every write.'
+  ],
+  [
+    '再另外允许以后，模型还可以用连接器合并 Pull Request，每一次合并也都会先问你。',
+    '再另外允許以後，模型還可以用連接器合併 Pull Request，每一次合併也都會先問你。',
+    'Once you also allow merging, the model can merge pull requests through the connector, and you are asked before every merge.'
+  ],
+  [
+    '选“完全权限”的确认框开着时换了对话，不会再把另一个对话设成完全权限。',
+    '選「完全權限」的確認對話方塊開著時換了對話，不會再把另一個對話設成完全權限。',
+    'Switching conversations while the Full access confirmation is open no longer turns on Full access for the other conversation.'
+  ],
+  [
+    '合并 worktree 或撤回时，主文件夹被别的程序动过，会先停下来告诉你。',
+    '合併 worktree 或復原時，主資料夾被別的程式動過，會先停下來告訴你。',
+    'If another program changed the main folder during a merge or an undo, StarBench stops and tells you.'
+  ],
+  [
+    'DeepSeek 开着联网搜索时，模型以前常常只用搜索；现在应用会告诉它，连接器和别的工具也都能用。',
+    'DeepSeek 開著連網搜尋時，模型以前常常只用搜尋；現在應用程式會告訴它，連接器和別的工具也都能用。',
+    'With DeepSeek’s web search on, the model often used search alone; StarBench now tells it that connectors and other tools can be used as well.'
+  ],
+  [
+    '消息在发出前就被拒（例如模型服务用不了）时，写的字和附件会放回输入框，不会再丢。',
+    '訊息在傳送前就被拒絕（例如模型服務無法使用）時，寫的字和附件會放回輸入框，不會再遺失。',
+    'If a message is refused before it is sent (for example, the model service is unavailable), your text and attachments go back to the message box instead of being lost.'
+  ],
+  [
+    '粘贴或拖进来的文件还没添加好就发送时，消息先不发，不会再丢下文件先发出去。',
+    '貼上或拖進來的檔案還沒新增好就傳送時，訊息會先不傳送，不會再丟下檔案先送出去。',
+    'If you send before pasted or dropped files have been added, the message is not sent yet, so it no longer goes out without them.'
   ],
   [
     '遇到问题或者有建议，可以在这里提出。',

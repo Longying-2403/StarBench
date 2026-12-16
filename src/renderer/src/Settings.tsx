@@ -231,7 +231,7 @@ function ProviderForm({
           {local && !draft.hasApiKey
             ? ui('本机或局域网里的模型服务一般不需要 API Key，可以留空。')
             : ui('使用系统凭据加密后保存在本机，不会写入项目文件。')}
-          {planOffered && !draft.hasApiKey && !local && ui('没有 API Key？点"返回"，可以改用 ChatGPT 套餐登录。')}
+          {planOffered && !draft.hasApiKey && !local && ui('没有 API Key？点“返回”，可以改用 ChatGPT 套餐登录。')}
         </span>
       </label>
       {keyHeldBack ? (
@@ -432,7 +432,7 @@ function ProvidersTab({
     <div className="tab-body">
       <div className="tab-head">
         <p className="hint">
-          {ui('可以添加多个模型服务，各用各的 API Key，也可以用 ChatGPT 套餐登录，或者连接自己电脑上运行的本地模型。用哪个模型，在输入框右下角点模型名切换。')}
+          {ui('可以添加多个模型服务，各用各的 API Key，也可以用 ChatGPT 套餐登录，或者连接本机或局域网里运行的本地模型。用哪个模型，在输入框右下角点模型名切换。')}
         </p>
         <AddProviderMenu providers={settings.providers} onChoose={add} />
       </div>

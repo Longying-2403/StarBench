@@ -194,6 +194,8 @@ export function mergeText(outcome: MergeOutcome): string {
       return `Not merged, and nothing was changed or committed. ${elsewhereText(outcome)}`
     case 'moved':
       return 'Not merged: the worktree is not where it was a moment ago. Another program committed in it or moved it meanwhile, or the user was shown it at another commit. Look at it again with worktree_status, then merge.'
+    case 'mainMoved':
+      return 'Not merged, and the main folder was left as it is. While the merge was being made ready, it was switched to another git branch or got a new commit: another program, such as an editor, may have done that. Tell the user which git branch it is on now (worktree_status tells), and merge again only once they say so.'
     case 'busy':
       return 'Not merged: the main folder is in the middle of a merge, a rebase or the like of its own. Tell the user.'
     case 'gone':
@@ -364,6 +366,10 @@ export function worktreeTools(base: TurnTools, deps: WorktreeToolsDeps): TurnToo
     list: () => [...(base.list?.() ?? []).filter((tool) => !ours(tool.name)), ...own.list()],
     accessOf: (name) => (ours(name) ? WORKTREE_TOOLS[name] : elsewhere(name)),
     accessFor: async (name, rawArgs, folder) => (ours(name) ? WORKTREE_TOOLS[name] : ((await base.accessFor?.(name, rawArgs, folder)) ?? elsewhere(name))),
+    // The worktree's own tools write through no connector: what is asked of those of the others is handed on.
+    refusalOf: (name, rawArgs) => (ours(name) ? null : (base.refusalOf?.(name, rawArgs) ?? null)),
+    writesOf: (name) => (ours(name) ? undefined : base.writesOf?.(name)),
+    lookOf: async (name, rawArgs, signal) => (ours(name) ? null : ((await base.lookOf?.(name, rawArgs, signal)) ?? null)),
     ...(base.mustAsk ? { mustAsk: (name: string, rawArgs: string) => (ours(name) ? false : base.mustAsk!(name, rawArgs)) } : {})
   }
 }

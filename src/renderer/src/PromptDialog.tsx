@@ -57,7 +57,7 @@ export function PromptDialog({
         </div>
         <div className="dialog-body">
           <p className="hint">
-            {uiNodes('这里写的内容每条消息都会发给"{0}"的模型。它跟着模型服务走：换用别的服务时，用的是那个服务自己的提示词。', provider.name)}
+            {uiNodes('这里写的内容每条消息都会发给“{0}”的模型。它跟着模型服务走：换用别的服务时，用的是那个服务自己的提示词。', provider.name)}
           </p>
           <PromptField value={prompt} onChange={setPrompt} autoFocus />
           {error && (

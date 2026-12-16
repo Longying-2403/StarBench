@@ -9,7 +9,7 @@ import { readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { test } from 'node:test'
 import type { TestContext } from 'node:test'
-import { KEPT_FORMS, McpManager, parseMcpConfig } from '../src/main/mcp.ts'
+import { HIDDEN_FORMS, KEPT_FORMS, McpManager, parseMcpConfig } from '../src/main/mcp.ts'
 import type { SecretBox } from '../src/main/mcp.ts'
 import { ToolRegistry } from '../src/main/tools.ts'
 import { keyStaysWith } from '../src/shared/key-address.ts'
@@ -263,7 +263,11 @@ test('the text of mcp.json shows a placeholder for every value, and keeps the va
 })
 
 test('every language writes the placeholder in a way mcp.json takes back', () => {
-  for (const { id } of UI_LANGUAGES) assert.ok(KEPT_FORMS.has(uiCopy[id].get('<已加密>' as UiKey) ?? ''), id)
+  for (const { id } of UI_LANGUAGES) {
+    assert.ok(KEPT_FORMS.has(uiCopy[id].get('<已加密>' as UiKey) ?? ''), id)
+    assert.ok(HIDDEN_FORMS.has(uiCopy[id].get('<已隐藏>' as UiKey) ?? ''), id)
+  }
+  assert.ok([...HIDDEN_FORMS].every((form) => !KEPT_FORMS.has(form)))
 })
 
 test('a header saved for one address may go to another only where the same place answers it', () => {

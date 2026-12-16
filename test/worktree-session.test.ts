@@ -596,14 +596,14 @@ test('the worktree of a conversation is merged for the page under the name of th
   assert.deepEqual(await ask('worktrees:state', 'tree'), CLEAN)
   assert.equal(await ask('worktrees:state', 'no-worktree'), null)
 
-  // With the commit the page showed the worktree at. A page that names none has shown none: that goes on as no commit at all.
-  assert.deepEqual(await ask('worktrees:merge', 'tree', HEAD_BEFORE), { kind: 'merged', ...MERGED })
-  assert.deepEqual(worktrees.asked.at(-1), ['merge', INFO, '导轨的滚动', undefined, HEAD_BEFORE])
+  // With the commit the page showed the worktree at, and the git branch of the main folder. A page that names none has shown none: that goes on as no commit at all, and as no branch.
+  assert.deepEqual(await ask('worktrees:merge', 'tree', HEAD_BEFORE, 'main'), { kind: 'merged', ...MERGED })
+  assert.deepEqual(worktrees.asked.at(-1), ['merge', INFO, '导轨的滚动', undefined, HEAD_BEFORE, 'main'])
   assert.deepEqual(log, [['merged', 'tree', { kind: 'merged', ...MERGED }]])
   for (const none of [undefined, null, 7, { commit: HEAD_BEFORE }]) {
     const page = ipcOver()
-    await page.ask('worktrees:merge', 'tree', none)
-    assert.deepEqual(page.worktrees.asked.at(-1), ['merge', INFO, '导轨的滚动', undefined, ''])
+    await page.ask('worktrees:merge', 'tree', none, none)
+    assert.deepEqual(page.worktrees.asked.at(-1), ['merge', INFO, '导轨的滚动', undefined, '', null])
   }
 
   await assert.rejects(ask('worktrees:merge', 'busy'), /at work/)

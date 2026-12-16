@@ -4,7 +4,7 @@
 import { useLayoutEffect, useRef, useSyncExternalStore } from 'react'
 import type { MouseEvent as ReactMouseEvent, RefObject } from 'react'
 import { DrawnToasts, TOAST_CLOSE_MS, TOAST_IN_MS, TOAST_MS, TOAST_OUT_MS, ToastStore } from '../../shared/toasts.ts'
-import type { ToastInput } from '../../shared/toasts.ts'
+import type { DrawnToast, ToastInput } from '../../shared/toasts.ts'
 import { ui } from '../../shared/ui-text.ts'
 
 /** The notices of this window. */
@@ -115,6 +115,64 @@ function useNoticeRoom(stack: RefObject<HTMLDivElement | null>, host: RefObject<
   )
 }
 
+/** How far above a question about a call a notice has to end to be drawn. */
+const QUESTION_GAP = 8
+
+/**
+ * Holds back the notices that would lie on a question about a call (`.permission`, App.tsx): one
+ * whose lower edge comes within `QUESTION_GAP` of the top of the question is not drawn while the
+ * question is there and takes no press (`data-covered`, styles.css), and the time it has left
+ * stands still (`ToastStore.cover`). What a question says is what the person goes by when they
+ * allow a call, and nothing else is to be read in its place: a notice says, among other things,
+ * the name of a conversation, which a model may have written.
+ *
+ * The question is looked for in the column of the conversation (`main`), where it stands below
+ * the conversation. Under a page of the app that column is `inert` and the question not to be
+ * seen: nothing is held back then. Where the question begins follows from how high each part of
+ * the column is, so every part is watched, and the column for parts that come and go. The watching
+ * is set up once; each time the notices change they are measured again.
+ */
+function useQuestionClear(stack: RefObject<HTMLDivElement | null>, list: readonly DrawnToast[]): void {
+  const again = useRef<() => void>(() => {})
+  useLayoutEffect(() => {
+    const area = stack.current
+    if (!area) return
+    const column = area.ownerDocument.querySelector('main')
+    const measure = (): void => {
+      const question = column && !column.inert ? column.querySelector(':scope > .permission') : null
+      const floor = question ? question.getBoundingClientRect().top - QUESTION_GAP : Number.POSITIVE_INFINITY
+      for (const notice of area.querySelectorAll<HTMLElement>('.toast[data-toast]')) toasts.cover(Number(notice.dataset.toast), notice.getBoundingClientRect().bottom > floor)
+    }
+    again.current = measure
+    measure()
+    const resized = new ResizeObserver(measure)
+    const watch = (): void => {
+      resized.disconnect()
+      resized.observe(area)
+      if (column) for (const part of column.children) resized.observe(part)
+    }
+    watch()
+    const changed = new MutationObserver(() => {
+      watch()
+      measure()
+    })
+    if (column) changed.observe(column, { childList: true, attributes: true, attributeFilter: ['inert'] })
+    // As a notice goes, those below it move up: they are measured again where they come to rest.
+    area.addEventListener('animationend', measure)
+    window.addEventListener('resize', measure)
+    return () => {
+      again.current = () => {}
+      resized.disconnect()
+      changed.disconnect()
+      area.removeEventListener('animationend', measure)
+      window.removeEventListener('resize', measure)
+      // Gone with the notices' corner: none is left held back, its time standing still.
+      for (const toast of toasts.snapshot()) toasts.cover(toast.id, false)
+    }
+  }, [stack])
+  useLayoutEffect(() => again.current(), [list])
+}
+
 /**
  * The notices on show, newest at the top. Each has a band down its left side in the colour of
  * its kind. One that goes away by itself has its time running out along its lower edge, and the
@@ -122,12 +180,14 @@ function useNoticeRoom(stack: RefObject<HTMLDivElement | null>, host: RefObject<
  * it is closed. A notice comes in from the right and goes the way it came: one that has gone,
  * whether its time was up or it was closed, is drawn a moment longer while it slides away, with
  * nothing in it to press and nothing of it read out. With `roomIn`, the conversation there keeps
- * clear of them (D27).
+ * clear of them (D27). One that would lie on a question about a call is held back while the
+ * question is there (`useQuestionClear`).
  */
 export function ToastStack({ roomIn }: { roomIn?: RefObject<HTMLElement | null> } = {}) {
   const rows = useSyncExternalStore(drawn.subscribe, drawn.snapshot)
   const stack = useRef<HTMLDivElement>(null)
   useNoticeRoom(stack, roomIn, rows)
+  useQuestionClear(stack, rows)
   return (
     // There from the start, also while empty: a screen reader announces what is put into a region it already knows.
     <div className="toasts" role="region" aria-label={ui('通知')} ref={stack}>
@@ -138,7 +198,9 @@ export function ToastStack({ roomIn }: { roomIn?: RefObject<HTMLElement | null> 
             key={toast.id}
             className={`toast toast-${toast.kind}`}
             role={toast.kind === 'error' ? 'alert' : 'status'}
+            data-toast={toast.id}
             data-paused={toast.paused ? '' : undefined}
+            data-covered={toast.covered ? '' : undefined}
             data-leaving={leaving ? '' : undefined}
             aria-hidden={leaving || undefined}
             inert={leaving}

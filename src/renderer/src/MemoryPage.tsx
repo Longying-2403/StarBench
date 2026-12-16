@@ -256,7 +256,7 @@ function MemoryForm({
         </select>
         <label data-tip={ui('只发给本机或局域网里的模型')}>
           <input type="checkbox" checked={draft.localOnly} onChange={(e) => setDraft({ ...draft, localOnly: e.target.checked })} />
-          {ui('只给本地模型用')}
+          {ui('只给本机或局域网里的模型用')}
         </label>
         <span className="memory-form-grow" />
         <button type="button" className="btn btn-small" onClick={onCancel}>
@@ -266,6 +266,8 @@ function MemoryForm({
           {ui('保存')}
         </button>
       </div>
+      {/* Saved as global, a note that waits for the person is confirmed by that alone (main/memory.ts, `save`): said where it is saved. */}
+      {entry?.pending && draft.scope === 'global' && <p className="hint">{ui('这条记忆还在等你确认。按“全局”保存，就等于设为全局：所有工作区的对话从下一轮起都会带上它。')}</p>}
       {problem && (
         <div className="msg-error" role="alert">
           {problem}
@@ -535,7 +537,7 @@ export function MemoryPage({
           )}
           <div className="row-meta">
             {waiting
-              ? ui('全局（待确认，目前只在"{0}"里用）', workspaceName(entry.origin ?? '', names, isWindows))
+              ? ui('全局（待确认，目前只在“{0}”里用）', workspaceName(entry.origin ?? '', names, isWindows))
               : entry.scope === 'global'
                 ? ui('全局')
                 : ui('工作区：{0}', workspaceName(entry.workspace ?? '', names, isWindows))}{' '}
@@ -641,7 +643,7 @@ export function MemoryPage({
             ))}
           </ul>
         )}
-        {listing && !listing.unread && total === 0 && editing !== 'new' && <p className="hint">{ui('还没有记忆。模型会在对话里记下值得记住的事；你也可以点"添加记忆"自己写一条。')}</p>}
+        {listing && !listing.unread && total === 0 && editing !== 'new' && <p className="hint">{ui('还没有记忆。模型会在对话里记下值得记住的事；你也可以点“添加记忆”自己写一条。')}</p>}
         {listing && total > 0 && (query || !listing.unread) && shown.every((group) => group.entries.length === 0) && <p className="hint">{query ? ui('没有找到包含这些字的记忆。') : ui('这里还没有记忆。')}</p>}
         {shown.map((group, i) => (
           <div key={group.title ?? i}>

@@ -18,6 +18,12 @@
 .settings-tab.news-mark .news-dot {
   left: -7px;
 }
+/* Where the page is narrow the tabs stand in a row (styles.css), each with another close at its left: there the dot stands in the tab's own room, beside its own name. */
+@media (max-width: 900px) {
+  .settings-tab.news-mark .news-dot {
+    left: 1px;
+  }
+}
 /* At the left of the way to the plugins page, before its icon. */
 .sidebar-item.news-mark .news-dot {
   left: -9px;

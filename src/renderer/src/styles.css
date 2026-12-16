@@ -1092,15 +1092,34 @@ body {
 }
 .transcript {
   flex: 1;
+  /* Down to nothing where what stands below it needs the room: a question about a call, and the
+     message box. So it has no padding above and below, which would be a height it cannot go below:
+     what is kept clear there is a part of what scrolls (`::before`, `::after`). A conversation that
+     could not shrink reached out of its frame and was drawn over the question below it. */
+  min-height: 0;
   overflow-y: auto;
-  padding: 20px max(16px, calc((100% - 820px) / 2));
-  /* Room for the notices on show, measured as they come and go (Toasts.tsx, D27): a short conversation
-     begins below them, and in a long one each line can be scrolled out from under them. A click just
-     after the room changed is not taken there: what lay under the pointer may have moved. */
-  padding-top: max(20px, var(--notices-room, 0px));
+  padding: 0 max(16px, calc((100% - 820px) / 2));
   display: flex;
   flex-direction: column;
   gap: 12px;
+}
+/* What is kept clear above and below the conversation. Above it that is the room for the notices on
+   show, measured as they come and go (Toasts.tsx, D27): a short conversation begins below them, and
+   in a long one each line can be scrolled out from under them. A click just after the room changed
+   is not taken there: what lay under the pointer may have moved. */
+.transcript::before,
+.transcript::after {
+  content: '';
+  flex: none;
+  height: 20px;
+}
+.transcript::before {
+  height: max(20px, var(--notices-room, 0px));
+  /* The gap of the column is not added to it. */
+  margin-bottom: -12px;
+}
+.transcript::after {
+  margin-top: -12px;
 }
 .working {
   display: flex;
@@ -2074,6 +2093,18 @@ textarea.plugin-input {
   border: 1px solid var(--accent);
   border-radius: 8px;
   background: var(--panel);
+  /* Nothing else is drawn in its box: the conversation above it goes down to nothing before the card
+     gives way (`.transcript`, `.transcript-frame`), and a notice that would lie on it is held back
+     (Toasts.tsx). Where the window is low the card gives way next, before the message box below it
+     is pushed out of the window, and scrolls as a whole, its buttons at its end. It gives way down
+     to 120px, or to what is in it where that is less (the second `min-height`; the first is for a
+     browser that does not know `calc-size`). From there on it is the message box that leaves the
+     window: the buttons of the card can always be reached. */
+  flex-shrink: 1;
+  min-height: 120px;
+  min-height: calc-size(min-content, min(size, 120px));
+  max-height: min(70vh, 640px);
+  overflow-y: auto;
 }
 .permission-title {
   font-weight: 600;
@@ -2090,8 +2121,96 @@ textarea.plugin-input {
 }
 .permission-actions {
   display: flex;
+  /* Onto more lines where the card is narrower than its buttons (English in a narrow window, a long
+     name on the button in the middle): none stands beside the card, where the card, which scrolls
+     in itself, would have to be moved sideways to press it. */
+  flex-wrap: wrap;
   gap: 8px;
   margin-top: 8px;
+}
+/* One that is wider than the card even on a line of its own breaks its words, and a name without a
+   space in it anywhere. */
+.permission-actions .btn {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+/* The card that asks about a write through a connector (WriteAsk.tsx): where it goes and what it
+   does above the arguments, and what it can set going. The card as a whole scrolls where the window
+   is low, so that the buttons are reached after everything above them was passed. */
+.permission-write {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: min(70vh, 640px);
+  overflow-y: auto;
+}
+.permission-write .permission-body {
+  flex-shrink: 0;
+}
+.permission-write .permission-actions {
+  margin-top: 0;
+}
+.write-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 12px;
+}
+.write-title .hint {
+  font-weight: 400;
+}
+.write-summary {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 4px 12px;
+  margin: 0;
+}
+.write-summary dt {
+  color: var(--muted);
+}
+.write-summary dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.write-files {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.write-files .hint {
+  margin-left: 4px;
+}
+.permission-write .notice-text p {
+  margin: 0;
+}
+.permission-write .notice-text p + p {
+  margin-top: 4px;
+}
+/* What cannot be kept out, under how it stands with a connector's writing (ConnectorsPanel.tsx). */
+.conn-risk {
+  margin: 6px 0 0;
+}
+/* The question before a connector's writing is switched on (WriteAsk.tsx) says more than a low
+   window holds: there it scrolls as a whole, so that its buttons are reached after what it says. */
+.write-ask {
+  overflow-y: auto;
+}
+.write-ask > * {
+  flex-shrink: 0;
+}
+/* What to know of a merge, in the question before merging is allowed: four sentences, each by itself. */
+.merge-ask .full-ask-risk {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+/* The buttons for a connector's writing, side by side. */
+.conn-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 
 /* Composer */
@@ -2493,6 +2612,87 @@ textarea.plugin-input {
 }
 .composer:focus-within {
   border-color: var(--accent);
+}
+/* What the person sent while the conversation was at work, above the text of the box (Waiting.tsx):
+   waiting for the model to finish its step, or left when the work ended. */
+.waiting {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0 4px 0 -4px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border);
+  cursor: default;
+  /* A height of its own, less in a low window, and it scrolls past that: ten messages can wait,
+     and as many more be left, and neither the text of the box below nor a question about a tool
+     call above the box is to be pushed out of the window by them. One row and its heading at the
+     least. */
+  flex-shrink: 0;
+  max-height: clamp(58px, calc(45vh - 171px), 176px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.waiting-part {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.waiting-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 22px;
+  /* Stays in view while its rows scroll: what they are, and the buttons for all of them. */
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--panel);
+}
+.waiting-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: calc(12px * var(--chat-scale, 1));
+  color: var(--muted);
+}
+.waiting-part[data-left] .waiting-title {
+  color: var(--warn);
+}
+.waiting-title svg {
+  width: 13px;
+  height: 13px;
+}
+.waiting-acts {
+  display: inline-flex;
+  gap: 6px;
+}
+.waiting-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 6px 4px 10px;
+  border-radius: 8px;
+  background: var(--raised);
+}
+.waiting-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: calc(13px * var(--chat-scale, 1));
+}
+.waiting-files {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: calc(12px * var(--chat-scale, 1));
+  color: var(--muted);
+}
+.waiting-files svg {
+  width: 12px;
+  height: 12px;
 }
 .composer-bar {
   display: flex;
@@ -3864,6 +4064,12 @@ a.btn {
 .toast[data-paused] .toast-bar {
   animation-play-state: paused;
 }
+/* A notice that would lie on a question about a call is held back while the question is there
+   (Toasts.tsx): it is not drawn, takes no press, and the keyboard does not go to it. It keeps its
+   place among the others, and the time it has left stands still (ToastStore.cover). */
+.toast[data-covered] {
+  visibility: hidden;
+}
 @keyframes toast-time {
   to {
     transform: scaleX(0);
@@ -4876,6 +5082,11 @@ a.btn {
   min-height: 0;
   display: flex;
   flex-direction: column;
+  /* Nothing in it is drawn outside it or takes a press there: not the conversation, and not the rail
+     and its card, which lie over it. Below it a question about a call can stand, and nothing of a
+     conversation may lie on that. Cut off without making a box that scrolls: the keyboard going to
+     something in it must not move the frame itself. */
+  overflow: clip;
 }
 .transcript-frame[data-rail] .transcript {
   padding-left: max(48px, calc((100% - 820px) / 2));
@@ -5658,6 +5869,18 @@ a.conn-open {
 }
 .conn-kept .mcp-kept {
   white-space: nowrap;
+}
+/* The token that is kept and, beside it, the switches of what the connector may write (the person's
+   ask of 12-15). In a narrow window the switches go under the token; the question of a switch has a
+   row of its own under both. */
+.conn-token-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+.conn-token-row > .mcp-confirm {
+  flex: 0 0 100%;
 }
 /* The tools of a connector, inside its form: the chips of a server's row, without that row's indent. */
 .mcp-tools.conn-tools {

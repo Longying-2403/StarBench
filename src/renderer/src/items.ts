@@ -11,9 +11,10 @@ import type { MergeRecord } from '../../shared/worktree.ts'
 export type Item =
   /**
    * `skill` is the name of a skill the user picked for the message; `attachments` are the files put with it; `at` is when it was sent;
-   * `plain` says it went out as a plain chat, with no tools and nothing of the app's beside it.
+   * `plain` says it went out as a plain chat, with no tools and nothing of the app's beside it;
+   * `interjected` that it was sent while the conversation was at work, and handed to the model between two steps (插话).
    */
-  | { kind: 'user'; text: string; skill?: string; attachments?: Attachment[]; at?: number; plain?: true }
+  | { kind: 'user'; text: string; skill?: string; attachments?: Attachment[]; at?: number; plain?: true; interjected?: true }
   /** `open` is true while the model is still streaming into this message; `at` is when it had finished. */
   | { kind: 'assistant'; reasoning: string; text: string; open: boolean; at?: number }
   /**
@@ -59,7 +60,9 @@ const timed = (at: number | undefined): { at?: number } => (at !== undefined ? {
 function rowInTurn(items: readonly Item[], id: string): number {
   for (let at = items.length - 1; at >= 0; at--) {
     const item = items[at]
-    if (item.kind === 'user') break
+    // What the person sent while the model worked (插话) is part of the turn it came in: a search
+    // told more of after it is the same one, as the main process finds it (`geminiEarlierSearch`).
+    if (item.kind === 'user' && !item.interjected) break
     if (item.kind === 'web' && item.activity.id === id) return at
   }
   return -1
@@ -75,7 +78,8 @@ export function itemsFromMessages(messages: readonly StoredMessage[]): Item[] {
         skill: message.skill?.name,
         ...(message.attachments?.length ? { attachments: message.attachments } : {}),
         ...timed(message.at),
-        ...(message.plain ? { plain: true as const } : {})
+        ...(message.plain ? { plain: true as const } : {}),
+        ...(message.interjected ? { interjected: true as const } : {})
       })
       const boundary = message.memoryContextStart
       if (boundary) items.push({ kind: 'notice', get text() { return memoryBoundaryNotice(boundary) } })
@@ -346,6 +350,11 @@ export function itemsReducer(items: Item[], action: ItemsAction): Item[] {
           : NOTICES[event.code] ?? event.message
         return event.detail ? ui('{0}（服务返回：{1}）', text, event.detail) : text
       } }]
+    }
+    // What the person sent while the model worked is handed to it now, and stands in the conversation from here on (插话).
+    case 'interjected': {
+      const { content, attachments, at, plain } = event.message
+      return [...items, { kind: 'user', text: content, ...(attachments?.length ? { attachments } : {}), ...timed(at), ...(plain ? { plain: true as const } : {}), interjected: true }]
     }
     // Kept in the conversation by then, between turns: shown where it stands, at its end.
     case 'plugin_message': {

@@ -2,6 +2,7 @@
 
 import type { Attachment, AttachmentsRead } from './attachments.ts'
 import type { CompactionChange, CompactionSettings } from './compaction.ts'
+import type { WriteMark } from './connector-writes.ts'
 import type { ConnectorId, ConnectorsState } from './connectors.ts'
 import type { TurnFailure } from './failures.ts'
 import type { GitHubRepo } from './github.ts'
@@ -29,6 +30,12 @@ export interface ToolCall {
 export interface PermissionCall extends ToolCall {
   memoryBefore?: MemoryEntry
   memorySensitive?: boolean
+  /**
+   * Set by the main process on a question about a call that writes through a connector
+   * (agent.ts): the card for writing is drawn by this and never by the tool's name, and such a
+   * question has no answer that stands for the calls after it.
+   */
+  write?: WriteMark
 }
 
 /**
@@ -91,9 +98,11 @@ export type ChatMessage =
       memoryRead?: string[]
       /**
        * A skill the user picked for this message. `prompt` is the skill text exactly as it was
-       * sent to the model, kept so later requests replay the same conversation.
+       * sent to the model, kept so later requests replay the same conversation. `memory` is there
+       * where it has the name of one of the memory's commands: whether it was the memory's own, and
+       * not a skill of the user's or of a plugin of that name (`memoryCommandOf` in shared/memory.ts).
        */
-      skill?: { name: string; prompt: string }
+      skill?: { name: string; prompt: string; memory?: boolean }
       /**
        * The files the person put with the message (shared/attachments.ts): text files, whose
        * content goes in front of what was typed, and pictures, which go to a model that can see.
@@ -110,6 +119,13 @@ export type ChatMessage =
        * no service.
        */
       plain?: true
+      /**
+       * Set when the person sent it while the conversation was at work, and the model was handed
+       * it between two steps of that turn (插话: `TurnOptions.interjected` in main/agent.ts). It is
+       * part of the turn it arrived in: what that turn read of the memory counts for what follows
+       * it too (main/memory-history.ts). Shown under the message, and sent to no service.
+       */
+      interjected?: true
     }
   | {
       role: 'assistant'
@@ -960,7 +976,7 @@ export interface AskFirst {
 /** How taking a workspace out of the app ended. */
 export type WorkspaceRemoval =
   /** `left` are the worktrees that stay, as other conversations than the deleted ones work in them. */
-  | { kind: 'removed'; settings: Settings; left: LeftTree[] }
+  | { kind: 'removed'; settings: Settings; left: LeftTree[]; /** The conversations deleted with it, by their ids. */ ids: string[] }
   /**
    * Some of its conversations work in worktrees of a repository that is not looked at, so nobody
    * can tell what those hold. `names` are the worktrees. Nothing was changed: the person is asked
@@ -977,6 +993,37 @@ export interface Sent {
   /** The new conversation works in a worktree that was made for it: the worktree, and its folder, which is the conversation's `workspace`. */
   worktree?: WorktreeInfo & { folder: string }
 }
+
+/**
+ * A message the person sent into a conversation that is at work (插话, main/interjections.ts): it
+ * waits in the main process until the model has finished the step it is at, and is handed to it
+ * then, with the others that wait. One that still waits when the work is over was handed to nobody.
+ */
+export interface WaitingMessage {
+  /** Its name while it waits, which the main process gives it: by this it is taken back. */
+  id: string
+  text: string
+  attachments?: Attachment[]
+  /** When the person sent it, in milliseconds since 1970. */
+  at: number
+}
+
+/**
+ * A waiting message as the page is told of it for as long as it waits: its words, and of its files
+ * the names alone. What the files hold stays in the main process until the message is handed
+ * over, taken back (`withdraw`) or left when the work ends (`over`): the list is told again at
+ * every step of a turn, and is not to carry them each time.
+ */
+export interface WaitingShown {
+  id: string
+  text: string
+  /** The names of its files, in their order. */
+  files?: string[]
+  at: number
+}
+
+/** How the work of a conversation ended: by itself, by a stop, or in an error. */
+export type WorkOver = 'done' | 'stopped' | 'error'
 
 export type AgentEvent =
   | { type: 'reasoning_delta'; text: string }
@@ -996,6 +1043,27 @@ export type AgentEvent =
   | { type: 'web_activity'; activity: WebActivity }
   | { type: 'permission_request'; id: string; call: PermissionCall }
   | { type: 'turn_end' }
+  /**
+   * What the person sent into the conversation while it was at work and the model has not been
+   * handed (插话), all of it, as it stands now: told whenever it changes, of its files the names
+   * alone (`WaitingShown`). With `over`, the work has ended that way, after `turn_end`, or never
+   * began, and what the list holds was handed to nobody: it is the page's from here on, whole,
+   * to send as any message is sent or to give back to the person.
+   * `now`: it can go to the model at once (立即发送), which is so while a request of the turn is
+   * under way; told again whenever that changes for words that wait.
+   * `later`: another model was picked for the conversation than the one at work, so what waits,
+   * and what is sent into the turn from here on, is for that one: none of it reaches the model
+   * at work, and it goes once the turn is over. Told whenever a pick changes that, whether or
+   * not anything waits: the message box says where a message sent now goes.
+   */
+  | { type: 'waiting'; messages: WaitingShown[]; over?: undefined; now?: boolean; later?: boolean }
+  | { type: 'waiting'; messages: WaitingMessage[]; over: WorkOver }
+  /**
+   * The model is handed what the person sent while it worked: `message`, theirs, which stands in
+   * the conversation from here on. Between two steps of a turn, after the answers of the calls;
+   * or at once, where the person cut the request under way short for it (立即发送).
+   */
+  | { type: 'interjected'; message: Extract<StoredMessage, { role: 'user' }> }
   /** A plugin wrote a message into the conversation, and it has been kept (main/plugin-chat.ts). Between turns, never in one. */
   | { type: 'plugin_message'; message: PluginMessage }
   /** The numbers of the conversation, after a request or a tool call changed them. */
@@ -1247,6 +1315,21 @@ export interface HarnessApi {
   setConnectorEnabled(id: ConnectorId, enabled: boolean): Promise<ConnectorsState>
   /** Closes one, takes its tools back, and deletes the token that is kept here. */
   disconnectConnector(id: ConnectorId): Promise<ConnectorsState>
+  /**
+   * Switches on what a connector may write, with a second token, or puts that token in place of
+   * the one kept for writing. Rejects with what to tell the person where it did not connect: what
+   * was kept before is still kept then.
+   */
+  enableConnectorWrite(id: ConnectorId, token: string): Promise<ConnectorsState>
+  /** Connects the connection that writes again with the token kept for it. */
+  retryConnectorWrite(id: ConnectorId): Promise<ConnectorsState>
+  /** Switches writing off: its connection is closed, its tools are taken back, and the token kept for it is deleted. Reading goes on. */
+  disableConnectorWrite(id: ConnectorId): Promise<ConnectorsState>
+  /**
+   * Allows merging pull requests through a connector that writes, or takes that back. The tool
+   * that merges is offered to a model only while it is allowed, and every call of it is asked about.
+   */
+  setConnectorMerge(id: ConnectorId, allowed: boolean): Promise<ConnectorsState>
   /** Opens the system folder dialog. Resolves with null when it is cancelled. The folder is not remembered until it is trusted or used. */
   pickWorkspace(): Promise<string | null>
   /** Looks how it stands with a folder: whether the person is to be asked before a model reads it. */
@@ -1382,6 +1465,30 @@ export interface HarnessApi {
    */
   compactSession(sessionId: string): Promise<CompactionReport>
   stop(sessionId: string): Promise<void>
+  /**
+   * Sends a message into a conversation that is at work (插话): it waits there, and the model is
+   * handed it, with the others that wait, once it has finished the step it is at. One sent while
+   * the turn is still on its way to its beginning waits for it. Resolves with the name it waits
+   * under; or with `idle` where the conversation is not at work, or not any more: nothing was
+   * taken then, and the page keeps the message for the person, who says what becomes of it.
+   * `at`: when they first sent it, of one that an earlier turn left behind; otherwise it is now.
+   */
+  interject(sessionId: string, text: string, extras?: Pick<SendExtras, 'attachments'> & { at?: number }): Promise<{ id: string } | { idle: true }>
+  /** Takes back a message that still waits (`interject`). Resolves with it, or with null where the model has it by now. */
+  withdraw(sessionId: string, id: string): Promise<WaitingMessage | null>
+  /**
+   * 立即发送: what waits in a conversation at work goes to the model at once. The request it has
+   * under way is cut short, what it had written by then stays, and it is asked again with these
+   * words at the end. Resolves with false where that cannot be done just now (a tool runs, a
+   * question waits for the person, another model was picked): they wait on.
+   */
+  sayNow(sessionId: string): Promise<boolean>
+  /**
+   * What waits in a conversation at work just now, whether it can go at once (`sayNow`), and
+   * whether it is for another model by now than the one at work (`later` of the `waiting`
+   * event): for a page that did not follow its turn from the start.
+   */
+  waiting(sessionId: string): Promise<{ messages: WaitingShown[]; now: boolean; later: boolean }>
   respondPermission(id: string, decision: PermissionDecision): Promise<void>
   onEvent(listener: (e: SessionEvent) => void): () => void
 }

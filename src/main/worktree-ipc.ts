@@ -83,7 +83,7 @@ export function registerWorktreeIpc<Told>(ipc: Handles, deps: WorktreeIpcDeps<To
     return tree ? forPerson(() => deps.worktrees.state(tree.info)) : null
   })
 
-  ipc.handle('worktrees:merge', async (_e, sessionId: unknown, shown: unknown): Promise<MergeOutcome> => {
+  ipc.handle('worktrees:merge', async (_e, sessionId: unknown, shown: unknown, onto: unknown): Promise<MergeOutcome> => {
     const tree = await found(sessionId)
     if (!tree) throw new Error(ui('This conversation works in no worktree.'))
     // A turn changes files as it goes: merged in the middle of one, half of its work would go over.
@@ -91,8 +91,11 @@ export function registerWorktreeIpc<Told>(ipc: Handles, deps: WorktreeIpcDeps<To
     return whole(async () => {
       // What is not committed there yet is committed under the name of the conversation. The merge
       // goes with the commit the page showed the worktree at: a page that names none has shown none,
-      // which is no commit the worktree can be at, so that it is shown first.
-      const outcome = await forPerson(() => deps.worktrees.merge(tree.info, tree.title.trim() || `Work from ${tree.info.name}`, undefined, typeof shown === 'string' ? shown : ''))
+      // which is no commit the worktree can be at, so that it is shown first. So it does with the
+      // git branch of the main folder: a page that names none has shown none there is.
+      const outcome = await forPerson(() =>
+        deps.worktrees.merge(tree.info, tree.title.trim() || `Work from ${tree.info.name}`, undefined, typeof shown === 'string' ? shown : '', typeof onto === 'string' ? onto : null)
+      )
       if (outcome.kind === 'merged') await deps.merged(tree.id, outcome)
       return outcome
     })

@@ -200,12 +200,12 @@ const titleOf = (rows: readonly Row[]): string => {
 
 const hintOf = (rows: readonly Row[]): string => {
   if (rows.length > 1) {
-    const waiting = rows.some(waits) ? ui('标着"设为全局"的先只用在这个工作区，点了才进入所有工作区。') : ''
+    const waiting = rows.some(waits) ? ui('标着“设为全局”的先只用在这个工作区，点了才进入所有工作区。') : ''
     return ui('新写入和改过的从下一个对话起进入清单，删掉的从下一轮起不再发给模型。{0}', waiting)
   }
   const row = rows[0]
   if (row.action === 'deleted') return ui('从下一轮起不再发给模型。')
-  if (waits(row)) return ui('点"设为全局"后，所有工作区的新对话才会带上它。不点的话，它一直只在这个工作区里用。')
+  if (waits(row)) return ui('点“设为全局”后，所有工作区的对话都会带上它，已经在进行的对话从下一轮起就带上。不点的话，它一直只在这个工作区里用。')
   return row.entry.scope === 'global' ? ui('全局记忆会带进所有工作区的对话，从下一个对话起进入清单。') : ui('只在这个工作区的对话里用，从下一个对话起进入清单。')
 }
 

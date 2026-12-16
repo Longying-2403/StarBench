@@ -12,7 +12,7 @@ import type { Item, ItemsAction } from '../src/renderer/src/items.ts'
 import { runTurn, systemPrompt } from '../src/main/agent.ts'
 import type { TurnOptions } from '../src/main/agent.ts'
 import { anthropicParams } from '../src/main/providers/anthropic.ts'
-import { chatMessages } from '../src/main/providers/chat.ts'
+import { SEARCH_TOOLS_OF_DEEPSEEK, addsSearchTools, chatMessages, wireNames } from '../src/main/providers/chat.ts'
 import type { Connection, ModelRequest } from '../src/main/providers/index.ts'
 import { responsesInput, responsesTools } from '../src/main/providers/responses.ts'
 import { WebLog, claudeCall, claudeResult, deepSeekActivities, responsesActivity } from '../src/main/providers/web-search.ts'
@@ -513,6 +513,87 @@ test('a summary of the conversation is never asked for with a search', async () 
   assert.match(systemPrompt({ workspace: 'w', webSearch: true }), /search the web and read pages/)
   // Said outright: told only that it could search, DeepSeek at times answered that it had no web access.
   assert.match(systemPrompt({ workspace: 'w', webSearch: true }), /you do have internet access/)
+})
+
+// The line on the search as it stood before DeepSeek got one of its own (D42): for every other
+// service it stays so, byte for byte.
+const SEARCH_LINE =
+  "- Web search is on in this conversation. Besides this app's tools for files and commands, the service you run on gives you its own tools to search the web and read pages, so you do have internet access. Use them whenever the answer may have changed since your training or you are not sure, and name the pages you relied on."
+// DeepSeek's, with no tools of a connected service in the request, and with some.
+const TWO_GROUPS =
+  "- Web search is on in this conversation. You have two groups of tools here, and you can call both directly: every function defined in this request (this app's tools for files and commands), and the tools that the service you run on adds by itself to search the web and read pages (search, image_search, open, find), so you do have internet access. That second group does not replace the first: a function defined in this request is there and works. Use the web tools whenever the answer may have changed since your training or you are not sure, and name the pages you relied on."
+const TWO_GROUPS_AND_SERVICES =
+  "- Web search is on in this conversation. You have two groups of tools here, and you can call both directly: every function defined in this request (this app's tools for files and commands, and the tools of connected services, whose names begin with mcp__), and the tools that the service you run on adds by itself to search the web and read pages (search, image_search, open, find), so you do have internet access. That second group does not replace the first: a function defined in this request is there and works. Use the web tools whenever the answer may have changed since your training or you are not sure, and name the pages you relied on. For what a connected service holds, such as the user's own repositories, call that service's tools instead of searching the web."
+/** The line on the search in a system prompt, if it has one. */
+const searchLineOf = (prompt: string): string | undefined => prompt.split('\n').find((line) => line.startsWith('- Web search is on'))
+
+test("the line on the search: the one for DeepSeek's tells of two groups of tools, the others' is as it was", () => {
+  assert.equal(searchLineOf(systemPrompt({ workspace: 'w' })), undefined, 'no search, no line')
+  assert.equal(searchLineOf(systemPrompt({ workspace: 'w', searchAddsTools: true, serviceTools: true })), undefined, 'nor without the search, whatever else is so')
+  assert.equal(searchLineOf(systemPrompt({ workspace: 'w', webSearch: true })), SEARCH_LINE)
+  assert.equal(searchLineOf(systemPrompt({ workspace: 'w', webSearch: true, serviceTools: true })), SEARCH_LINE, 'tools of a connected service change nothing in it')
+  assert.equal(searchLineOf(systemPrompt({ workspace: 'w', webSearch: true, searchAddsTools: true })), TWO_GROUPS)
+  assert.equal(searchLineOf(systemPrompt({ workspace: 'w', webSearch: true, searchAddsTools: true, serviceTools: true })), TWO_GROUPS_AND_SERVICES)
+  // What the line was first written for holds in each: that there is access is said outright.
+  for (const line of [SEARCH_LINE, TWO_GROUPS, TWO_GROUPS_AND_SERVICES]) assert.match(line, /so you do have internet access\./)
+  // Each is one line of the guidelines and nothing more.
+  for (const parts of [{}, { searchAddsTools: true }, { searchAddsTools: true, serviceTools: true }]) {
+    const withLine = systemPrompt({ workspace: 'w', webSearch: true, ...parts }).split('\n')
+    assert.deepEqual(withLine.filter((line) => !line.startsWith('- Web search is on')), systemPrompt({ workspace: 'w' }).split('\n'))
+  }
+  // A prompt of the person's own in place of the app's has no such line, as before.
+  assert.equal(searchLineOf(systemPrompt({ workspace: 'w', webSearch: true, searchAddsTools: true, serviceTools: true, custom: { text: 'Mine.', replace: true } })), undefined)
+})
+
+test("only DeepSeek's search adds tools under names of its own, and they are the names kept free for it", () => {
+  assert.deepEqual([...SEARCH_TOOLS_OF_DEEPSEEK], ['search', 'image_search', 'open', 'find'])
+  assert.ok(Object.isFrozen(SEARCH_TOOLS_OF_DEEPSEEK))
+  // Each is a name the app gives up on the wire while that search is on, and takes back from it.
+  const names = wireNames({ webSearch: true })
+  for (const name of SEARCH_TOOLS_OF_DEEPSEEK) {
+    assert.notEqual(names.out(name), name, name)
+    assert.equal(names.back(names.out(name)), name, name)
+  }
+  assert.equal(addsSearchTools({ kind: 'openai-chat', webSearch: true }), true)
+  assert.equal(addsSearchTools({ kind: 'openai-chat', webSearch: false }), false)
+  assert.equal(addsSearchTools({ kind: 'openai-chat' }), false)
+  for (const kind of ['openai-responses', 'anthropic', 'gemini'] as const) assert.equal(addsSearchTools({ kind, webSearch: true }), false, kind)
+})
+
+test('a request tells of two groups of tools to DeepSeek alone, and of a connected service only where its tools are in the request', async () => {
+  const chat = await fakeService(() => ({ body: chatSse([{ role: 'assistant', content: 'ok' }, {}]) }))
+  const hi = (): ChatMessage[] => [{ role: 'user', content: 'hi' }]
+  const withService = new ToolRegistry()
+  registerBuiltinTools(withService)
+  withService.register({ name: 'mcp__demo__list_things', description: 'WORDS A SERVER GAVE', run: () => 'none' }, 'demo')
+  assert.deepEqual((await turn(connection('openai-chat', chat.baseURL, { webSearch: true }), hi())).errors, [])
+  assert.deepEqual((await turn(connection('openai-chat', chat.baseURL, { webSearch: true }), hi(), { tools: withService })).errors, [])
+  assert.deepEqual((await turn(connection('openai-chat', chat.baseURL), hi(), { tools: withService })).errors, [])
+  const [alone, both, off] = chat.posts().map((post) => String(post.body.messages[0].content))
+  assert.equal(searchLineOf(alone), TWO_GROUPS)
+  assert.equal(searchLineOf(both), TWO_GROUPS_AND_SERVICES)
+  assert.equal(searchLineOf(off), undefined)
+  // The tool is in the request. Of what a server gave, nothing is in the instructions: not its name, not its words.
+  const functions = (post: { body: { tools: { function?: { name: string; description: string } }[] } }) => post.body.tools.flatMap((tool) => (tool.function ? [tool.function] : []))
+  assert.deepEqual(
+    functions(chat.posts()[1]).filter((f) => f.name.startsWith('mcp__')),
+    [{ name: 'mcp__demo__list_things', description: 'WORDS A SERVER GAVE', parameters: { type: 'object', properties: {} } }]
+  )
+  assert.doesNotMatch(both, /list_things|WORDS A SERVER GAVE/)
+  // The functions of the request are the same with the line and without it.
+  assert.deepEqual(functions(chat.posts()[1]).map((f) => f.name).sort(), functions(chat.posts()[2]).map((f) => (f.name === 'search' ? 'search_files' : f.name)).sort())
+  // Another service's own search, with the same tools in the request: the line as it was.
+  const answer = { type: 'message', id: 'msg_1', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text: 'ok', annotations: [] }] }
+  const responses = await fakeService(() => ({
+    body: sse([
+      { type: 'response.created' },
+      { type: 'response.output_text.delta', delta: 'ok' } as never,
+      { type: 'response.output_item.done', item: answer } as never,
+      { type: 'response.completed', response: { status: 'completed' } } as never
+    ])
+  }))
+  assert.deepEqual((await turn(connection('openai-responses', responses.baseURL, { webSearch: true }), hi(), { tools: withService })).errors, [])
+  assert.equal(searchLineOf(String(responses.posts()[0].body.instructions)), SEARCH_LINE)
 })
 
 test("DeepSeek's search waits while thinking is off, and the switch stays as it was", () => {

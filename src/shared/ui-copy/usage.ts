@@ -63,8 +63,8 @@ export const usage = [
     'The model service did not report usage. All figures are estimated from text length.'
   ],
   [
-    ' "思考"是报告的用量里超出文字的部分：随回复一起带回去的思考。',
-    ' "思考"是報告的使用量裡超出文字的部分：隨回覆一起帶回去的思考。',
+    ' “思考”是报告的用量里超出文字的部分：随回复一起带回去的思考。',
+    ' 「思考」是報告的使用量裡超出文字的部分：隨回覆一起帶回去的思考。',
     ' “Reasoning” is the usage beyond the visible text: reasoning sent back with the answer.'
   ],
   [

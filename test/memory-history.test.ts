@@ -87,7 +87,7 @@ test('a permitted local model can reopen history and manual compaction stays beh
   assert.doesNotMatch(JSON.stringify(requests[1]), /private-original/)
   const notice = events.find((e) => e.type === 'notice' && e.code === 'memory-context-restarted')
   assert.ok(notice?.type === 'notice')
-  assert.equal(notice.message, '前面的对话可能用过只给本地模型用的记忆，不能发给云端模型。所以「test-model」只看得到这条消息和后面的内容，以后换别的云端模型也一样。前面的消息都还在。')
+  assert.equal(notice.message, '前面的对话可能用过只给本机或局域网里的模型用的记忆，不能发给云端模型。所以「test-model」只看得到这条消息和后面的内容，以后换别的云端模型也一样。前面的消息都还在。')
   const storedNotice = itemsFromMessages(structuredClone(messages)).find((item) => item.kind === 'notice')
   assert.deepEqual(itemsReducer([], { type: 'event', event: notice }), [storedNotice])
 

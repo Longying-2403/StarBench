@@ -59,6 +59,9 @@ export function historyRange(
     const m = messages[i]
     if (m === incoming) break
     if (m.role === 'user') {
+      // Sent while its turn was at work (插话): it begins no turn. What that turn read of the memory
+      // counts for the replies that follow it as for those before it, and it says nothing of its own.
+      if (m.interjected) continue
       if (!local && m.memoryContext === 'local') return { start: messages.length, reason: 'local' }
       legacyTurn = m.memoryContext === undefined
       mayHaveRead ||= m.memoryContext !== 'none'

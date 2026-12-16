@@ -106,6 +106,18 @@ const keeperWith = (dir: string, running: Build | undefined, used: boolean | und
 const keeperIn = (dir: string, running: Build | undefined) => keeperWith(dir, running, usedBefore(dir))
 const kept = async (dir: string): Promise<unknown> => JSON.parse(await fs.readFile(path.join(dir, 'news.json'), 'utf8'))
 
+test('the dot of a tab stands beside its own name, also where the tabs stand in a row', async () => {
+  const read = async (name: string): Promise<string> => (await fs.readFile(path.resolve('src/renderer/src', name), 'utf8')).replace(/\r\n/g, '\n')
+  const css = await read('News.css')
+  // The width at which the tabs of the settings go into a row is the one at which the dot moves in beside its name.
+  const row = /@media \((max-width: \d+px)\) \{\n  \.settings-page \{[^}]*\}\n  \.settings-tabs \{\n    flex-direction: row;/.exec(await read('styles.css'))?.[1]
+  const dot = /@media \((max-width: \d+px)\) \{\n  \.settings-tab\.news-mark \.news-dot \{\n    left: (\d+)px;\n  \}\n\}/.exec(css)
+  assert.ok(row && dot)
+  assert.equal(dot[1], row)
+  // In the tab, between its edge and the name: as on the plugins page, whose tabs always stand in a row.
+  assert.equal(dot[2], /\.page-tab\.news-mark \.news-dot \{\n  left: (\d+)px;\n\}/.exec(css)?.[1])
+})
+
 test('a first start shows no dot, and writes down that everything up to now is seen', async (t) => {
   const dir = await tempFolder('starbench-news', t)
   assert.equal(usedBefore(dir), false)

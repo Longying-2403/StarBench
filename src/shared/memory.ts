@@ -548,6 +548,19 @@ export const MEMORY_TOOLS = ['remember', 'forget', 'recall'] as const
 export const MEMORY_COMMANDS = ['memory', 'memory-add', 'memory-edit', 'memory-del'] as const
 export type MemoryCommand = (typeof MEMORY_COMMANDS)[number]
 export const isMemoryCommand = (name: unknown): name is MemoryCommand => (MEMORY_COMMANDS as readonly unknown[]).includes(name)
+
+/**
+ * The memory's command that a message goes with, by the skill that is kept with it. What a
+ * command allows in its turn is for the memory's own alone: a skill of the person's, or of a
+ * plugin, can have its name and takes its place then, and is a skill like any other (`memory`
+ * false). With the messages of versions up to 0.1.0-r.17 nothing tells which of them it was
+ * (`memory` missing). Sent again, the command that only looks keeps the model from changing a
+ * note, as it did. The others allow nothing: the model asks first, as without a command.
+ */
+export function memoryCommandOf(skill: { name: string; memory?: boolean } | undefined): MemoryCommand | undefined {
+  if (!skill || !isMemoryCommand(skill.name)) return undefined
+  return (skill.memory ?? skill.name === 'memory') ? skill.name : undefined
+}
 export const isMemoryTool = (name: string): boolean => (MEMORY_TOOLS as readonly string[]).includes(name)
 
 export interface MemoryState {

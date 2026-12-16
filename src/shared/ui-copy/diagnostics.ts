@@ -100,10 +100,10 @@ export const diagnostics = [
   ["The sign-in service describes itself as a different service.", "登入服務傳回的資訊表明它是另一個服務。", "The sign-in service describes itself as a different service."],
   ["The sign-in service names another site as its {0}.", "登入服務將另一個網站列為其 {0}。", "The sign-in service names another site as its {0}."],
   ["The sign-in service left out an address that signing in needs.", "登入服務未提供登入所需的位址。", "The sign-in service left out an address that signing in needs."],
-  ["The sign-in service answered without an access token.", "登入服務的回應缺少存取權杖。", "The sign-in service answered without an access token."],
-  ["There is no refresh token to renew the sign-in with.", "沒有可更新登入狀態的重新整理權杖。", "There is no refresh token to renew the sign-in with."],
-  ["The ID token does not belong to this sign-in.", "這個 ID 權杖不屬於此次登入。", "The ID token does not belong to this sign-in."],
-  ["The ID token names no account.", "ID 權杖未指明帳號。", "The ID token names no account."],
+  ["The sign-in service answered without an access token.", "登入服務的回應缺少存取令牌。", "The sign-in service answered without an access token."],
+  ["There is no refresh token to renew the sign-in with.", "沒有可更新登入狀態的重新整理令牌。", "There is no refresh token to renew the sign-in with."],
+  ["The ID token does not belong to this sign-in.", "這個 ID 令牌不屬於此次登入。", "The ID token does not belong to this sign-in."],
+  ["The ID token names no account.", "ID 令牌未指明帳號。", "The ID token names no account."],
   ["The sign-in service sent the request on to {0}. StarBench does not follow it there.", "登入服務將請求重新導向 {0}。StarBench 不會跟隨這項重新導向。", "The sign-in service sent the request on to {0}. StarBench does not follow it there."],
   ["The sign-in service sent the request on elsewhere. StarBench does not follow it there.", "登入服務將請求重新導向其他位置。StarBench 不會跟隨這項重新導向。", "The sign-in service sent the request on elsewhere. StarBench does not follow it there."],
   ["The service did not answer with a list of models.", "服務未傳回模型清單。", "The service did not answer with a list of models."],
@@ -120,6 +120,6 @@ export const diagnostics = [
   ["Waiting for services: {0}", "正在等候服務：{0}", "Waiting for services: {0}"],
   ["Connection closed", "連線已關閉", "Connection closed"],
   ["Skipped tools: {0}", "已略過的工具：{0}", "Skipped tools: {0}"],
-  ["Headers are only sent over https://, or over http:// to this computer or to a local-network IP address: they usually carry a token, and a name could be answered for by another machine. Change the address to https://, or write the server's IP address.", "標頭通常含有權杖，因此只會透過 https:// 傳送，或是透過 http:// 傳往本機或區域網路的 IP 位址。使用名稱時，其他電腦可能會冒名回應。請將位址改為 https://，或輸入伺服器的 IP 位址。", "Headers are only sent over https://, or over http:// to this computer or to a local-network IP address: they usually carry a token, and a name could be answered for by another machine. Change the address to https://, or write the server's IP address."],
+  ["Headers are only sent over https://, or over http:// to this computer or to a local-network IP address: they usually carry a token, and a name could be answered for by another machine. Change the address to https://, or write the server's IP address.", "標頭通常含有令牌，因此只會透過 https:// 傳送，或是透過 http:// 傳往本機或區域網路的 IP 位址。使用名稱時，其他電腦可能會冒名回應。請將位址改為 https://，或輸入伺服器的 IP 位址。", "Headers are only sent over https://, or over http:// to this computer or to a local-network IP address: they usually carry a token, and a name could be answered for by another machine. Change the address to https://, or write the server's IP address."],
   ["\"{0}\" was not found in PATH. Install it, or write its full path as \"command\". If it was installed while StarBench was open, start StarBench again.", "在 PATH 中找不到「{0}」。請安裝這個程式，或在「command」中填寫它的完整路徑。如果是在 StarBench 開啟期間安裝，請重新啟動 StarBench。", "\"{0}\" was not found in PATH. Install it, or write its full path as \"command\". If it was installed while StarBench was open, start StarBench again."]
 ] as const

@@ -6,7 +6,7 @@ export type MemoryHistorySetting = 'allowed' | 'off' | 'unknown'
 
 export function memoryBoundaryNotice({ model, reason }: MemoryBoundary): string {
   return reason === 'local'
-    ? ui('前面的对话可能用过只给本地模型用的记忆，不能发给云端模型。所以「{0}」只看得到这条消息和后面的内容，以后换别的云端模型也一样。前面的消息都还在。', model)
+    ? ui('前面的对话可能用过只给本机或局域网里的模型用的记忆，不能发给云端模型。所以「{0}」只看得到这条消息和后面的内容，以后换别的云端模型也一样。前面的消息都还在。', model)
     : ui('「{0}」所在的服务设成了不用记忆，而前面的对话可能用过记忆，所以这次没有把前面的内容发给它，它从这条消息看起。以后云端模型也都只看得到这条消息和后面的内容。前面的消息都还在。', model)
 }
 

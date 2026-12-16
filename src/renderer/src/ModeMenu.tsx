@@ -13,7 +13,7 @@ const MODES: Record<PermissionMode, { name: string; about: string; icon: () => R
   view: { get name() { return ui('仅可查看') }, get about() { return ui('只读取和搜索文件，不修改、不执行') }, icon: EyeIcon },
   ask: { get name() { return ui('每次询问') }, get about() { return ui('修改文件、执行命令前都先问你') }, icon: HandIcon },
   edit: { get name() { return ui('工作区内修改') }, get about() { return ui('改工作文件夹里的文件不再问（.git、.vscode、.idea 里的除外），命令仍然先问') }, icon: PencilIcon },
-  full: { get name() { return ui('完全权限') }, get about() { return ui('全部直接执行，不再询问；命令不限于工作文件夹') }, icon: UnlockIcon }
+  full: { get name() { return ui('完全权限') }, get about() { return ui('全部直接执行，不再询问（StarBench 内置的 GitHub 连接器写入时除外）；命令不限于工作文件夹') }, icon: UnlockIcon }
 }
 
 /** What a mode is called. */
@@ -23,12 +23,25 @@ export const modeName = (mode: PermissionMode): string => MODES[mode].name
  * What the model may do in the conversation without asking: a button at the lower left of the
  * message box that says which mode is in force, and a menu to pick another. The mode with
  * nothing held back is red, on the button as in the menu, so that it is not left on unnoticed,
- * and it is put on only once the person has said yes to what it means (FullAccessAsk.tsx).
+ * and it is put on only once the person has said yes to what it means (FullAccessAsk.tsx), for
+ * the conversation the question was asked in.
  */
-export function ModeMenu({ mode, onChange }: { mode: PermissionMode; onChange: (mode: PermissionMode) => void }) {
+export function ModeMenu({
+  mode,
+  conversation,
+  onChange
+}: {
+  mode: PermissionMode
+  /** The conversation on the page: its id, or empty for a new chat. */
+  conversation: string
+  onChange: (mode: PermissionMode) => void
+}) {
   const [open, setOpen] = useState(false)
-  /** The question before 完全权限 is open: the mode changes only on its yes. */
-  const [asking, setAsking] = useState(false)
+  /**
+   * The conversation the question before 完全权限 was asked in, while it is open: the mode changes
+   * only on its yes, and only there.
+   */
+  const [asking, setAsking] = useState<string | null>(null)
   const rootRef = useRef<HTMLDivElement>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
   const menuRef = useRef<HTMLDivElement>(null)
@@ -40,6 +53,13 @@ export function ModeMenu({ mode, onChange }: { mode: PermissionMode; onChange: (
     if (refocus) triggerRef.current?.focus()
   }
   useOutsidePress(open, rootRef, () => close(false))
+
+  // The message box stays as the page goes to another conversation, and a notice in the corner can
+  // take it there while the question is open: a question asked in one conversation is not left
+  // standing over another. It goes, and nothing changes.
+  useEffect(() => {
+    if (asking !== null && asking !== conversation) setAsking(null)
+  }, [asking, conversation])
 
   // The keyboard starts on the mode in force.
   useEffect(() => {
@@ -94,7 +114,7 @@ export function ModeMenu({ mode, onChange }: { mode: PermissionMode; onChange: (
                   // Nothing held back: asked first, each time.
                   if (id === 'full') {
                     close(false)
-                    setAsking(true)
+                    setAsking(conversation)
                     return
                   }
                   onChange(id)
@@ -112,15 +132,17 @@ export function ModeMenu({ mode, onChange }: { mode: PermissionMode; onChange: (
           })}
         </div>
       )}
-      {asking && (
+      {asking !== null && (
         <FullAccessAsk
           onConfirm={() => {
-            setAsking(false)
-            onChange('full')
+            const askedIn = asking
+            setAsking(null)
+            // Only for the conversation it was asked in, even where the page has just gone elsewhere.
+            if (askedIn === conversation) onChange('full')
             triggerRef.current?.focus()
           }}
           onCancel={() => {
-            setAsking(false)
+            setAsking(null)
             triggerRef.current?.focus()
           }}
         />

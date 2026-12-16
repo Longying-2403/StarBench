@@ -27,6 +27,7 @@ import {
   cleanText,
   defaultScope,
   holdsIn,
+  isMemoryCommand,
   isMemoryKind,
   isProviderMode,
   listLimit,
@@ -61,7 +62,7 @@ import type { TurnOptions } from './agent.ts'
 import { KeptFile, isHeld, look, lookAtJson, writeJson, writeTextFile } from './json-file.ts'
 import type { KeptFileTold } from './json-file.ts'
 import { Tightenings } from './memory-tightened.ts'
-import type { TightenedNotes } from './memory-tightened.ts'
+import type { KeptBackNow, NotePlace, TightenedNotes } from './memory-tightened.ts'
 import type { SkillStore } from './skills.ts'
 import { ToolRegistry } from './tools.ts'
 import type { CallContext, ToolSpec } from './tools.ts'
@@ -176,6 +177,14 @@ async function firstSettings(dir: string): Promise<Record<string, unknown>> {
   return { ...MEMORY_DEFAULTS }
 }
 
+/**
+ * How the folder of a workspace's notes is named where it is written down which notes were kept
+ * back (memory-tightened.ts): by the end of its name alone, which comes from the folder of the
+ * workspace. What stands before that is how that folder is written, which can differ for the same
+ * one, and is not to be in yet another file.
+ */
+const workspacePlace = (dir: string): NotePlace => `workspace-${(/-([0-9a-f]{10})$/i.exec(dir)?.[1] ?? dir).toLowerCase()}`
+
 export class MemoryService {
   private opts: MemoryServiceOptions
   /** Off until it is known what the person chose. */
@@ -198,7 +207,11 @@ export class MemoryService {
     this.tightenings = new Tightenings({
       file: path.join(opts.dir, 'tightened.json'),
       now: () => this.now(),
-      unwritten: () => this.anyKeptBack(),
+      unwritten: async () => {
+        const now = await this.keptBackNow()
+        return !now.whole || now.places.size > 0
+      },
+      places: () => this.keptBackNow(),
       ...(opts.tightenedMax === undefined ? {} : { max: opts.tightenedMax })
     })
     this.file = new KeptFile(path.join(opts.dir, 'settings.json'), {
@@ -227,19 +240,24 @@ export class MemoryService {
   }
 
   /**
-   * Whether a note is kept to this computer now, everywhere or in the folder of any workspace, or
-   * one cannot be read for now, which may be such a one. Asked where nothing is written down yet
-   * of the notes that were kept back (memory-tightened.ts): one of these may have been shared before.
+   * The notes that are kept to this computer now, everywhere and in the folder of every
+   * workspace, by name, and whether each note could be read: one that cannot be may be such a one.
+   * Asked where what is written down of the notes that were kept back does not tell enough
+   * (memory-tightened.ts): where nothing is yet, as one of these may have been shared before, and
+   * where it is not told where they are.
    */
-  private async anyKeptBack(): Promise<boolean> {
-    const folders: [dir: string, scope: MemoryScope][] = [[this.globalDir(), 'global']]
+  private async keptBackNow(): Promise<KeptBackNow> {
+    const folders: [dir: string, scope: MemoryScope, place: NotePlace][] = [[this.globalDir(), 'global', 'global']]
     const root = path.join(this.opts.dir, 'workspaces')
-    for (const dir of await this.listDir(root)) if (dir.isDirectory()) folders.push([path.join(root, dir.name), 'workspace'])
-    for (const [dir, scope] of folders) {
+    for (const dir of await this.listDir(root)) if (dir.isDirectory()) folders.push([path.join(root, dir.name), 'workspace', workspacePlace(dir.name)])
+    const places = new Map<string, NotePlace[]>()
+    let whole = true
+    for (const [dir, scope, place] of folders) {
       const notes = await this.readNotes(dir, scope)
-      if (notes.unread.length > 0 || notes.entries.some((entry) => entry.localOnly)) return true
+      if (notes.unread.length > 0) whole = false
+      for (const entry of notes.entries) if (entry.localOnly) places.set(entry.id, [...(places.get(entry.id) ?? []), place])
     }
-    return false
+    return { places, whole }
   }
 
   private now(): number {
@@ -253,6 +271,15 @@ export class MemoryService {
    */
   async init(): Promise<void> {
     await this.file.read()
+  }
+
+  /**
+   * Whether the skill of that name that was found in that folder is one of the memory's own
+   * commands (memory-commands/). One of the person's or of a plugin can have the same name and
+   * is taken first then (skills.ts): told apart by where it is, as a plugin can call itself anything.
+   */
+  ownsCommand(name: string, dir: string): boolean {
+    return isMemoryCommand(name) && this.opts.commandsDir !== undefined && path.dirname(path.resolve(dir)) === path.resolve(this.opts.commandsDir)
   }
 
   /** The commands go with the memory: offered while it is on, gone while it is off. */
@@ -281,6 +308,11 @@ export class MemoryService {
     const key = folderKey(folder, this.opts.windows)
     const hash = createHash('sha256').update(key).digest('hex').slice(0, 10)
     return path.join(this.opts.dir, 'workspaces', `${safeName(folderName(folder))}-${hash}`)
+  }
+
+  /** Where a note is, as it is named where it is written down which notes were kept back (memory-tightened.ts). */
+  private placeOf(entry: Pick<MemoryEntry, 'scope' | 'workspace'>): NotePlace {
+    return entry.scope === 'global' ? 'global' : workspacePlace(path.basename(this.workspaceDir(entry.workspace ?? '')))
   }
 
   private fileOf(entry: Pick<MemoryEntry, 'id' | 'scope' | 'workspace'>): string {
@@ -409,15 +441,19 @@ export class MemoryService {
    * have to then, until the note is let be shared again.
    */
   private async replace(before: MemoryEntry, after: MemoryEntry, audience: keyof typeof NOTE_MOVE_ERRORS = 'page'): Promise<void> {
+    const [from, to] = [this.placeOf(before), this.placeOf(after)]
     if (!before.localOnly && after.localOnly === true) {
-      await this.tightenings.note(after.id).catch((err: unknown) => {
+      await this.tightenings.note(after.id, to).catch((err: unknown) => {
         console.error('[memory] a note was not made private, as that could not be written down:', err instanceof Error ? err.message : err)
         throw new Error(audience === 'model' ? NOT_KEPT_BACK : noteNotKeptBackText())
       })
-    }
+    } else if (before.localOnly) await this.tightenings.settle()
     await this.replaceNow(before, after, audience)
-    // Shared again: nothing of it has to be kept back any more.
-    if (before.localOnly && !after.localOnly) await this.tightenings.lift(after.id)
+    if (!before.localOnly) return
+    // Shared again: nothing of it has to be kept back any more. Another note of its name, in another workspace, is as it was.
+    if (!after.localOnly) await this.tightenings.lift(after.id, from)
+    // Kept to this computer as before, but with other notes now: what was written down of it goes along.
+    else if (from !== to) await this.tightenings.move(after.id, from, to)
   }
 
   private async replaceNow(before: MemoryEntry, after: MemoryEntry, audience: keyof typeof NOTE_MOVE_ERRORS): Promise<void> {
@@ -550,6 +586,10 @@ export class MemoryService {
       accessOf: (name) => (ours.has(name) ? 'read' : (base.accessOf?.(name) ?? (base.needsPermission(name) ? 'other' : 'read'))),
       accessFor: async (name, rawArgs, folder) =>
         ours.has(name) ? 'read' : ((await base.accessFor?.(name, rawArgs, folder)) ?? base.accessOf?.(name) ?? (base.needsPermission(name) ? 'other' : 'read')),
+      // The memory's own tools write through no connector: what is asked of those of the others is handed on.
+      refusalOf: (name, rawArgs) => (ours.has(name) ? null : (base.refusalOf?.(name, rawArgs) ?? null)),
+      writesOf: (name) => (ours.has(name) ? undefined : base.writesOf?.(name)),
+      lookOf: async (name, rawArgs, signal) => (ours.has(name) ? null : ((await base.lookOf?.(name, rawArgs, signal)) ?? null)),
       mustAsk: (name, rawArgs) => {
         if (!ours.has(name)) return base.mustAsk?.(name, rawArgs) ?? false
         if (name !== 'remember') return false

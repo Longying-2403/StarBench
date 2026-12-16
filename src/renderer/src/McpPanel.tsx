@@ -320,7 +320,7 @@ function ServerForm({
           ? ui('环境变量的值会用系统凭据加密后保存在本机，表单里不显示；换电脑或换 Windows 账户后要重新填。')
           : ui('请求头的值会用系统凭据加密后保存在本机，表单里不显示；换电脑或换 Windows 账户后要重新填。')}
         <br />
-        {local ? ui('参数不加密，会照原样写进 mcp.json：token 之类请放进环境变量。') : ui('网址不加密，会照原样写进 mcp.json：token 之类请放进请求头。')}
+        {local ? ui('参数不加密，会照原样写进 mcp.json：令牌之类请放进环境变量。') : ui('网址不加密，会照原样写进 mcp.json：令牌之类请放进请求头。')}
       </p>
       {error && (
         <div className="msg-error" role="alert">
@@ -671,7 +671,15 @@ export function McpPanel({ onCount }: { onCount?: (count: number) => void }) {
     ) : adding === 'json' ? (
       <div className="mcp-panel">
         <h3>{ui('直接编辑 mcp.json（高级）')}</h3>
-        <p className="hint">{ui('格式和其他应用通用。加密保存的值写作 {0}：留着它就是不改；要换值就填新的，或在列表里点那一行的编辑按钮。', ui('<已加密>'))}</p>
+        <p className="hint">
+          {ui('格式和其他应用通用。加密保存的值写作 {0}：留着它就是不改；要换值就填新的，或在列表里点那一行的编辑按钮。', ui('<已加密>'))}
+          {json?.includes(ui('<已隐藏>')) && (
+            <>
+              <br />
+              {ui('写作 {0} 的值写法不对，所以没有显示：值要是一段带引号的文字。换成真正的值才能保存；想看原来写了什么，用别的编辑器打开 mcp.json。', ui('<已隐藏>'))}
+            </>
+          )}
+        </p>
         <textarea
           className="mcp-mono"
           rows={14}

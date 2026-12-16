@@ -52,6 +52,21 @@ export const NEWS: readonly BuildNews[] = [
       'Git for Windows 太旧时，会提醒你更新。',
       '简体界面里还是英文的提示，补上了简体。'
     ]
+  },
+  {
+    tag: 'v0.1.0-r.18',
+    // New on a tab: what the connector of the plugins page may write. Sending while the model works is on no tab, and is only listed.
+    places: ['plugins/connectors'],
+    lines: [
+      '模型工作时也能发消息：它做完这一步就会看到；等不了可以点“立即发送”。',
+      'GitHub 连接器可以写入了：要另外开启，每一次写入都会先问你。',
+      '再另外允许以后，模型还可以用连接器合并 Pull Request，每一次合并也都会先问你。',
+      '选“完全权限”的确认框开着时换了对话，不会再把另一个对话设成完全权限。',
+      '合并 worktree 或撤回时，主文件夹被别的程序动过，会先停下来告诉你。',
+      'DeepSeek 开着联网搜索时，模型以前常常只用搜索；现在应用会告诉它，连接器和别的工具也都能用。',
+      '消息在发出前就被拒（例如模型服务用不了）时，写的字和附件会放回输入框，不会再丢。',
+      '粘贴或拖进来的文件还没添加好就发送时，消息先不发，不会再丢下文件先发出去。'
+    ]
   }
 ]
 

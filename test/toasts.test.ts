@@ -20,7 +20,7 @@ test('a notice is shown, newest at the top, and goes away by itself when its tim
 
   const first = toasts.add({ title: '正在使用 ChatGPT 套餐', text: '消息会计入你的套餐额度。', link: { label: '管理用量', href: 'https://example.com/usage' } })
   assert.deepEqual(toasts.snapshot(), [
-    { id: first, kind: 'info', title: '正在使用 ChatGPT 套餐', text: '消息会计入你的套餐额度。', link: { label: '管理用量', href: 'https://example.com/usage' }, sticky: false, paused: false }
+    { id: first, kind: 'info', title: '正在使用 ChatGPT 套餐', text: '消息会计入你的套餐额度。', link: { label: '管理用量', href: 'https://example.com/usage' }, sticky: false, looked: false, paused: false, covered: false }
   ])
   pass(2000)
   toasts.add({ kind: 'success', title: '调试面板已启用' })
@@ -90,6 +90,89 @@ test('the time of a notice stands still while it is looked at', (t) => {
   toasts.pause(id)
   toasts.resume(id)
   assert.deepEqual(toasts.snapshot().map((toast) => [toast.title, toast.paused]), [['出错', false]])
+})
+
+test('the time of a notice stands still while it is held back, and runs on only once it is drawn again and not looked at', (t) => {
+  const { toasts, titles, pass } = store(t)
+  const id = toasts.add({ title: '被确认卡挡住的提示' })
+  let told = 0
+  toasts.subscribe(() => told++)
+  pass(1000)
+  toasts.cover(id, true)
+  assert.deepEqual([toasts.snapshot()[0].covered, toasts.snapshot()[0].paused], [true, true])
+  assert.equal(told, 1, 'said once')
+  toasts.cover(id, true)
+  assert.equal(told, 1, 'and not again while nothing changes')
+  pass(60_000)
+  assert.deepEqual(titles(), ['被确认卡挡住的提示'], 'however long the question stands there')
+  // Looked at and let go while it is held back (the pointer was on it as the question came): its time still stands.
+  toasts.pause(id)
+  toasts.pause(id)
+  assert.deepEqual([toasts.snapshot()[0].looked, toasts.snapshot()[0].covered, toasts.snapshot()[0].paused, told], [true, true, true, 2], 'looked at twice is looked at once')
+  toasts.resume(id)
+  toasts.resume(id)
+  assert.deepEqual([toasts.snapshot()[0].looked, toasts.snapshot()[0].covered, toasts.snapshot()[0].paused, told], [false, true, true, 3])
+  pass(60_000)
+  assert.deepEqual(titles(), ['被确认卡挡住的提示'])
+  // Drawn again with the pointer on it: its time stands until the pointer leaves.
+  toasts.pause(id)
+  toasts.cover(id, false)
+  assert.deepEqual([toasts.snapshot()[0].covered, toasts.snapshot()[0].paused], [false, true])
+  pass(60_000)
+  assert.deepEqual(titles(), ['被确认卡挡住的提示'])
+  toasts.resume(id)
+  assert.deepEqual([toasts.snapshot()[0].covered, toasts.snapshot()[0].paused], [false, false])
+  // It goes on with the five seconds it had left, not with a time of its own again.
+  pass(4999)
+  assert.deepEqual(titles(), ['被确认卡挡住的提示'])
+  pass(1)
+  assert.deepEqual(titles(), [])
+
+  // One that stays until it is closed is held back and looked at all the same, and has no time to hold; one that is gone is not there for either.
+  const sticky = toasts.add({ kind: 'error', title: '出错' })
+  toasts.cover(sticky, true)
+  toasts.pause(sticky)
+  toasts.cover(id, true)
+  toasts.pause(id)
+  assert.deepEqual(toasts.snapshot().map((toast) => [toast.title, toast.looked, toast.covered, toast.paused]), [['出错', true, true, false]])
+  toasts.cover(sticky, false)
+  toasts.resume(sticky)
+  assert.deepEqual(toasts.snapshot().map((toast) => [toast.title, toast.looked, toast.covered, toast.paused]), [['出错', false, false, false]])
+
+  // Held back, and then its place is taken by a newer notice of the same thing, or it is pushed out: nothing of it is left to hold.
+  const keyed = toasts.add({ title: '第一次', key: 'same' })
+  toasts.cover(keyed, true)
+  toasts.pause(keyed)
+  const anew = toasts.add({ title: '第二次', key: 'same' })
+  assert.deepEqual(toasts.snapshot().map((toast) => [toast.title, toast.looked, toast.covered, toast.paused]), [['第二次', false, false, false], ['出错', false, false, false]])
+  toasts.resume(keyed)
+  toasts.cover(keyed, false)
+  pass(5999)
+  assert.deepEqual(titles(), ['第二次', '出错'])
+  pass(1)
+  assert.deepEqual(titles(), ['出错'], 'the newer one had its own six seconds')
+  assert.equal(anew > keyed, true)
+})
+
+test('a notice that was held back and is drawn again takes no press for a moment, and one that goes while it is held back stays so as it goes', (t) => {
+  const { toasts, pass } = store(t)
+  const drawn = new DrawnToasts(toasts)
+  const id = toasts.add({ kind: 'error', title: '出错' })
+  pass(TOAST_IN_MS + TOAST_STILL_MS)
+  assert.equal(drawn.takesPress(id), true)
+  toasts.cover(id, true)
+  assert.equal(drawn.snapshot()[0].toast.covered, true, 'what is drawn says so')
+  pass(10_000)
+  toasts.cover(id, false)
+  assert.deepEqual([drawn.snapshot()[0].toast.covered, drawn.takesPress(id)], [false, false], 'it has come as suddenly as a new one')
+  pass(TOAST_STILL_MS - 1)
+  assert.equal(drawn.takesPress(id), false)
+  pass(1)
+  assert.equal(drawn.takesPress(id), true)
+  // Taken away while it is held back: it is drawn going where it stood, held back as it was.
+  toasts.cover(id, true)
+  toasts.dismiss(id)
+  assert.deepEqual(drawn.snapshot().map((row) => [row.toast.covered, row.leaving]), [[true, true]])
 })
 
 test('one of the same thing takes the place of the first, and can be taken away by what it is of', (t) => {
@@ -391,4 +474,36 @@ test('the notices have room for a sentence or two, give way in a narrow column, 
   // The sidebar's width is known where they are placed, folded or not.
   assert.match(css, /\n\s*--sidebar:\s*clamp\(/)
   assert.match(css, /:root\[data-sidebar-folded\] \{\s*--sidebar:\s*\d+px;/)
+})
+
+test('a notice that waits to be closed and is pushed out because more came comes back once there is room, unless what it is of was taken away or said anew', (t) => {
+  const { toasts, titles, pass } = store(t)
+  toasts.add({ title: '待确认 1', sticky: true, key: 'permission:a' })
+  toasts.add({ title: '待确认 2', sticky: true, key: 'permission:b' })
+  toasts.add({ title: '没发出 3', sticky: true, key: 'left:c' })
+  // A fourth, short one: the oldest of those that wait to be closed gives way, and is kept aside.
+  toasts.add({ title: '一句短的' })
+  assert.deepEqual(titles(), ['一句短的', '没发出 3', '待确认 2'])
+  // Its time is up: the one kept aside is back, where its age puts it.
+  pass(TOAST_MS)
+  assert.deepEqual(titles(), ['没发出 3', '待确认 2', '待确认 1'])
+  // Pushed out again, and what it is of taken away meanwhile: it does not come back.
+  toasts.add({ title: '又一句短的' })
+  assert.deepEqual(titles(), ['又一句短的', '没发出 3', '待确认 2'])
+  toasts.dismissKey('permission:a')
+  pass(TOAST_MS)
+  assert.deepEqual(titles(), ['没发出 3', '待确认 2'])
+  // Pushed out, and said anew by a newer one of the same thing: said once.
+  toasts.add({ title: 'A', sticky: true })
+  assert.deepEqual(titles(), ['A', '没发出 3', '待确认 2'])
+  toasts.add({ title: 'B', sticky: true })
+  assert.deepEqual(titles(), ['B', 'A', '没发出 3'])
+  toasts.add({ title: '待确认 2，又一次', sticky: true, key: 'permission:b' })
+  assert.deepEqual(titles(), ['待确认 2，又一次', 'B', 'A'])
+  // Closed by the person: room again, and the one kept aside (没发出 3) is back; 待确认 2 is not, as it was said anew.
+  const newest = toasts.snapshot()[0]
+  toasts.dismiss(newest.id)
+  assert.deepEqual(titles(), ['B', 'A', '没发出 3'])
+  toasts.dismissKey('left:c')
+  assert.deepEqual(titles(), ['B', 'A'])
 })

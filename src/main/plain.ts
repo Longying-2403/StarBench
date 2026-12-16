@@ -22,6 +22,8 @@ const QUOTE = '| '
 const RESULT_END = '[End of the tool output]'
 /** What stands for the reply that never came, where the person wrote next after the results of tools. */
 const NO_REPLY = '(No reply followed: the turn ended here.)'
+/** The same, where the person said it into a turn that went on (插话): no reply was due yet, and the turn did not end there. */
+const SAID_MEANWHILE = '(No reply yet: the user wrote the next message while the turn went on.)'
 /** Everything that ends a line, for whoever reads the text: a result must not begin a line of its own by one of the rarer ones. */
 const LINE_END = /\r\n|[\n\r\p{Zl}\p{Zp}\u0085\v\f]/u
 
@@ -99,10 +101,10 @@ export function plainMessages(messages: readonly ChatMessage[]): ChatMessage[] {
       continue
     }
     if (message.role === 'user') {
-      if (results) out.push({ role: 'assistant', content: NO_REPLY })
+      if (results) out.push({ role: 'assistant', content: message.interjected ? SAID_MEANWHILE : NO_REPLY })
       results = null
       // As the person sent it: the text of a skill they picked and the files they attached are theirs. When it was sent, and how, is the app's to know.
-      const { at: _when, plain: _how, ...said } = message
+      const { at: _when, plain: _how, interjected: _meanwhile, ...said } = message
       out.push(said)
       continue
     }
