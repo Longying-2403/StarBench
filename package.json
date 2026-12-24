@@ -19,6 +19,8 @@
   "scripts": {
     "postinstall": "node node_modules/electron/install.js",
     "dev": "electron-vite dev",
+    "dev:documents": "npm run build:documents && node scripts/dev-documents.mjs",
+    "build:documents": "cargo build --release --locked --manifest-path native/document-reader/Cargo.toml",
     "build": "electron-vite build",
     "start": "electron-vite preview",
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",

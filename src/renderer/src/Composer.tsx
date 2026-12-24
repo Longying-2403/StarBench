@@ -9,6 +9,8 @@ import { SEND_KEYS, keysInText, sendsMessage } from '../../shared/shortcuts.ts'
 import type { ModelInfo, ReasoningEffort, Settings, SkillInfo, WaitingShown } from '../../shared/types.ts'
 import { ui } from '../../shared/ui-text.ts'
 import { AttachmentRow, attachable, largeText, problemsText } from './Attachments.tsx'
+import { hasDocument } from '../../shared/documents.ts'
+import { DocumentPicker, isSource, originalMode } from './DocumentPreview.tsx'
 import { ModeMenu } from './ModeMenu.tsx'
 import { draftWith, filesWith, pickedWith } from './box-back.ts'
 import { ModelControl } from './ModelControl.tsx'
@@ -122,6 +124,19 @@ export function Composer({
   const [picked, setPicked] = useState<string | null>(null)
   /** The files put with the message being written. */
   const [files, setFiles] = useState<Attachment[]>([])
+  const [previewId, setPreviewId] = useState('')
+  const sources = files.filter(isSource)
+  const preview = sources.find((f) => f.sourceId === previewId)
+  const limited = files.some(hasDocument)
+  const previousSources = useRef<string[]>([])
+  useEffect(() => {
+    const ids = files.filter(isSource).map((f) => f.sourceId)
+    for (const id of previousSources.current) if (!ids.includes(id)) void api.releaseDocument(id)
+    previousSources.current = ids
+  }, [files])
+  useEffect(() => () => {
+    for (const id of previousSources.current) void api.releaseDocument(id)
+  }, [])
   /** Files are being held over the box, about to be dropped on it. */
   const [dropping, setDropping] = useState(false)
   /** The draft for which Escape closed the "/" menu, so it stays closed until the text changes. */
@@ -148,7 +163,8 @@ export function Composer({
   const provider = settings?.providers.find((p) => p.id === settings.activeProviderId)
   const providerKey = provider ? `${provider.kind}\n${provider.baseURL}\n${provider.auth ?? ''}` : ''
   useEffect(() => {
-    const fresh = placeNews(files, provider, toldPlace.current)
+    // Documents with a preview control already show their current mode next to the filename.
+    const fresh = placeNews(files.filter((f) => !isSource(f)), provider, toldPlace.current)
     if (fresh.length) notify(() => ({ kind: 'warning', ...placeNotice(fresh) }))
   }, [files, providerKey])
 
@@ -308,6 +324,11 @@ export function Composer({
       return
     }
     if (!text && files.length === 0) return
+    if (preview) return
+    if (running && limited) {
+      notify(() => ({ kind: 'warning', title: ui('还没有发送'), text: ui('请等当前回复结束后再发送文件选段。') }))
+      return
+    }
     if (running) {
       // At work: what is sent now waits for the model to finish the step it is at (插话). A skill
       // is picked for a message that begins a turn, so one with a skill stays in the box.
@@ -424,6 +445,20 @@ export function Composer({
           if (roomFor(filesIn(message ? [message] : (left?.messages ?? [])))) onBackLeft(message?.id)
         }}
       />
+      {sources.length > 0 && <div className="doc-choices">
+        {sources.map((file) => <button className="btn btn-small" disabled={!!blocked} key={file.sourceId} onClick={() => setPreviewId(file.sourceId)}>
+          {ui('在本机提取')} · {file.name} · {originalMode(file, provider)}
+        </button>)}
+      </div>}
+      {limited && <div className="doc-choices">{running ? ui('请等当前回复结束后再发送文件选段。') : ui('文件选段只能发给确认时的模型。')}</div>}
+      {preview && <DocumentPicker key={[conversation, previewId, providerKey, provider?.id, provider?.model].join('|')}
+        file={preview} provider={provider} room={MAX_ATTACHMENTS - files.length + 1}
+        done={(replacement) => {
+          if (replacement) setFiles((now) => now.length - 1 + replacement.length > MAX_ATTACHMENTS
+            ? now : now.flatMap((file) => isSource(file) && file.sourceId === previewId ? replacement : [file]))
+          setPreviewId('')
+        }}
+      />}
       <AttachmentRow
         files={files}
         onRemove={(index) => setFiles((now) => now.filter((_, i) => i !== index))}
@@ -486,7 +521,7 @@ export function Composer({
           type="button"
           className="send"
           onClick={submit}
-          disabled={Boolean(blocked) || (!draft.trim() && files.length === 0) || (running && (picked !== null || !conversation))}
+          disabled={Boolean(blocked) || !!preview || (!draft.trim() && files.length === 0) || (running && (limited || picked !== null || !conversation))}
           aria-label={running ? sayTip : ui('发送')}
           data-tip={running ? (picked ? ui('带 Skill 的消息要等这一轮结束再发') : sayTip) : ui('发送（{0}）', sendKeys)}
         >

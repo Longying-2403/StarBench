@@ -129,6 +129,10 @@ const api: HarnessApi = {
   pageConversation: (id) => ipcRenderer.send('page:conversation', id),
   send: (sessionId, workspace, text, skill, extras) => ipcRenderer.invoke('agent:send', sessionId, workspace, text, skill, extras),
   pickAttachments: () => ipcRenderer.invoke('attachments:pick'),
+  previewDocument: (request) => ipcRenderer.invoke('documents:preview', request),
+  selectDocument: (selection) => ipcRenderer.invoke('documents:select', selection),
+  closeDocument: (jobId) => ipcRenderer.invoke('documents:close', jobId),
+  releaseDocument: (id) => ipcRenderer.invoke('documents:release', id),
   readAttachments: (files) => ipcRenderer.invoke('attachments:read', files),
   pathOf: (file) => {
     try {

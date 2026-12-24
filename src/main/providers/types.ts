@@ -9,6 +9,8 @@ import type { WireProbe } from '../trace.ts'
 
 /** Everything needed to reach one model of one configured provider. */
 export interface Connection {
+  /** Opaque destination revision for checking local document selections. */
+  documentTarget?: string
   /** Id of the configured provider; recorded on the messages it writes. */
   provider: string
   /** The provider's name as the settings show it, which the model is told along with its own. */

@@ -7,6 +7,7 @@ import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { categoryOf } from '../shared/archive-categories.ts'
 import { readsPdfs } from '../shared/attachments.ts'
+import { destinationId } from './documents.ts'
 import { readConversationModel } from '../shared/conversation-model.ts'
 import type { CompactionSettings } from '../shared/compaction.ts'
 import { NOT_SAVED, SESSION_BROKEN, notKept, notRead, notSaved } from '../shared/own-files.ts'
@@ -806,10 +807,24 @@ export async function trialConnection(input: ProviderInput): Promise<Connection 
  * has and that is not stored. Null when it has no key and no usable sign-in, and is not a local
  * service that needs neither.
  */
+// Use the saved ciphertext revision, never a plaintext key or its hash. Rotating it invalidates drafts.
+function documentTarget(provider: StoredProvider): string | undefined {
+  if (provider.auth === 'chatgpt') return undefined
+  return destinationId(provider.id, provider.kind, provider.baseURL, provider.model, provider.encryptedKey ?? '')
+}
+
+/** Preview needs only a configuration snapshot. Do not sign in or contact the service. */
+export async function documentDestination() {
+  await lastChange
+  const provider = model.activeProvider(await loadStored())
+  return provider ? { provider: provider.id, baseURL: provider.baseURL, model: provider.model, documentTarget: documentTarget(provider) } : null
+}
+
 async function connectionOf(provider: StoredProvider, typedKey?: string): Promise<Connection | null> {
   const common = {
     provider: provider.id,
     providerName: provider.name,
+    documentTarget: typedKey ? undefined : documentTarget(provider),
     kind: provider.kind,
     model: provider.model,
     reasoningEffort: model.effortOf(provider),

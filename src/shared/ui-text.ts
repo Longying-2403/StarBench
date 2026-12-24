@@ -4,6 +4,7 @@ import type { UiLanguage } from './ui-language.ts'
 import { chat } from './ui-copy/chat.ts'
 import { connectors } from './ui-copy/connectors.ts'
 import { diagnostics } from './ui-copy/diagnostics.ts'
+import { documents } from './ui-copy/documents.ts'
 import { files } from './ui-copy/files.ts'
 import { git } from './ui-copy/git.ts'
 import { memory } from './ui-copy/memory.ts'
@@ -15,7 +16,7 @@ import { simplified } from './ui-copy/simplified.ts'
 import { usage } from './ui-copy/usage.ts'
 import { worktree } from './ui-copy/worktree.ts'
 
-const rows = [...chat, ...connectors, ...diagnostics, ...files, ...git, ...memory, ...plugins, ...punctuation, ...services, ...settings, ...usage, ...worktree] as const
+const rows = [...chat, ...connectors, ...diagnostics, ...documents, ...files, ...git, ...memory, ...plugins, ...punctuation, ...services, ...settings, ...usage, ...worktree] as const
 export type UiKey = (typeof rows)[number][0]
 
 /** Each row defines one key in all three languages. The original wording is its stable identifier. */

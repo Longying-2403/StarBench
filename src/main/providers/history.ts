@@ -99,7 +99,9 @@ export function userText(message: Extract<ChatMessage, { role: 'user' }>, connec
             ? [goneImageNote(file)]
             : connection?.noImages
               ? [imageNote(file)]
-              : []
+              : file.document
+                ? ['<attached-image name="' + file.name.replace(/["<>]/g, '_') + '" />']
+                : []
   )
   if (files.length === 0) return typed
   return typed ? `${files.join('\n\n')}\n\n${typed}` : files.join('\n\n')

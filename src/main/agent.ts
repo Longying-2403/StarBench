@@ -997,6 +997,8 @@ export async function runTurn(asked: TurnOptions): Promise<void> {
      */
     const withoutImages = (err: unknown): Promise<ModelReply> => {
       if (!(err instanceof ImagesRefused) || talk.connection.noImages) throw err
+      // Never retry a selected document as filenames, even if an older turn carries it.
+      if (stored.some((m) => m.role === 'user' && m.attachments?.some((f) => f.kind === 'image' && f.document))) throw err
       talk.connection = { ...talk.connection, noImages: true }
       opts.emit({
         type: 'notice',
