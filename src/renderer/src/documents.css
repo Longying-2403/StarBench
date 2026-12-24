@@ -1,0 +1,51 @@
+.doc-choices, .doc-options, .doc-picker footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.doc-choices { padding: 2px 8px; font-size: 12px; color: var(--muted); }
+.doc-choices button { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.doc-picker {
+  width: min(740px, 94vw);
+  max-height: 88vh;
+  box-sizing: border-box;
+  border: 1px solid var(--border);
+  background: var(--panel);
+  color: var(--text);
+  border-radius: 16px;
+  padding: 20px;
+  font-size: 14px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  user-select: text;
+  box-shadow: 0 20px 70px #0004;
+}
+.doc-picker[open] { display: flex; flex-direction: column; gap: 10px; }
+.doc-picker::backdrop { background: #10131b88; }
+.doc-picker header strong { font-size: 17px; }
+.doc-picker p { margin: 2px 0; font-size: 13px; color: var(--muted); }
+.doc-picker .doc-alert { color: var(--warn); font-size: 13px; }
+.doc-picker input { accent-color: var(--accent); }
+.doc-options { align-items: end; }
+.doc-options label { display: grid; font-size: 12px; gap: 4px; }
+.doc-options input, .doc-options select {
+  width: 118px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  color: inherit;
+  border-radius: 6px;
+  padding: 6px;
+}
+.doc-units { min-height: 75px; overflow: auto; overscroll-behavior: contain; }
+.doc-units article {
+  padding: 10px;
+  background: var(--bg);
+  border-radius: 8px;
+  margin-bottom: 8px;
+}
+.doc-units label { display: flex; align-items: center; gap: 8px; }
+.doc-units pre { white-space: pre-wrap; margin: 6px 0 4px 24px; font: inherit; }
+.doc-image { flex-wrap: wrap; margin: 8px 0 0 24px; }
+.doc-image img { max-width: min(52%, 320px); max-height: 260px; object-fit: contain; }
+.doc-picker footer span { margin-left: auto; font-size: 12px; }

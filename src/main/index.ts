@@ -57,6 +57,10 @@ import { MEMORY_READ_MAX, modelContext, remoteProviderIds } from './memory-histo
 import type { RoomOptions, TurnOptions } from './agent.ts'
 import { setAppMenu } from './app-menu.ts'
 import { attachData, attachFiles } from './attachments.ts'
+import { DocumentShelf, containsDocument, documentHistory } from './documents.ts'
+import { hasDocument } from '../shared/documents.ts'
+import type { DocumentRequest, DocumentSelection } from '../shared/documents.ts'
+import { storedWeight, TARGET_SHARE, sendable } from './compaction.ts'
 import { BOX_TAKES_PASTE, FOCUS_BOX, contextMenu } from './context-menu.ts'
 import type { MenuPlace } from './context-menu.ts'
 import { conversationName } from './conversation-name.ts'
@@ -498,6 +502,9 @@ const PAGE_DIR = path.join(import.meta.dirname, '../renderer')
 const PAGE_FILE = path.join(PAGE_DIR, 'index.html')
 /** Set while developing: the page then comes from a local server and not from a file. */
 const DEV_PAGE_URL = app.isPackaged ? undefined : process.env.ELECTRON_RENDERER_URL
+const documents = !app.isPackaged && process.platform === 'win32' && process.env.STARBENCH_DOCUMENTS === '1'
+  ? new DocumentShelf(path.join(app.getAppPath(), 'native/document-reader/target/release/starbench-document.exe'))
+  : undefined
 
 /**
  * Shows the menu of a right-click in the window (context-menu.ts). Outside a box that takes text,
@@ -548,10 +555,13 @@ function createWindow(): void {
   })
   mainWindow.once('ready-to-show', () => mainWindow?.show())
   mainWindow.on('closed', () => {
+    documents?.clear()
     mainWindow = null
     pageTells = false
   })
   mainWindow.webContents.on('render-process-gone', () => (pageTells = false))
+  mainWindow.webContents.on('did-start-loading', () => documents?.clear())
+  mainWindow.webContents.on('render-process-gone', () => documents?.clear())
 
   // Model output can contain links; open them in the real browser, never in the app window.
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
@@ -987,7 +997,7 @@ async function nameConversation(session: Session, connection: Connection): Promi
         signal: controller.signal,
         // What it cost is counted with the rest, while the app keeps count.
         measured: (await store.countsStats()) ? (measure) => usage.record(measure, connection.providerName) : undefined,
-        trace: {
+        trace: containsDocument(session.messages) ? undefined : {
           get active() {
             return trace.active
           },
@@ -1245,7 +1255,7 @@ function registerIpc(): void {
     if (!mainWindow) return { files: [], problems: [] }
     const result = await dialog.showOpenDialog(mainWindow, { properties: ['openFile', 'multiSelections'] })
     if (result.canceled) return { files: [], problems: [] }
-    return attachFiles(result.filePaths)
+    return attachFiles(result.filePaths, documents?.keep)
   })
   ipcMain.handle('attachments:read', (_e, files: unknown): AttachmentsRead => {
     const given = Array.isArray(files) ? files : []
@@ -1256,9 +1266,17 @@ function registerIpc(): void {
         return data instanceof ArrayBuffer || ArrayBuffer.isView(data)
           ? [{ name: String(name ?? ''), data: data instanceof ArrayBuffer ? new Uint8Array(data) : new Uint8Array(data.buffer, data.byteOffset, data.byteLength), size, path: where }]
           : []
-      })
+      }), documents?.keep
     )
   })
+
+  const page = () => mainWindow?.webContents
+  pageIpc.handle('documents:preview', fromPageAlone(page, async (_e, request: DocumentRequest) =>
+    documents?.preview(request, store.documentDestination) ?? 'EXPIRED'))
+  pageIpc.handle('documents:select', fromPageAlone(page, async (_e, selection: DocumentSelection) =>
+    documents?.select(selection, await store.documentDestination()) ?? 'EXPIRED'))
+  pageIpc.handle('documents:close', fromPageAlone(page, (_e, id: string) => documents?.close(id)))
+  pageIpc.handle('documents:release', fromPageAlone(page, (_e, id: string) => documents?.release(id)))
 
   // The files an answer points to. What is read or opened lies in the folder of the conversation,
   // as long as that leads where it is to. Pictures are read by themselves as a conversation is
@@ -1866,6 +1884,18 @@ function registerIpc(): void {
     // Nor does it go to a service that was signed out of, or taken away, while that went on: a
     // sign-out stops what is at work, which this was not yet.
     if (!(await store.getConnection(connection.provider))) throw new Error(await notReady(null))
+    const destination = asLearned(sessionId ?? '', connection)
+    if (!documentHistory(session?.messages ?? [], documents ? destination : null)) throw new Error(ui('这段对话包含限于原模型的文件。请切回原模型或新建对话。'))
+    if (attachments.some(hasDocument)) {
+      if (!documents?.allows(attachments, destination) || (await store.documentDestination())?.documentTarget !== connection.documentTarget) {
+        throw new Error(ui('文件选择已失效，或模型无法接收图片。请重新添加并确认。'))
+      }
+      const told = await Promise.race([toldOf(connection), new Promise<null>((resolve) => setTimeout(resolve, 1500, null))])
+      const limit = (await roomOf(connection, told))?.contextWindow ?? 8192
+      const prior = sendable(session?.messages ?? []).reduce((sum, m) => sum + storedWeight(m, destination), 0)
+      const added = storedWeight({ role: 'user', content: text, attachments }, destination)
+      if (prior + added > limit * TARGET_SHARE) throw new Error(ui('这次选择超出对话容量。请减少页数或图片，或新建对话。'))
+    }
     const remoteProviders = await forModel(knownRemoteProviders)
     /** The worktree made for a new chat that is to work in one. */
     let made: WorktreeInfo | undefined
@@ -2007,6 +2037,7 @@ function registerIpc(): void {
     first.begun = () => {}
     // So is the message: what turns it down from here on came after it was saved (`beginTurnWith`).
     saved.now = true
+    documents?.consume(attachments)
     if (named) void saves.saved().then(() => send({ sessionId: current.id, event: { type: 'titled', title: current.title } }))
     // Preparation, plugin events and the title request after the turn all use the original wording.
     return forModel(async () => {
@@ -2066,7 +2097,7 @@ function registerIpc(): void {
         tools: tree.tools,
         sampling,
         // Read anew before every request: a plugin that begins to watch in the middle of a turn sees the rest of it.
-        trace: {
+        trace: containsDocument(current.messages) ? undefined : {
           get active() {
             return trace.active
           },
@@ -2238,6 +2269,7 @@ function registerIpc(): void {
     if (!connection?.model) throw new Error(await notReady(connection))
     const session = await store.loadSession(id)
     if (!session) throw new Error(ui('This session no longer exists.'))
+    if (!documentHistory(session.messages, documents ? asLearned(id, connection) : null)) throw new Error(ui('这段对话包含限于原模型的文件。请切回原模型或新建对话。'))
     return forModel(async () => {
       // No tool runs while a conversation is compacted, so its mode has nothing to say here; it is kept as the session has it.
       const run: ActiveRun = { controller: new AbortController(), provider: connection.provider, pending: new Set(), mode: session.permissionMode ?? DEFAULT_PERMISSION_MODE, said: earlySaid.take(id) }
@@ -2295,7 +2327,7 @@ function registerIpc(): void {
           signal: run.controller.signal,
           tools: tree.tools,
           sampling,
-          trace: {
+          trace: containsDocument(session.messages) ? undefined : {
             get active() {
               return trace.active
             },
@@ -2400,6 +2432,7 @@ function registerIpc(): void {
     if (!activeRuns.has(id) && !opening.has(id)) return { idle: true as const }
     // What goes with the message arrives from the page, and is checked like everything that does.
     const attachments = readAttachments(typeof extras === 'object' && extras !== null ? (extras as { attachments?: unknown }).attachments : undefined)
+    if (attachments.some(hasDocument)) throw new Error(ui('请等当前回复结束后再发送文件选段。'))
     if (typeof text !== 'string' || (!text.trim() && attachments.length === 0)) throw new Error(ui('There is nothing to send.'))
     const taken = (activeRuns.get(id)?.said ?? earlySaid.of(id)).add(text, attachments, sentAt(extras, Date.now()))
     if (taken === 'full') throw new Error(ui('已经有 {0} 条消息在等模型了，等它看到一些再发。', WAITING_MAX))

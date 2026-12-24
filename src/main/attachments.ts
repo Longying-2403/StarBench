@@ -220,7 +220,7 @@ export interface GivenFile {
 }
 
 /** Judges files that arrived as their bytes. Beyond the number a message may carry, they are left out and said to be too many. */
-export function attachData(given: readonly GivenFile[]): AttachmentsRead {
+export function attachData(given: readonly GivenFile[], keep?: KeepDocument): AttachmentsRead {
   const read: AttachmentsRead = { files: [], problems: [] }
   for (const { name, data, size, path } of given) {
     if (read.files.length >= MAX_ATTACHMENTS) {
@@ -228,9 +228,19 @@ export function attachData(given: readonly GivenFile[]): AttachmentsRead {
       continue
     }
     const told = typeof size === 'number' && Number.isSafeInteger(size) && size >= data.byteLength ? size : data.byteLength
-    read.files.push(judge(name, data, told, cleanPath(path)))
+    read.files.push(withSource(judge(name, data, told, cleanPath(path)), data, keep))
   }
   return read
+}
+
+type KeepDocument = (file: FileAttachment | PdfAttachment, data: Uint8Array) => string | undefined
+
+function withSource(file: ReturnType<typeof judge>, data: Uint8Array, keep?: KeepDocument): ReturnType<typeof judge> {
+  if (keep && (file.kind === 'pdf' || (file.kind === 'file' && /\.docx$/i.test(file.name))) && file.size === data.byteLength) {
+    const sourceId = keep(file, data)
+    if (sourceId) return { ...file, sourceId }
+  }
+  return file
 }
 
 /** The first bytes of a file, enough to tell what it is, without reading the rest. */
@@ -246,7 +256,7 @@ async function headOf(file: string): Promise<Uint8Array> {
 }
 
 /** Reads files from the disk and judges them. A file larger than any picture that is read whole is read only at its beginning. */
-export async function attachFiles(paths: readonly string[]): Promise<AttachmentsRead> {
+export async function attachFiles(paths: readonly string[], keep?: KeepDocument): Promise<AttachmentsRead> {
   const read: AttachmentsRead = { files: [], problems: [] }
   for (const file of paths) {
     const name = cleanFileName(file)
@@ -259,7 +269,10 @@ export async function attachFiles(paths: readonly string[]): Promise<Attachments
       const stat = await fs.stat(file)
       if (stat.isDirectory()) fail('folder')
       else if (!stat.isFile()) fail('unsupported')
-      else read.files.push(judge(name, stat.size > MAX_IMAGE_FILE_BYTES ? await headOf(file) : await fs.readFile(file), stat.size, cleanPath(file)))
+      else {
+        const data = stat.size > MAX_IMAGE_FILE_BYTES ? await headOf(file) : await fs.readFile(file)
+        read.files.push(withSource(judge(name, data, stat.size, cleanPath(file)), data, keep))
+      }
     } catch {
       fail('unreadable')
     }

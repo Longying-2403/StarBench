@@ -1,0 +1,46 @@
+[
+  {
+    "file": "mixed.docx",
+    "case": "D01",
+    "sha256": "f9f63ec20fa364d172cafac1bcc3e5240b6f3fbb113cfc9ee73ff4ed46899a82",
+    "expected": [
+      "甲-17",
+      "blue square",
+      "乙-23"
+    ],
+    "warnings": [
+      "external"
+    ]
+  },
+  {
+    "file": "mixed.pdf",
+    "case": "D02",
+    "sha256": "6f9f5a8ee54bb459b0748203131c2407ce90965055e6007020cb5aa564d82f7e",
+    "expected": [
+      "海港-19",
+      "red triangle"
+    ],
+    "warnings": []
+  },
+  {
+    "file": "scans.pdf",
+    "case": "D03",
+    "sha256": "7da759229ec38cc2a3e8398b263123139d9f00de668e381c34cf7771c95ce9d7",
+    "expected": [
+      "藍橋 731",
+      "Dock 42"
+    ],
+    "warnings": []
+  },
+  {
+    "file": "languages.pdf",
+    "case": "D03",
+    "sha256": "389d3b69a052cf68ee35110f9deebb1f97f28815f4bd98b37634360f444601e3",
+    "expected": [
+      "海港-19",
+      "蓝桥 731",
+      ""
+    ],
+    "warnings": []
+  }
+]

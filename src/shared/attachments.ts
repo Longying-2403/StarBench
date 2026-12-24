@@ -7,6 +7,8 @@
 import { serviceHost } from './types.ts'
 import type { ProviderInfo, ProviderKind } from './types.ts'
 import { isWhole } from './well-formed.ts'
+import { readMark } from './documents.ts'
+import type { DocumentMark } from './documents.ts'
 
 /** The kinds of picture every model service that takes pictures takes. */
 export const IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'] as const
@@ -15,6 +17,7 @@ export const isImageType = (value: unknown): value is ImageType => (IMAGE_TYPES 
 
 /** A picture, as it is sent: its bytes in base64. */
 export interface ImageAttachment {
+  document?: DocumentMark
   kind: 'image'
   name: string
   type: ImageType
@@ -30,6 +33,7 @@ export interface ImageAttachment {
 
 /** A text file, as it is sent: what it says. */
 export interface TextAttachment {
+  document?: DocumentMark
   kind: 'text'
   name: string
   text: string
@@ -41,6 +45,8 @@ export interface TextAttachment {
  * and where it lies (`fileNote`), and can read it with its tools if they can read that kind of file.
  */
 export interface FileAttachment {
+  /** Only present on a local draft. Dropped by readAttachments. */
+  sourceId?: string
   kind: 'file'
   name: string
   /** How large it is, in bytes. */
@@ -57,6 +63,8 @@ export interface FileAttachment {
  * go is told of; a model with tools can still read it from there.
  */
 export interface PdfAttachment {
+  /** Only present on a local draft. Dropped by readAttachments. */
+  sourceId?: string
   kind: 'pdf'
   name: string
   type: 'application/pdf'
@@ -257,7 +265,7 @@ export function readAttachments(raw: unknown): Attachment[] {
     if (file.kind === 'text') {
       const said = text(file.text, MAX_TEXT_CHARS)
       if (said === null) throw new Error(`"${name}" is too long to attach as text.`)
-      return { kind: 'text', name, text: said }
+      return { kind: 'text', name, text: said, ...readMark(file.document) }
     }
     if (file.kind === 'file') {
       const size = file.size
@@ -278,7 +286,7 @@ export function readAttachments(raw: unknown): Attachment[] {
       const data = typeof file.data === 'string' && BASE64.test(file.data) ? file.data : null
       if (data === null) throw new Error(`"${name}" is not a picture that can be sent.`)
       if (base64Bytes(data) > MAX_IMAGE_BYTES) throw new Error(`"${name}" is too large to send.`)
-      return { kind: 'image', name, type: file.type, data }
+      return { kind: 'image', name, type: file.type, data, ...readMark(file.document) }
     }
     throw new Error(`"${name}" is not a kind of file that can be attached.`)
   })

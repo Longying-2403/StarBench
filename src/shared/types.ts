@@ -2,6 +2,7 @@
 
 import type { Attachment, AttachmentsRead } from './attachments.ts'
 import type { CompactionChange, CompactionSettings } from './compaction.ts'
+import type { DocumentApi } from './documents.ts'
 import type { WriteMark } from './connector-writes.ts'
 import type { ConnectorId, ConnectorsState } from './connectors.ts'
 import type { TurnFailure } from './failures.ts'
@@ -1147,7 +1148,7 @@ export type OpenOutcome =
  */
 export type LinkOutcome = { opened: true; settings?: Settings } | { opened: false; reason: 'ask' | 'not-web' | 'failed' }
 
-export interface HarnessApi {
+export interface HarnessApi extends DocumentApi {
   /** Rejects where they cannot be read, and were not read before: the app goes by nothing else in their place. */
   getSettings(): Promise<Settings>
   /**
