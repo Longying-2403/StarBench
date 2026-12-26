@@ -91,7 +91,7 @@ export function apply(ctx, config) {
 - `context.workspace`：当前会话的工作文件夹（绝对路径）。
 - `context.signal`：用户点"停止"时会触发的 `AbortSignal`。耗时的操作应该监听它。
 
-`run` 的返回值会交给模型：字符串原样使用，其他值转成 JSON，过长的结果会被截断。抛出的异常不会让应用崩溃，错误信息会作为工具结果告诉模型。
+`run` 的返回值会交给模型：字符串原样使用，其他值转成 JSON，过长的结果会被截断。抛出的异常不会让应用崩溃，错误信息会作为工具结果告诉模型。同一轮里，同样的调用得到同样的结果，第三次起，应用会在交给模型的结果里加一行，提醒它换个做法；插件的工具不会因此停下来。
 
 ## 采样参数
 
@@ -412,7 +412,7 @@ The `run` function receives two arguments.
 - `context.workspace` is the absolute path of the current conversation's workspace folder.
 - `context.signal` is an `AbortSignal` triggered when the user selects **Stop** (停止). Long-running operations should listen for it.
 
-The return value of `run` goes to the model. Strings are passed through as supplied, other values are converted to JSON, and oversized results are truncated. A thrown exception does not crash the app. Its error message becomes the tool result.
+The return value of `run` goes to the model. Strings are passed through as supplied, other values are converted to JSON, and oversized results are truncated. A thrown exception does not crash the app. Its error message becomes the tool result. From the third time the same call gives the same result within a turn, StarBench adds a line to the result that asks the model to try something else. A plugin's tools never stop a turn this way.
 
 ## Sampling parameters
 

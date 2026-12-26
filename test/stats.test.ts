@@ -10,7 +10,9 @@ import {
   contextView,
   emptyStats,
   estimateTokens,
+  expected,
   firstPieceAverage,
+  fitTo,
   formatCount,
   formatDuration,
   formatShare,
@@ -19,9 +21,10 @@ import {
   normalizeUsage,
   outputSpeed,
   readWindow,
+  roundsOf,
   totalTokens
 } from '../src/shared/stats.ts'
-import type { StepMeasure } from '../src/shared/stats.ts'
+import type { ContextUse, Fit, StepMeasure } from '../src/shared/stats.ts'
 import { weigh } from '../src/main/meter.ts'
 
 test('what a service says a request cost is put into one shape, whichever way it counts', () => {
@@ -130,6 +133,98 @@ test('thinking that does not come back with a reply is counted in what the reply
   // With no word on it, all of a reply is taken to come back.
   const whole = addStep(emptyStats(), step({ usage: { input: 1000, output: 900 }, reply: 80 }))
   assert.deepEqual([whole.context?.tokens, whole.context?.fit?.last?.tokens], [1900, 1900])
+})
+
+test("of a request that searched, xAI tells the last round beside the sum: that is what the context holds, where it is told and makes sense", () => {
+  // As grok-4.7 answered on 2026-12-24, with three searches on the way and with none.
+  const usage = { input_tokens: 34_287, input_tokens_details: { cached_tokens: 25_728 }, output_tokens: 1021, total_tokens: 35_308, num_server_side_tools_used: 3 }
+  const of = (context_details: unknown, more: object = {}) => roundsOf('openai-responses', { ...usage, context_details, ...more })
+  assert.deepEqual(of({ input_tokens: 12_698, output_tokens: 725 }), { held: 13_423 })
+  // Without a search the last round is all there was, and the count stays the one outside.
+  assert.equal(roundsOf('openai-responses', { input_tokens: 4465, output_tokens: 87, context_details: { input_tokens: 4465, output_tokens: 94 } }), undefined)
+  // Not told, told in part, or told as something that cannot be: the count stays the one outside.
+  for (const odd of [undefined, null, 'x', 7, [], {}, { input_tokens: 12_698 }, { output_tokens: 725 }, { input_tokens: '12698', output_tokens: 725 }, { input_tokens: 12_698, output_tokens: null }]) {
+    assert.equal(of(odd), undefined, JSON.stringify(odd))
+  }
+  for (const [input_tokens, output_tokens] of [[-1, 725], [0, 725], [Number.NaN, 725], [Infinity, 725], [12_698, -1], [34_288, 725]]) {
+    assert.equal(of({ input_tokens, output_tokens }), undefined, `${input_tokens} and ${output_tokens}`)
+  }
+  assert.equal(of({ input_tokens: 12_698, output_tokens: 725 }, { input_tokens: undefined }), undefined, 'nothing outside to set it against')
+  // By the name of the field in the format it was seen in, and in no other.
+  assert.equal(roundsOf('openai-chat', { prompt_tokens: 34_287, input_tokens: 34_287, context_details: { input_tokens: 12_698, output_tokens: 725 } }), undefined)
+  assert.equal(roundsOf('openai-responses', null), undefined)
+})
+
+test('a request that was counted only in the end teaches nothing of the guesses, and is what the next one grows from', () => {
+  const parts = { system: 300, tools: 700, messages: 40 }
+  const known = fitTo(undefined, { sent: 2340, output: 74 }, parts, 10, true)!
+  const after = { sent: 2424, tokens: 13_423, base: 1000, said: 60, reply: 30 }
+  assert.deepEqual(fitTo(known, { sent: 2424, output: 10_999, expected: true }, { ...parts, messages: 60 }, 30), { ...known, last: after })
+  // The first of a conversation: the guesses stay as they are, and what the instructions weigh is still to be seen.
+  assert.deepEqual(fitTo(undefined, { sent: 2424, output: 10_999, expected: true }, { ...parts, messages: 60 }, 30, true), { base: 1, said: 1, last: after })
+  assert.equal(expected({ ...parts, messages: 100 }, { ...known, last: after }).tokens, 13_433)
+  // In the numbers of a conversation it is no other: the cost is the whole of it, and the context what it held.
+  const searched = step({ parts: { ...parts, messages: 60 }, usage: { input: 34_287, output: 1021 }, sent: 2424, expected: true, carried: 10_999, reply: 30 })
+  const stats = addStep(addStep(emptyStats(), step({ parts, usage: { input: 2340, output: 74 }, reply: 10, fresh: true })), searched)
+  assert.deepEqual([stats.usage, stats.context?.tokens, stats.context?.fit], [{ input: 36_627, output: 1095 }, 13_423, { ...known, last: after }])
+  assert.deepEqual(addStep(emptyStats(), { ...searched, fresh: true }).context?.fit, { base: 1, said: 1, last: after })
+})
+
+test('what searches found is shown with the thinking, and not as heavy tools', () => {
+  // A first message that had Grok search for long: of the 59,015 tokens held in the end, the instructions and tools are guessed at 12,050.
+  const parts = { messages: 40, tools: 1310, mcpTools: 9860, system: 880 }
+  const first = step({ provider: 'xai', model: 'grok', parts, usage: { input: 561_000, output: 6000, reasoning: 3000 }, sent: 12_090, expected: true, carried: 46_925, reply: 30, fresh: true, found: true })
+  const stats = addStep(emptyStats(), first)
+  assert.deepEqual([stats.context?.tokens, stats.context?.found, stats.usage.input], [59_015, true, 561_000])
+  const shown = (context: ContextUse, thinks = true) => contextView(context, 500_000, thinks).parts.map((p) => [p.part, p.tokens])
+  const rest = [['tools', 1310], ['mcpTools', 9860], ['system', 880]]
+  assert.deepEqual(shown(stats.context!), [['messages', 70], ['thinking', 59_015 - 12_120], ...rest])
+  // It is told apart from the reply as well where the service counted no thinking.
+  assert.deepEqual(shown(stats.context!, false), shown(stats.context!))
+  // Shared out in proportion, as where nothing was searched for, the tools would seem to hold most of it.
+  const blind = new Map(contextView({ ...stats.context!, found: undefined }, 500_000, true).parts.map((p) => [p.part, p.tokens]))
+  assert.deepEqual([blind.has('thinking'), blind.get('mcpTools')! > 40_000], [false, true])
+
+  // So it is with the next request, though what that one counts beyond the text is all there is to
+  // go by for the weight of the tools. Only the last request says whether what was found is in it.
+  const next = { ...parts, messages: 100 }
+  const plain = addStep(stats, step({ provider: 'xai', model: 'grok', parts: next, usage: { input: 59_100, output: 40 }, reply: 10, found: true }))
+  assert.ok(plain.context!.fit!.base > 4 && plain.context!.fit!.pinned === undefined)
+  assert.deepEqual(shown(plain.context!), [['messages', 110], ['thinking', 59_140 - 12_160], ...rest])
+  assert.equal(addStep(stats, step({ provider: 'xai', model: 'grok', parts: next, usage: { input: 12_200, output: 40 }, reply: 10 })).context?.found, undefined)
+
+  // Where the instructions and tools were weighed by themselves before, they are shown at that weight.
+  const known = addStep(emptyStats(), step({ provider: 'xai', model: 'grok', parts, usage: { input: 24_140, output: 40 }, reply: 10, fresh: true }))
+  const later = addStep(known, step({ ...first, parts: next, sent: 24_240, carried: 40_000, fresh: undefined }))
+  assert.deepEqual(shown(later.context!), [['messages', 130], ['thinking', 64_240 - 24_230], ['tools', 2620], ['mcpTools', 19_720], ['system', 1760]])
+  // Less held than the parts are guessed at leaves nothing to show beside them.
+  assert.deepEqual(shown({ ...stats.context!, tokens: 6045 }), [['messages', 20], ['tools', 655], ['mcpTools', 4930], ['system', 440]])
+})
+
+test('what was learned of the tools from the sum of a search is given up', () => {
+  // Up to 0.1.0-r.18 the first request below was taken to weigh 561,000, and its instructions and tools the most that is believed.
+  const parts = { messages: 40, tools: 1310, mcpTools: 9860, system: 880 }
+  const wrong = fitTo(undefined, { sent: 561_000, output: 6000 }, parts, 30, true)!
+  assert.deepEqual([wrong.base, wrong.pinned], [8, 12_050])
+  const later = { ...parts, messages: 400 }
+  const of = (fit: Fit, sent: number, more: Partial<StepMeasure>, now = later) => fitTo(fit, { sent, output: 40, ...more }, now, 10)
+  const last = { sent: 59_100, tokens: 59_140, base: 12_050, said: 400, reply: 10 }
+  // Where the first reply had searched and only the end of it was told, it was never seen: it is given up, whatever comes next.
+  assert.deepEqual(of(wrong, 59_100, { unseen: true }), { base: 4.871, said: 1, last })
+  assert.deepEqual(of(wrong, 59_100, { unseen: true, found: true, expected: true }), { base: 1, said: 1, last })
+  assert.equal(of(wrong, 300_000, { unseen: true })?.pinned, undefined)
+  // Otherwise where something was found, and a whole request with its reply weighs less than that.
+  assert.deepEqual(of(wrong, 59_100, { found: true }), { base: 4.871, said: 1, last })
+  assert.deepEqual([91_400, 91_600].map((sent) => of(wrong, sent, { found: true })?.pinned), [undefined, 12_050])
+  assert.equal(of(wrong, 59_100, {})?.pinned, 12_050)
+  // A request with other tools says nothing of that.
+  assert.deepEqual(of(wrong, 20_000, { unseen: true, found: true, expected: true }, { ...later, mcpTools: 0 }), { ...wrong, last: { sent: 20_000, tokens: 20_040, base: 2190, said: 400, reply: 10 } })
+
+  // What was seen of a first request without a search stays, whatever is found later. So does what was learned of the text where the tools were never seen.
+  const right = fitTo(undefined, { sent: 27_755, output: 87 }, parts, 10, true)!
+  assert.deepEqual([right.base, of(right, 27_900, { found: true })?.pinned, of(right, 27_900, { found: true, expected: true })?.pinned], [2.3, 12_050, 12_050])
+  const text = { base: 1, said: 1.4, learned: true, last: { sent: 12_090, tokens: 59_015, base: 12_050, said: 40, reply: 30 } }
+  assert.deepEqual(of(text, 59_100, { unseen: true, found: true, expected: true }), { ...text, last })
 })
 
 test('what a service did not tell stays unknown, and what had to be guessed says so', () => {

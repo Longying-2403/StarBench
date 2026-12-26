@@ -7,6 +7,7 @@ import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { categoryOf } from '../shared/archive-categories.ts'
 import { readsPdfs } from '../shared/attachments.ts'
+import { readChanges } from '../shared/changed-lines.ts'
 import { readConversationModel } from '../shared/conversation-model.ts'
 import type { CompactionSettings } from '../shared/compaction.ts'
 import { NOT_SAVED, SESSION_BROKEN, notKept, notRead, notSaved } from '../shared/own-files.ts'
@@ -15,6 +16,7 @@ import type { PermissionMode } from '../shared/permissions.ts'
 import type { Theme } from '../shared/theme.ts'
 import type { ChatGptAccount, ProviderInput, ReasoningEffort, Session, SessionHit, SessionIcon, SessionSummary, Settings } from '../shared/types.ts'
 import { isReasoningEffort, isSessionIcon, offersFastMode, searchWorksAt, webSearchService } from '../shared/types.ts'
+import type { UiLanguage } from '../shared/ui-language.ts'
 import { readFailures } from '../shared/failures.ts'
 import { ui } from '../shared/ui-text.ts'
 import { projectFolder, readMerges, readWorktree, worktreeOfFolder } from '../shared/worktree.ts'
@@ -142,6 +144,11 @@ function stopLooking(): void {
   lookAgain = undefined
 }
 
+/** The languages of the system. Asked for once, so that the app stays with one while it runs. */
+let languages: readonly string[] | undefined
+/** What is gone by where no file says what was chosen. */
+const firstSettings = (): StoredSettings => model.firstSettings((languages ??= app.getPreferredSystemLanguages()))
+
 const withResumed = (stored: StoredSettings): StoredSettings => (resumed ? { ...stored, resumed } : stored)
 
 /**
@@ -162,7 +169,7 @@ async function loadStored(wait = FILE_WAITS.held, putRight = putRightInLine): Pr
   if (found.kind === 'missing') {
     defaultsGiven = true
     lookForSettingsLater()
-    return withResumed(model.fromFile(undefined))
+    return withResumed(firstSettings())
   }
   await putRight()
   return loadStored(wait, putRight)
@@ -177,7 +184,7 @@ async function storedToChange(): Promise<StoredSettings> {
       throw new Error(NOT_SAVED + err.message)
     })
   }
-  return withResumed(known ?? model.fromFile(undefined))
+  return withResumed(known ?? firstSettings())
 }
 
 /** The files in which what was broken is kept, and which were told of. */
@@ -215,7 +222,7 @@ async function putRightNow(): Promise<void> {
   if (found.kind === 'broken') await keepSettings(found.bytes)
   else if (found.kind !== 'missing' || !known) return
   // Gone by from here on, also where they cannot be written yet: what was there is kept.
-  known ??= model.fromFile(undefined)
+  known ??= firstSettings()
   await writeStored(withResumed(known))
     .then(() => {
       rightFrom = 0
@@ -460,6 +467,15 @@ const WINDOW_WAIT_MS = 300
 /** The look of the app that was chosen: dark, light, or as the system is set. Asked for before there is a window, so it is not waited for long. */
 export async function themeChoice(): Promise<Theme> {
   return model.themeOf(await loadStored(WINDOW_WAIT_MS))
+}
+
+/**
+ * The interface language: the one that was chosen, or that of a first start. Asked for before there
+ * is a window as well. Where the settings cannot be read, it is that of a first start too: the
+ * window says so then, and has to say it in some language.
+ */
+export async function languageChoice(): Promise<UiLanguage> {
+  return model.languageOf(await loadStored(WINDOW_WAIT_MS).catch(firstSettings))
 }
 
 /** Switches the naming of conversations by the model on or off. `on` arrives over IPC; anything but `true` turns it off. */
@@ -1226,6 +1242,10 @@ function tidied(session: Session): Session {
   const merges = worktree ? readMerges(session.merges) : []
   if (merges.length > 0) session.merges = merges
   else delete session.merges
+  // What it changed of files, which can be long: only as far as it reads as what the app writes.
+  const changes = readChanges(session.changes)
+  if (changes) session.changes = changes
+  else delete session.changes
   // The turns that ended in an error: shown, and nothing else is done with them.
   const failures = readFailures(session.failures)
   if (failures.length > 0) session.failures = failures

@@ -10,7 +10,7 @@ import { forInterface } from '../src/main/interface-language.ts'
 import { MemoryService } from '../src/main/memory.ts'
 import { ChatRegistry } from '../src/main/plugin-chat.ts'
 import type { SessionEvent } from '../src/shared/types.ts'
-import { UI_LANGUAGES } from '../src/shared/ui-language.ts'
+import { UI_LANGUAGES, openedIn } from '../src/shared/ui-language.ts'
 import { currentUiLanguage } from '../src/shared/ui-text.ts'
 import { tempFolder } from './temp-folders.ts'
 
@@ -20,7 +20,7 @@ test('turn preparation, plugin events, title requests and manual compaction keep
   await mkdir(workspace)
   await writeFile(path.join(profile, 'settings.json'), JSON.stringify({
     providers: [{ id: 'one', name: 'Test', kind: 'openai-chat', model: 'test', baseURL: 'http://127.0.0.1/v1' }],
-    activeProviderId: 'one', recentWorkspaces: [workspace], trustedFolders: [workspace]
+    activeProviderId: 'one', recentWorkspaces: [workspace], trustedFolders: [workspace], uiLanguage: 'en'
   }))
 
   const page = new EventEmitter()
@@ -34,7 +34,12 @@ test('turn preparation, plugin events, title requests and manual compaction keep
   const noop = () => {}
   const app = { isPackaged: false, on: noop, setPath: noop, getPath: () => profile, getAppPath: () => profile,
     getVersion: () => '0.1.0', whenReady: () => Promise.resolve(), requestSingleInstanceLock: () => true }
+  let opened: { webPreferences: { additionalArguments: string[] } } | undefined
   class BrowserWindow extends EventEmitter {
+    constructor(options: typeof opened) {
+      super()
+      opened = options
+    }
     webContents = { on: noop, setWindowOpenHandler: noop, session: { setPermissionRequestHandler: noop, setPermissionCheckHandler: noop },
       send: (channel: string, payload?: SessionEvent) => {
         if (channel === 'agent:event' && payload?.event.type === 'titled') page.emit('titled', payload)
@@ -81,6 +86,9 @@ test('turn preparation, plugin events, title requests and manual compaction keep
   const ready = once(page, 'ready', { signal: t.signal })
   await import('../src/main/index.ts')
   await ready
+  // The language that was chosen holds before the page has asked for anything, and the page is opened in it.
+  assert.equal(forInterface(currentUiLanguage), 'en')
+  assert.equal(openedIn(opened?.webPreferences.additionalArguments ?? []), 'en')
   for (const { id } of UI_LANGUAGES) {
     await invoke('settings:setUiLanguage', id)
     assert.equal(forInterface(currentUiLanguage), id)

@@ -450,6 +450,91 @@ test('a server that cannot stream once tools are offered is asked for whole repl
   assert.deepEqual([second.text, second.notices.length, second.streamRefusals, second.errors.length], ['Still nothing.', 0, 0, 0])
 })
 
+test('what a file said that is written over goes to whoever keeps count, and to nobody else', async () => {
+  const secret = 'KEPT-APART-7f3a'
+  const model = await fakeModel([
+    [...call(0, 'c1', 'write_file', { path: 'a.env', content: 'KEY=\nmode\n' }), ...call(1, 'c2', 'edit_file', { path: 'a.env', old_string: 'mode', new_string: 'other' })],
+    [chunk({ content: 'Done.' })]
+  ])
+  const tools = new ToolRegistry()
+  registerBuiltinTools(tools)
+  const workspace = await tempFolder('starbench-agent-')
+  await writeFile(path.join(workspace, 'a.env'), `KEY=${secret}\nmode\n`)
+  const messages: ChatMessage[] = [{ role: 'user', content: 'go' }]
+  const events: AgentEvent[] = []
+  const watched: ExchangeDraft[] = []
+  const measured: StepMeasure[] = []
+  const said: unknown[] = []
+  const written: unknown[] = []
+  const log = (['log', 'info', 'warn', 'error', 'debug'] as const).map((name) => [name, console[name]] as const)
+  for (const [name] of log) console[name] = (...words: unknown[]) => void said.push(words)
+  try {
+    await runTurn({
+      connection: connectionTo(model.baseURL),
+      workspace,
+      messages,
+      signal: new AbortController().signal,
+      tools,
+      alwaysAllowed: new Set(),
+      emit: (e) => events.push(e),
+      checkpoint: () => {},
+      requestPermission: async () => 'allow',
+      trace: { active: true, record: (exchange) => void watched.push(exchange) },
+      stats: { step: (measure) => void measured.push(measure), tool: () => {}, wrote: (write) => void written.push(write) }
+    })
+  } finally {
+    for (const [name, own] of log) console[name] = own
+  }
+  await model.close()
+  assert.equal(await readFile(path.join(workspace, 'a.env'), 'utf8'), 'KEY=\nother\n')
+  assert.deepEqual([model.requests.length, watched.length, measured.length, written.length], [2, 2, 2, 2])
+  assert.ok(JSON.stringify(written).includes(secret))
+  for (const [where, what] of Object.entries({ requests: model.requests, messages, events, watched, measured, said })) assert.ok(!JSON.stringify(what).includes(secret), where)
+})
+
+test('while the app keeps count, a turn tells of each file its tools wrote, once it is written', async () => {
+  const model = await fakeModel([
+    [
+      ...call(0, 'c1', 'write_file', { path: 'a.txt', content: 'one\ntwo\n' }),
+      ...call(1, 'c2', 'write_file', { path: '../b.txt', content: 'x' }),
+      ...call(2, 'c3', 'edit_file', { path: 'a.txt', old_string: 'two', new_string: '2' }),
+      ...call(3, 'c4', 'write_file', { path: 'no.txt', content: 'x' })
+    ],
+    [chunk({ content: 'Done.' })]
+  ])
+  const tools = new ToolRegistry()
+  registerBuiltinTools(tools)
+  const workspace = await tempFolder('starbench-agent-')
+  const happened: string[] = []
+  await runTurn({
+    connection: connectionTo(model.baseURL),
+    workspace,
+    messages: [{ role: 'user', content: 'go' }],
+    signal: new AbortController().signal,
+    tools,
+    alwaysAllowed: new Set(),
+    emit: (e) => {
+      if (e.type === 'tool_result') happened.push(`${e.id} ${e.output.split(' ')[0]}`)
+    },
+    checkpoint: () => {},
+    requestPermission: async (c) => (c.arguments.includes('no.txt') ? 'deny' : 'allow'),
+    stats: {
+      step: () => {},
+      tool: () => {},
+      wrote: ({ file, before, after }) => happened.push(`${path.basename(file)}: ${JSON.stringify(before)} -> ${JSON.stringify(after)}`)
+    }
+  })
+  await model.close()
+  assert.deepEqual(happened, [
+    'a.txt: null -> "one\\ntwo\\n"',
+    'c1 Wrote',
+    'c2 Error:',
+    'a.txt: "one\\ntwo\\n" -> "one\\n2\\n"',
+    'c3 Replaced',
+    'c4 The'
+  ])
+})
+
 test('strict turns are kept where the stored conversation has none', () => {
   const origin = { provider: 'test', kind: 'openai-chat' as const, model: 'fake' }
   const twoCalls = [

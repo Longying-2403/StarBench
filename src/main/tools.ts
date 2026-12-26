@@ -11,7 +11,8 @@ import { TOOL_REGISTRATION_CHANGED, runsOnItsOwnPart } from '../shared/permissio
 import { isConnectorMergeName, isReservedToolName } from '../shared/connectors.ts'
 import { MERGE_CHANGED, MERGE_NOT_OFFERED, looksFirst, sameLook, showsLook, unseenEscaped } from '../shared/connector-writes.ts'
 import type { MergeLook, WriteMark } from '../shared/connector-writes.ts'
-import { cutAt } from '../shared/well-formed.ts'
+import type { Written } from '../shared/changed-lines.ts'
+import { cutAt, whole } from '../shared/well-formed.ts'
 import { APP_FOLDER, worktreeOfFolder } from '../shared/worktree.ts'
 import type { ToolAccess } from '../shared/permissions.ts'
 import type { MemoryEntry } from '../shared/memory.ts'
@@ -73,6 +74,10 @@ export type CallContext = ToolContext & Partial<Pick<HeldFolder, 'place'>> & {
    */
   commandsRun?: boolean
   confirmMemory?(current: MemoryEntry, sensitive: boolean): Promise<boolean>
+  /** Told of each file that write_file or edit_file wrote, for the count of its lines (shared/changed-lines.ts). Handed on to no tool but those two. */
+  wrote?(write: Written): void
+  /** Told what a file says now that write_file or edit_file wrote, for telling a change that is made over and over (repeats.ts). Handed to no other tool. */
+  nowSays?(text: string): void
   /**
    * That the person was asked about this very call as a write through a connector, and said yes.
    * Set by the one place that asks (agent.ts, `runToolCall`). A tool that writes through a connector
@@ -415,7 +420,11 @@ async function readTextFile(full: string): Promise<{ text: string; utf8: boolean
   if (stat.size > MAX_FILE_BYTES) {
     throw new Error(`File is too large to read (${stat.size} bytes, limit ${MAX_FILE_BYTES})`)
   }
-  const bytes = await fs.readFile(full)
+  return textOf(await fs.readFile(full))
+}
+
+/** `readTextFile` for bytes that were read already. */
+function textOf(bytes: Buffer): { text: string; utf8: boolean; utf16: boolean } {
   const utf16 = utf16Text(bytes)
   if (utf16 !== null) return { text: utf16, utf8: false, utf16: true }
   try {
@@ -630,6 +639,26 @@ function runCommand(command: string, ctx: ToolContext): Promise<string> {
 /** `workspacePath` for a call of one of the tools below. */
 const pathIn = async (ctx: CallContext, target: string): Promise<string> => (await placeOf(heldIn(ctx), target)).at
 
+/**
+ * Tells whoever keeps count of lines of a file that was written, by its name in the workspace as
+ * the system has it: what it said before, as far as that was handed over, and what it says now. The
+ * file is as the model wanted it by then: what becomes of the counting changes nothing about that,
+ * and nothing about what the model is told. What it says now is told where no lines are counted, too.
+ */
+function tellWritten(ctx: CallContext, { real, root }: Place, over: Buffer | null | undefined, after: string): void {
+  ctx.nowSays?.(after)
+  if (!ctx.wrote) return
+  try {
+    const said = over ? textOf(over) : undefined
+    // A picture or a database, or a text in GBK: what is made of its bytes counts lines, and is not what the file said.
+    // And of half a character the disk has the mark for what cannot be read.
+    const odd = over && said ? notTextKind(over.subarray(0, LOOKED_AT_BYTES)) !== null || !(said.utf8 || said.utf16) || said.text.includes('\0') : false
+    ctx.wrote({ file: path.join(path.resolve(ctx.workspace), path.relative(root, real)), before: said ? said.text : over === null ? null : undefined, ...(odd ? { odd: true } : {}), after: whole(after) })
+  } catch (err) {
+    console.error('[tools] the lines of a write could not be counted:', err instanceof Error ? err.message : err)
+  }
+}
+
 const BUILTIN_TOOLS: Record<string, Omit<ToolSpec, 'name'>> = {
   read_file: {
     description: 'Read a UTF-8 text file from the workspace with 1-based line numbers. A file too long for one result comes in parts. The last line of a result is a note in square brackets and not part of the file: [EOF] where the file ends, otherwise where the result stopped and how to read on. Read on when you need the rest.',
@@ -667,14 +696,16 @@ const BUILTIN_TOOLS: Record<string, Omit<ToolSpec, 'name'>> = {
     },
     needsPermission: true,
     async run(args, ctx: CallContext) {
-      const { at: full, missing } = await placeOf(heldIn(ctx), str(args, 'path'))
+      const place = await placeOf(heldIn(ctx), str(args, 'path'))
+      const { at: full, missing } = place
       const content = str(args, 'content')
       // What has such a name already can be changed. Nothing new is given one: most programs would find something else by it.
       if (!asWritten(missing.join(path.sep))) {
         throw new UnusableName(`Path has a new name in it that ends with a dot or a blank, which is not allowed: ${str(args, 'path')}. Windows takes such a name for another one. Nothing was written.`)
       }
       await fs.mkdir(path.dirname(full), { recursive: true })
-      await writeWorkspaceFile(full, content, () => pathIn(ctx, str(args, 'path')))
+      const over = await writeWorkspaceFile(full, content, () => pathIn(ctx, str(args, 'path')), undefined, ctx.wrote ? MAX_FILE_BYTES : undefined)
+      tellWritten(ctx, place, over, content)
       return `Wrote ${content.length} characters to ${str(args, 'path')}`
     }
   },
@@ -694,7 +725,8 @@ const BUILTIN_TOOLS: Record<string, Omit<ToolSpec, 'name'>> = {
     },
     needsPermission: true,
     async run(args, ctx: CallContext) {
-      const full = await pathIn(ctx, str(args, 'path'))
+      const place = await placeOf(heldIn(ctx), str(args, 'path'))
+      const full = place.at
       const oldString = str(args, 'old_string')
       const newString = str(args, 'new_string')
       if (!oldString) throw new Error('old_string must not be empty')
@@ -716,7 +748,8 @@ const BUILTIN_TOOLS: Record<string, Omit<ToolSpec, 'name'>> = {
       }
       // split/join avoids the special meaning of "$" in String.replace replacements.
       const updated = original.split(needle).join(adapt(newString))
-      await writeWorkspaceFile(full, updated, () => pathIn(ctx, str(args, 'path')), original)
+      const over = await writeWorkspaceFile(full, updated, () => pathIn(ctx, str(args, 'path')), original, ctx.wrote ? MAX_FILE_BYTES : undefined)
+      tellWritten(ctx, place, over, updated)
       return `Replaced ${count} occurrence${count === 1 ? '' : 's'} in ${str(args, 'path')}`
     }
   },

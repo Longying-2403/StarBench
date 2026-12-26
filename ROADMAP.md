@@ -10,11 +10,12 @@ StarBench 接下来打算做什么，先做哪些。
 
 这里只写方向，不写日期。顺序可能会变，有的最后也可能不做。做好并发布的功能会从这里拿掉，写进[更新日志](CHANGELOG.md)。
 
-最后更新：2026-12-17
+最后更新：2026-12-26
 
 ### 正在做
 
 - **Windows 代码签名。** 现有的版本都还没有签名，所以第一次运行时 Windows 会提醒，见 README 的[打包成独立应用](README.md#打包成独立应用)。
+- **手机版。** 让界面适合手机屏幕，在手机上也能看对话、发消息。仓库是 [StarBench-Mobile](https://github.com/Longying-2403/StarBench-Mobile)，目前还没有可以下载的版本。
 
 ### 接下来
 
@@ -27,7 +28,6 @@ StarBench 接下来打算做什么，先做哪些。
 这些还没有排时间，有的还没想好怎么做。
 
 - 远程操控：用手机或另一台电脑，操作自己电脑上的 StarBench。这等于让别的设备在你的电脑上执行命令，要先想好怎么保证安全
-- 手机版：让界面适合手机屏幕，在手机上也能看对话、发消息
 - 手机提醒：一轮做完，或者有操作在等你允许时，在手机上通知你
 - 让只能收到文件位置的模型，也能读到 Word 和 PDF 里的文字和图片（[Issue #5](https://github.com/Longying-2403/StarBench/issues/5)）
 - 让插件触发一轮回答（[Issue #3](https://github.com/Longying-2403/StarBench/issues/3)），要先想好怎么限制
@@ -49,11 +49,12 @@ What StarBench plans to do next, and what comes first.
 
 This page gives direction, not dates. The order may change, and some items may never be built. Once a feature is finished and released, it moves from here to the [changelog](CHANGELOG.md#english).
 
-Last updated: 2026-12-17
+Last updated: 2026-12-26
 
 ### In progress
 
 - **Code signing for Windows.** No version is signed so far, so Windows shows a warning on first launch. See [Packaging a standalone app](README.en.md#packaging-a-standalone-app) in the README.
+- **A phone version.** An interface that fits phone screens, for reading conversations and sending messages. Its repository is [StarBench-Mobile](https://github.com/Longying-2403/StarBench-Mobile). There is nothing to download yet.
 
 ### Next
 
@@ -66,7 +67,6 @@ Last updated: 2026-12-17
 Nothing here is scheduled. For some items, how to do them is still open.
 
 - Remote control: use a phone or another computer to operate StarBench on your own computer. This lets another device run commands on your computer, so security has to be worked out first.
-- A phone version: an interface that fits phone screens, for reading conversations and sending messages.
 - Phone notifications when a turn ends or an action is waiting for your approval.
 - Let models that receive only a file's location read the text and pictures in Word and PDF files ([issue #5](https://github.com/Longying-2403/StarBench/issues/5)).
 - Let plugins start a reply ([issue #3](https://github.com/Longying-2403/StarBench/issues/3)). The limits need to be worked out first.

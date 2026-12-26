@@ -60,5 +60,12 @@ export function takeBackTo(session: Pick<Session, 'messages' | 'failures' | 'mer
     else delete session.failures
   }
   if (session.merges) session.merges = session.merges.map((merge) => (merge.turn >= turn ? { ...merge, turn: turn - 1 } : merge))
+  // Pictures that were left out at a point which went with the rest go to the model again: those of
+  // the message itself, which are what is asked about, and those of the messages before it.
+  const marks = new Set(session.messages.flatMap((m) => (m.role === 'compaction' ? [m.at] : [])))
+  for (const kept of [...session.messages, message]) {
+    if (kept.role !== 'user') continue
+    for (const file of kept.attachments ?? []) if (file.kind === 'image' && file.left !== undefined && !marks.has(file.left)) delete file.left
+  }
   return message
 }

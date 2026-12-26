@@ -1118,8 +1118,8 @@ export function Sidebar({
   waitingIds: readonly string[]
   /** The sessions in which a turn ended while another one was on show. */
   unseenIds: readonly string[]
-  /** What the main part of the window shows: the conversation, the plugins, the settings, or the memory. */
-  page: 'chat' | 'plugins' | 'settings' | 'memory'
+  /** What the main part of the window shows: the conversation, the plugins, the settings, the memory, or what the conversation has changed. */
+  page: 'chat' | 'plugins' | 'settings' | 'memory' | 'changes'
   /** Whether each session says, under its name, when it was last gone on with (设置 → 外观). */
   showTimes: boolean
   uiLanguage?: UiLanguage

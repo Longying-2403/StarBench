@@ -1,20 +1,27 @@
 // Claude through the Anthropic Messages API, with the official SDK.
 
 import Anthropic from '@anthropic-ai/sdk'
-import type { ModelChoice, ModelInfo, ToolCall } from '../../shared/types.ts'
+import { normalizeUsage, sentTokens } from '../../shared/stats.ts'
+import type { ChatMessage, ModelChoice, ModelInfo, ToolCall } from '../../shared/types.ts'
 import type { WebActivity } from '../../shared/types.ts'
 import { ui } from '../../shared/ui-text.ts'
+import { saysTooLong } from '../compaction.ts'
 import { InterfaceError } from '../interface-language.ts'
-import { DocumentsRefused, ImagesRefused, carriesDocuments, carriesImages, refusesDocuments, refusesImages, userDocuments, userImages } from './attachments.ts'
+import { DocumentsRefused, ImagesRefused, RequestTooLarge, carriesDocuments, carriesImages, refusesDocuments, refusesImages, saysTooLarge, userDocuments, userImages } from './attachments.ts'
 import { isErrorResult, newReply, replayOf, searchNote, userText, withSearchNote, withToolResults } from './history.ts'
+import { modelRequestError } from './redirect.ts'
 import { anthropicClient } from './sdk-clients.ts'
-import { stopReason } from './types.ts'
+import { ProviderFailure, stopReason } from './types.ts'
 import type { AssistantMessage, Connection, ListOptions, ModelReply, ModelRequest, ProviderAdapter } from './types.ts'
-import { CLAUDE_SEARCH_BLOCKS, WebLog, claudeCall, claudeResult } from './web-search.ts'
+import { CitedLog, WebLog, claudeCall, claudeResult } from './web-search.ts'
 
 type MessageParam = Anthropic.Beta.BetaMessageParam
 type BlockParam = Anthropic.Beta.BetaContentBlockParam
 type ResultBlock = Anthropic.Beta.BetaToolResultBlockParam
+/** What the service answers one request with, and the blocks it is made of. */
+type Answer = Anthropic.Beta.BetaMessage
+type Block = Anthropic.Beta.BetaContentBlock
+type Usage = Anthropic.Beta.BetaUsage
 /** What `client.beta.messages.stream` takes. */
 type StreamParams = Parameters<Anthropic['beta']['messages']['stream']>[0]
 
@@ -41,17 +48,20 @@ type Effort = (typeof EFFORTS)[number]
 /**
  * Models that can decline a request for safety reasons and for which the service can hand the
  * request to another model instead of returning the refusal. Other models reject the parameter
- * or ignore it, so it is sent only for these.
+ * or ignore it, so it is sent only for these. Which model takes over goes by what the request was
+ * declined for, and the service decides that; for some reasons there is none, and the refusal stands.
  */
-const WITH_FALLBACK = new Set(['claude-fable-5-2', 'claude-fable-5-1', 'claude-opus-5-5', 'claude-opus-5', 'claude-sonnet-5-5'])
+const WITH_FALLBACK = new Set(['claude-fable-5-2', 'claude-fable-5-1', 'claude-opus-5-6', 'claude-opus-5-5', 'claude-opus-5', 'claude-sonnet-5-6', 'claude-sonnet-5-5'])
 const FALLBACK_BETA = 'server-side-fallback-2026-07-01'
 
 /**
  * Claude's own web search and page reading, which run on Anthropic's side. These versions are
  * called by the model directly; the later ones go through code execution first by default, which
  * took 18 s and 37k tokens for a question the direct search answered in 4 s (tried 2026-11-23).
- * Each step may search and read this many times; a page read gives the model at most this many
- * tokens of the page. Searches cost $10 per 1,000; reading costs only the tokens it adds.
+ * Claude may search and read this many times. By its documentation the service counts that over a
+ * whole turn: the requests that bring nothing but results of the app's tools, or go on with a paused
+ * reply, count with those before them. A page read gives the model at most this many tokens of the
+ * page. Searches cost $10 per 1,000; reading costs only the tokens it adds.
  * Reading takes only addresses that are already in the conversation: the service sees to that.
  */
 /**
@@ -67,6 +77,17 @@ const SERVER_TOOLS: Anthropic.Beta.BetaToolUnion[] = [
   { type: 'web_search_20250305', name: 'web_search', max_uses: 8 },
   { type: 'web_fetch_20250910', name: 'web_fetch', max_uses: 8, max_content_tokens: 40_000 }
 ]
+
+/**
+ * How many times one reply is gone on with after the service paused it. Claude's searches run
+ * within the request, and after some rounds of them (ten, as its documentation has it) the
+ * service stops in the middle of the reply and hands over what there is (`pause_turn`). Sent
+ * back to it as it came, as the last message, it goes on from there, and may stop again. How often
+ * Claude may search counts over all of these requests (see above), so a few of them are enough.
+ * A service that pauses still after that is not asked again: from then on it is for the person to
+ * say whether the reply should go on.
+ */
+const MAX_RESUMES = 5
 
 const baseURLOf = (connection: Connection): string => connection.baseURL.trim().replace(/\/+$/, '') || OFFICIAL_API
 /** A gateway in front of the API may not know the newer request fields, so those go to the real API only. */
@@ -137,14 +158,17 @@ function parseInput(raw: string): Record<string, unknown> {
  * out, and the text loses the citations that pointed into them. Sent as they were, the model
  * went on writing its citations into the answer as text, like `(cite index="4-1">…</cite>`; sent
  * without a word of the search, it took its own sources back as made up (both tried 2026-11-23).
- * Thinking blocks are not touched.
+ * Thinking blocks are not touched. `begun` names the searches the reply began itself: the results
+ * of one that was begun in the reply before it are told of where they stand.
  */
-function withoutSearch(block: BlockParam, web: readonly WebActivity[]): BlockParam[] {
-  if (block.type === 'server_tool_use') {
-    const searched = web.find((a) => a.id === block.id)
+function withoutSearch(block: BlockParam, web: readonly WebActivity[], begun: ReadonlySet<string>): BlockParam[] {
+  const results = resultsFor(block)
+  if (results !== undefined && begun.has(results)) return []
+  const id = block.type === 'server_tool_use' ? block.id : results
+  if (id !== undefined) {
+    const searched = web.find((a) => a.id === id) ?? claudeCall(block)
     return searched ? [{ type: 'text', text: searchNote(searched) }] : []
   }
-  if (CLAUDE_SEARCH_BLOCKS.has(block.type)) return []
   if (block.type === 'text' && block.citations) {
     const { citations: _gone, ...rest } = block
     return [rest]
@@ -152,12 +176,86 @@ function withoutSearch(block: BlockParam, web: readonly WebActivity[]): BlockPar
   return [block]
 }
 
+/** The search or page read whose results a block holds, by its id. Undefined for any other block. */
+const resultsFor = (block: BlockParam | Block): string | undefined =>
+  block.type === 'web_search_tool_result' || block.type === 'web_fetch_tool_result' ? block.tool_use_id : undefined
+
+/** What of a reply is the affair of the model that wrote it: what it thought, what it said between calls, and the tools of the app it called. */
+const ITS_OWN = new Set(['thinking', 'redacted_thinking', 'connector_text', 'tool_use'])
+
+/**
+ * The blocks of an answer, or of a whole reply, as they are kept, to go back as they came. Where
+ * another model took over (`fallback`), it went on from the words of the one before it alone. What
+ * that one had thought stays behind, by the service's documentation, and so does a tool it called:
+ * the call is not run and has no result. A search it had begun stays behind where it has no
+ * results: it is run by nobody. And so does a text with nothing in it, where that one was stopped
+ * as it began to speak: the service may refuse such a text, and every message after it as well.
+ */
+function keptBlocks<B extends Block | BlockParam>(blocks: readonly B[]): B[] {
+  const taken = blocks.findLastIndex((b) => b.type === 'fallback')
+  const answered = new Set(blocks.flatMap((b) => resultsFor(b) ?? []))
+  return blocks.filter((b, at) => {
+    if (at > taken) return true
+    if (b.type === 'server_tool_use') return answered.has(b.id)
+    return b.type === 'text' ? b.text.trim() !== '' : !ITS_OWN.has(b.type)
+  })
+}
+
+/** The searches and page reads that are begun in these blocks, by their ids. */
+const begunIn = (blocks: readonly (BlockParam | Block)[]): Set<string> => new Set(blocks.flatMap((b) => (b.type === 'server_tool_use' ? [b.id] : [])))
+
+/**
+ * Claude's own replies as they go back to it, each in the place of its message: exactly as they
+ * came, since thinking blocks are signed and must not change. The searches in them go back only
+ * to a request that offers them (`withoutSearch`), and only with both their sides. The service
+ * refuses a conversation in which one is missing, and would refuse every message after it too.
+ *
+ * A search without results is one that still waits to be run. The service runs it with the next
+ * request, as long as nothing but the results of the app's own tools comes after the reply: Claude
+ * called one of those along with it. Once anything else was said (the person stopped the turn and
+ * wrote something new, say) it is never run, and is told of as one that brought nothing.
+ *
+ * Results without their search are left where the reply before them, which began it, went into a
+ * summary. Such a reply goes back without its searches, as the words in it cite what is not there.
+ */
+function ownReplies(messages: readonly ChatMessage[], connection: Connection, withFallback: boolean, withSearch: boolean): (BlockParam[] | undefined)[] {
+  const replies = messages.map((message) => {
+    const blocks = message.role === 'assistant' ? replayOf(message, connection) : undefined
+    // A block marking a hand-over to a fallback model is only understood together with that feature.
+    // Conversations of earlier versions still hold what is to stay behind with it.
+    return Array.isArray(blocks) ? keptBlocks(blocks as BlockParam[]).filter((b) => withFallback || b.type !== 'fallback') : undefined
+  })
+  /** The searches that go back as they were begun, and those of them that go back with results. */
+  const begun = new Set<string>()
+  const answered = new Set<string>()
+  const asTheyCame = replies.map((blocks = []) => {
+    const own = begunIn(blocks)
+    const results = blocks.flatMap((b) => resultsFor(b) ?? [])
+    if (!withSearch || !results.every((id) => own.has(id) || begun.has(id))) return false
+    for (const id of own) begun.add(id)
+    for (const id of results) answered.add(id)
+    return true
+  })
+  const last = messages.findLastIndex((message) => message.role !== 'tool')
+  return replies.map((blocks, at) => {
+    const own = begunIn(blocks ?? [])
+    const web = (messages[at] as AssistantMessage).web ?? []
+    return blocks?.flatMap((b) => (asTheyCame[at] && (b.type !== 'server_tool_use' || answered.has(b.id) || at === last) ? [b] : withoutSearch(b, web, own)))
+  })
+}
+
 function toMessages(request: ModelRequest, withFallback: boolean, withSearch: boolean): MessageParam[] {
   const out: MessageParam[] = []
+  const messages = withToolResults(request.messages)
+  const own = ownReplies(messages, request.connection, withFallback, withSearch)
   /** The user message the results of one step's tool calls are collected in: they must arrive together. */
   let results: ResultBlock[] | null = null
-  for (const message of withToolResults(request.messages)) {
+  /** The calls in Claude's own reply before them, by their ids. Undefined where that reply was put together here, with all its calls. */
+  let called: Set<string> | undefined
+  for (const [at, message] of messages.entries()) {
     if (message.role === 'tool') {
+      // The result of a call that stays behind (`keptBlocks`) does so too.
+      if (called && !called.has(message.tool_call_id)) continue
       if (!results) {
         results = []
         out.push({ role: 'user', content: results })
@@ -171,6 +269,7 @@ function toMessages(request: ModelRequest, withFallback: boolean, withSearch: bo
       continue
     }
     results = null
+    called = undefined
     if (message.role === 'user') {
       const text = userText(message, request.connection)
       const images = userImages(message, request.connection)
@@ -185,14 +284,10 @@ function toMessages(request: ModelRequest, withFallback: boolean, withSearch: bo
       continue
     }
 
-    // Claude's own messages go back exactly as they came: thinking blocks are signed and must not change.
-    const blocks = replayOf(message, request.connection)
-    if (Array.isArray(blocks)) {
-      // A block marking a hand-over to a fallback model is only understood together with that feature.
-      const content = (blocks as BlockParam[])
-        .filter((b) => withFallback || b.type !== 'fallback')
-        .flatMap((b) => (withSearch ? [b] : withoutSearch(b, message.web ?? [])))
-      if (content.length) out.push({ role: 'assistant', content })
+    const blocks = own[at]
+    if (blocks) {
+      called = new Set(blocks.flatMap((b) => (b.type === 'tool_use' ? [b.id] : [])))
+      if (blocks.length) out.push({ role: 'assistant', content: blocks })
       continue
     }
     const content: BlockParam[] = []
@@ -209,9 +304,11 @@ function toMessages(request: ModelRequest, withFallback: boolean, withSearch: bo
 
 /**
  * The request for one step of a turn. `facts` is what the service said about the model, or null
- * when it could not be asked: the defaults used then fit every current model.
+ * when it could not be asked: the defaults used then fit every current model. `paused` is what
+ * the service handed over each time it paused the reply (`MAX_RESUMES`): it goes last, and as it
+ * came, for the service to go on from there.
  */
-export function anthropicParams(request: ModelRequest, facts: ModelFacts | null): StreamParams {
+export function anthropicParams(request: ModelRequest, facts: ModelFacts | null, paused: readonly Block[][] = []): StreamParams {
   const { connection } = request
   const official = isOfficial(connection)
   const withFallback = official && WITH_FALLBACK.has(connection.model)
@@ -236,7 +333,10 @@ export function anthropicParams(request: ModelRequest, facts: ModelFacts | null)
     max_tokens: Math.min(MAX_OUTPUT_TOKENS, facts?.maxTokens ?? MAX_OUTPUT_TOKENS),
     // Left out where there are none: a plain chat of someone who wrote no instructions of their own.
     ...(request.system ? { system: request.system } : {}),
-    messages: toMessages(request, withFallback, withSearch),
+    messages: [
+      ...toMessages(request, withFallback, withSearch),
+      ...paused.filter((blocks) => blocks.length > 0).map((blocks): MessageParam => ({ role: 'assistant', content: blocks as BlockParam[] }))
+    ],
     // Caches the unchanging start of the conversation, which every step of a turn sends again.
     cache_control: { type: 'ephemeral' },
     ...(tools.length ? { tools } : {}),
@@ -255,21 +355,109 @@ export function anthropicParams(request: ModelRequest, facts: ModelFacts | null)
   }
 }
 
-/** Makes one request and collects the reply into `message`, which keeps what arrived if the request fails. */
-async function attempt(request: ModelRequest, message: AssistantMessage): Promise<ModelReply> {
+type Round = NonNullable<Usage['iterations']>[number]
+
+/**
+ * What each round of a request cost, by which the app knows what the conversation weighs from what
+ * it cost to read it once a round (`roundsOf` in shared/stats.ts). The service tells that for some
+ * models only. Where it does not, the request is one round, unless `start` is given: what the
+ * service told as the reply began, which is its first round alone. The others are then taken
+ * together as the last. What a search found is put in the service's cache before the model reads
+ * on, so what the first round read from there, and all that was written, is the conversation,
+ * counted once. Seen with Claude Haiku 5.5 (2026-12-24): the 36,974 tokens that all the rounds of a
+ * reply had written were what the next request read. The whole reply is taken for the last round's:
+ * what the model wrote between its searches counts twice, until the next request is counted.
+ */
+function eachRound(usage: Usage, start?: Usage): Round[] {
+  if (Array.isArray(usage.iterations) && usage.iterations.length > 0) return usage.iterations
+  const whole: Round = {
+    type: 'message',
+    model: null,
+    input_tokens: usage.input_tokens,
+    output_tokens: usage.output_tokens,
+    cache_creation: usage.cache_creation,
+    cache_creation_input_tokens: usage.cache_creation_input_tokens ?? 0,
+    cache_read_input_tokens: usage.cache_read_input_tokens ?? 0
+  }
+  const first = normalizeUsage('anthropic', start)
+  const all = normalizeUsage('anthropic', usage)
+  const began = sentTokens(first)
+  if (!began || (sentTokens(all) ?? 0) <= began) return [whole]
+  const { input = 0, cacheRead = 0, cacheWrite = 0 } = first!
+  return [
+    { ...whole, input_tokens: input, output_tokens: 0, cache_creation: null, cache_creation_input_tokens: cacheWrite, cache_read_input_tokens: cacheRead },
+    {
+      ...whole,
+      input_tokens: Math.max(0, (all?.input ?? 0) - input),
+      cache_creation: null,
+      cache_creation_input_tokens: Math.max(0, (all?.cacheWrite ?? 0) - cacheWrite),
+      cache_read_input_tokens: cacheRead + cacheWrite
+    }
+  ]
+}
+
+/**
+ * What the requests of one reply cost together, in the service's own shape: its counts added up,
+ * and the rounds it tells of one after the other.
+ */
+function together(before: Usage | undefined, now: Usage | undefined): Usage | undefined {
+  // A gateway may tell nothing of it.
+  if (!before || !now) return now ?? before
+  // A number neither of them tells stays untold.
+  const sum = (a: number | null | undefined, b: number | null | undefined): number => (a == null && b == null ? (null as unknown as number) : (a ?? 0) + (b ?? 0))
+  const cached = [before.cache_creation, now.cache_creation]
+  const written = [before.output_tokens_details, now.output_tokens_details]
+  const used = [before.server_tool_use, now.server_tool_use]
+  return {
+    ...now,
+    input_tokens: sum(before.input_tokens, now.input_tokens),
+    output_tokens: sum(before.output_tokens, now.output_tokens),
+    cache_creation_input_tokens: sum(before.cache_creation_input_tokens, now.cache_creation_input_tokens),
+    cache_read_input_tokens: sum(before.cache_read_input_tokens, now.cache_read_input_tokens),
+    cache_creation: cached.some(Boolean)
+      ? {
+          ephemeral_1h_input_tokens: sum(cached[0]?.ephemeral_1h_input_tokens, cached[1]?.ephemeral_1h_input_tokens),
+          ephemeral_5m_input_tokens: sum(cached[0]?.ephemeral_5m_input_tokens, cached[1]?.ephemeral_5m_input_tokens)
+        }
+      : null,
+    output_tokens_details: written.some(Boolean) ? { thinking_tokens: sum(written[0]?.thinking_tokens, written[1]?.thinking_tokens) } : null,
+    server_tool_use: used.some(Boolean)
+      ? {
+          web_fetch_requests: sum(used[0]?.web_fetch_requests, used[1]?.web_fetch_requests),
+          web_search_requests: sum(used[0]?.web_search_requests, used[1]?.web_search_requests)
+        }
+      : null,
+    iterations: [...eachRound(before), ...eachRound(now)]
+  }
+}
+
+/**
+ * Makes one request and collects what comes into `message`, which keeps what arrived if the
+ * request fails. The message is empty, or it holds what had come of the reply when the service
+ * paused it, and goes on from there (`paused`). Resolves with the whole of what came, and with
+ * what each round of it cost.
+ */
+async function attempt(request: ModelRequest, message: AssistantMessage, cites: CitedLog, paused: readonly Block[][]): Promise<{ final: Answer; rounds: Round[] }> {
   const { connection, signal } = request
   // Not knowing the model is no reason to fail.
   const facts = await factsFor(connection).catch(() => null)
-  const stream = clientFor(connection, undefined, request.once).beta.messages.stream(anthropicParams(request, facts), { signal })
+  const stream = clientFor(connection, undefined, request.once).beta.messages.stream(anthropicParams(request, facts, paused), { signal })
+  /** What the reply cost when it began. Copied as it comes: the client writes the later counts into the same object, before the loop below may have read it. */
+  let start: Usage | undefined
+  stream.on('streamEvent', (event) => {
+    if (event.type === 'message_start') start = { ...event.message.usage }
+  })
   const web = new WebLog(message, request.onWebActivity)
   /** The searches and page reads being written, by the index of their block, with their input as far as it came. */
   const writing = new Map<number, { block: unknown; input: string }>()
+  /** Thinking begins behind thinking that is there already: a blank line goes between them, with the first words of it. */
+  let apart = false
+  /** Takes in the results of a search or page read, one of the reply before among them: it waited there for a tool of the app's, and what it was asked goes with its results. */
+  const answered = (results: WebActivity): void => web.put(web.has(results.id) ? results : { ...toldBefore(request.messages, results.id), ...results })
 
   for await (const event of stream) {
-    if (event.type === 'content_block_start' && event.content_block.type === 'thinking' && message.reasoning_content) {
-      message.reasoning_content += '\n\n'
-      request.onReasoning('\n\n')
-    }
+    if (event.type === 'content_block_start' && event.content_block.type === 'thinking') apart = Boolean(message.reasoning_content)
+    if (event.type === 'content_block_start' && event.content_block.type === 'text') cites.begin(event.index, event.content_block.citations)
     if (event.type === 'content_block_start') {
       // A search begins (its words follow as input), or its results arrive whole.
       const begun = claudeCall(event.content_block)
@@ -278,10 +466,11 @@ async function attempt(request: ModelRequest, message: AssistantMessage): Promis
         web.put(begun)
       }
       const ended = claudeResult(event.content_block)
-      if (ended && web.has(ended.id)) web.put(ended)
+      if (ended) answered(ended)
       if (begun || ended) request.probe?.arrived()
     }
     if (event.type === 'content_block_stop') {
+      cites.end(event.index)
       const call = writing.get(event.index)
       writing.delete(event.index)
       if (call) {
@@ -302,20 +491,42 @@ async function attempt(request: ModelRequest, message: AssistantMessage): Promis
     if (event.delta.type === 'text_delta') {
       message.content += event.delta.text
       request.onText(event.delta.text)
+    } else if (event.delta.type === 'citations_delta') {
+      cites.name(event.index, event.delta.citation)
     } else if (event.delta.type === 'thinking_delta') {
-      message.reasoning_content = (message.reasoning_content ?? '') + event.delta.thinking
-      request.onReasoning(event.delta.thinking)
+      const thought = apart && event.delta.thinking ? `\n\n${event.delta.thinking}` : event.delta.thinking
+      if (event.delta.thinking) apart = false
+      message.reasoning_content = (message.reasoning_content ?? '') + thought
+      request.onReasoning(thought)
     }
   }
   const final = await stream.finalMessage()
-  request.probe?.usage(final.usage)
-  if (final.stop_reason) request.probe?.finished(final.stop_reason)
   // The whole reply has the last word on each search: what it searched for, and what came of it.
   for (const block of final.content) {
     const searched = claudeCall(block) ?? claudeResult(block)
     if (searched) web.put(searched)
   }
+  // Only Claude's own address is asked to search, and only its first count is known to be that of
+  // the first round: a gateway may tell nothing, or a guess, until the reply is whole.
+  const readAgain = isOfficial(connection) && final.content.some((b) => resultsFor(b) !== undefined)
+  return { final, rounds: final.usage ? eachRound(final.usage, readAgain ? start : undefined) : [] }
+}
 
+/** A search or page read as an earlier reply told of it last. */
+const toldBefore = (messages: readonly ChatMessage[], id: string): WebActivity | undefined =>
+  messages.flatMap((message) => (message.role === 'assistant' ? (message.web ?? []) : [])).findLast((activity) => activity.id === id)
+
+/**
+ * The parts of a reply that the service pauses, once one more has come, each as it is kept
+ * (`keptBlocks`): where another model took over in the last of them, that counts for those before it too.
+ */
+function keptParts(parts: readonly (readonly Block[])[]): Block[][] {
+  const kept = new Set(keptBlocks(parts.flat()))
+  return parts.map((blocks) => blocks.filter((b) => kept.has(b)))
+}
+
+/** What is made of a reply that has come to its end. `replay` is all of it as the service wrote it, for the requests after it. */
+function ended(final: Answer, message: AssistantMessage, replay: readonly Block[]): ModelReply {
   if (final.stop_reason === 'refusal') {
     const category = final.stop_details?.category
     return { message, ...(category ? stopReason('The model declined this request ({0}).', category) : stopReason('The model declined this request.')) }
@@ -324,7 +535,8 @@ async function attempt(request: ModelRequest, message: AssistantMessage): Promis
     return { message, ...stopReason("The conversation no longer fits in the model's context window."), tooLong: true }
   }
   const calls: ToolCall[] = []
-  for (const block of final.content) {
+  // A tool is run where the call to it goes back: not one that the model before a hand-over called.
+  for (const block of replay) {
     if (block.type === 'tool_use') calls.push({ id: block.id, name: block.name, arguments: JSON.stringify(block.input ?? {}) })
   }
   if (final.stop_reason === 'max_tokens') {
@@ -337,38 +549,89 @@ async function attempt(request: ModelRequest, message: AssistantMessage): Promis
     }
   }
   if (calls.length) message.tool_calls = calls
-  if (message.origin) message.origin.replay = final.content
+  if (message.origin) message.origin.replay = replay
   return { message }
 }
+
+/** Why a reply ends where its next request failed: in the words a request that fails is told of in (index.ts). */
+function whyFailed(err: unknown, connection: Connection): Pick<ModelReply, 'stopped' | 'pageReason'> {
+  const said = modelRequestError(err, baseURLOf(connection))
+  const page = said instanceof ProviderFailure ? said.pageMessage : undefined
+  return { stopped: said instanceof Error ? said.message : String(said), ...(page !== undefined ? { pageReason: page } : {}) }
+}
+
+/** How much of a reply the person was shown so far. */
+const lengthShown = (message: AssistantMessage): number => message.content.length + (message.reasoning_content?.length ?? 0)
 
 export const anthropicAdapter: ProviderAdapter = {
   async complete(asked: ModelRequest): Promise<ModelReply> {
     let request = asked
-    for (let tries = 0; ; tries++) {
-      const message = newReply(request.connection)
+    /** The reply before the request under way: empty, or what had come of it when the service paused. */
+    let before = newReply(request.connection)
+    /** What the service handed over each time it paused, as far as it goes back. */
+    let paused: Block[][] = []
+    let spent: Usage | undefined
+    /** What each round of the reply cost so far, one after the other. */
+    const rounds: Round[] = []
+    let tries = 0
+    for (;;) {
+      const message: AssistantMessage = { ...before }
+      const cites = new CitedLog(message, request.onCited)
       try {
-        return await attempt(request, message)
+        const { final, rounds: more } = await attempt(request, message, cites, paused)
+        spent = together(spent, final.usage)
+        rounds.push(...more)
+        request.probe?.usage(spent, rounds)
+        if (final.stop_reason) request.probe?.finished(final.stop_reason)
+        const parts = keptParts([...paused, final.content])
+        // Where a tool of the app's was called, that has to be run before anything goes on.
+        if (final.stop_reason !== 'pause_turn' || parts.flat().some((b) => b.type === 'tool_use')) return ended(final, message, parts.flat())
+        paused = parts
+        before = message
+        tries = 0
+        if (paused.length <= MAX_RESUMES) continue
+        if (message.origin) message.origin.replay = paused.flat()
+        return { message, ...stopReason('模型搜索网页太久，回答还没有写完，先停在这里。发送“继续”，它会接着写。') }
       } catch (err) {
+        cites.end()
+        /** Whether this request brought anything the person was shown. */
+        const shown = lengthShown(message) > lengthShown(before)
+        // What was handed over is the whole of a paused reply as long as nothing was shown behind
+        // it. It is then kept with it as it came, so that Claude still has all it had found.
+        const kept: AssistantMessage = paused.length > 0 && !shown && message.origin ? { ...message, origin: { ...message.origin, replay: paused.flat() } } : message
         // A stop request keeps whatever text arrived; unfinished tool calls are dropped.
-        if (request.signal.aborted) return { message }
+        if (request.signal.aborted) return { message: kept }
         // Faster answers have limits and capacity of their own. When those are used up, the usual
         // speed still works, so the request is made again without asking for speed.
         const noRoom = err instanceof Anthropic.APIError && (err.status === 429 || err.status === 529)
-        if (noRoom && request.connection.fast && !message.content && !message.reasoning_content) {
+        if (noRoom && request.connection.fast && !shown) {
           request = { ...request, connection: { ...request.connection, fast: false } }
           continue
         }
         // The PDFs were what was turned down (too many pages, a request too large with them): the
-        // caller can send the message again with those told of by where they lie.
-        if (!message.content && !message.reasoning_content && carriesDocuments(request) && refusesDocuments(err)) throw new DocumentsRefused((err as Error).message)
+        // caller can send the message again with those told of by where they lie. Not once the
+        // service has paused in the reply to them: then it took them.
+        if (!paused.length && !shown && carriesDocuments(request) && refusesDocuments(err)) throw new DocumentsRefused((err as Error).message)
+        // The request was more than the service takes at once. The caller knows whether less can go.
+        if (!paused.length && !shown && saysTooLarge(err)) throw new RequestTooLarge(err, request)
         // The pictures were what was turned down, as a gateway in front of the API may do: the
         // caller can send the message again with those told in words.
-        if (!message.content && !message.reasoning_content && carriesImages(request) && refusesImages(err)) throw new ImagesRefused((err as Error).message)
+        if (!paused.length && !shown && carriesImages(request) && refusesImages(err)) throw new ImagesRefused((err as Error).message)
         // What the service reports (bad key, rate limit, invalid request) is for the user to see.
-        if (err instanceof Anthropic.APIError) throw err
         // What is left is a dropped connection, or a tool input the SDK could not read at all.
-        // Asking again is safe only while nothing of this reply has been shown.
-        if (message.content || message.reasoning_content || tries >= 2 || request.once) throw err
+        // Asking again is safe only while nothing this request brought has been shown.
+        if (!(err instanceof Anthropic.APIError) && !shown && tries < 2 && !request.once) {
+          tries++
+          continue
+        }
+        if (!paused.length) throw err
+        // The reply was well under way: what there is of it is kept, with the reason it ends there.
+        if (saysTooLong(err)) return { message, ...stopReason("The conversation no longer fits in the model's context window."), tooLong: true }
+        // The service took everything before the reply when it began it. What it turns down now is
+        // what it handed over itself, so that is not sent again: the reply goes back as its words.
+        // (Too large is told with 413; a gateway may tell of a request it cannot take with 422.)
+        const refused = err instanceof Anthropic.APIError && [400, 413, 422].includes(err.status ?? 0)
+        return { message: refused ? message : kept, ...whyFailed(err, request.connection) }
       }
     }
   },

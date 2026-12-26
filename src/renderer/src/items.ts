@@ -2,6 +2,8 @@
 // incrementally from streamed agent events.
 
 import type { Attachment } from '../../shared/attachments.ts'
+import { citedOf } from '../../shared/cited.ts'
+import type { Cited } from '../../shared/cited.ts'
 import type { TurnFailure } from '../../shared/failures.ts'
 import { memoryBoundaryNotice } from '../../shared/memory-history.ts'
 import type { AgentEvent, CompactionMark, ErrorHint, Session, StoredMessage, ToolCall, WebActivity } from '../../shared/types.ts'
@@ -15,8 +17,8 @@ export type Item =
    * `interjected` that it was sent while the conversation was at work, and handed to the model between two steps (插话).
    */
   | { kind: 'user'; text: string; skill?: string; attachments?: Attachment[]; at?: number; plain?: true; interjected?: true }
-  /** `open` is true while the model is still streaming into this message; `at` is when it had finished. */
-  | { kind: 'assistant'; reasoning: string; text: string; open: boolean; at?: number }
+  /** `open` is true while the model is still streaming into this message; `at` is when it had finished; `cited` is what it names as its sources. */
+  | { kind: 'assistant'; reasoning: string; text: string; open: boolean; at?: number; cited?: Cited }
   /**
    * `cleared`: the result is no longer sent to the model, to make room in its context. It is still shown.
    * `at` is when the model had finished the reply the call was made in: a reply that is calls and no words leaves no other trace of it.
@@ -25,7 +27,7 @@ export type Item =
   /** A web search or page read that the model's service did by itself, with its own search tool. */
   | { kind: 'web'; activity: WebActivity }
   /** `hint` marks errors that are shown with a way out instead of as plain text; `provider` is whose request it was, for those. */
-  | { kind: 'error'; message: string; hint?: ErrorHint; provider?: string }
+  | { kind: 'error'; message: string; hint?: ErrorHint; provider?: string; at?: number }
   /** Something worth knowing that did not stop the turn. */
   | { kind: 'notice'; text: string }
   /** A place where the conversation was compacted: a line across it, which says what was done there. */
@@ -92,12 +94,14 @@ export function itemsFromMessages(messages: readonly StoredMessage[]): Item[] {
         else items.push({ kind: 'web', activity })
       }
       if (message.content || message.reasoning_content) {
+        const cited = citedOf(message.cited, message.content)
         items.push({
           kind: 'assistant',
           reasoning: message.reasoning_content ?? '',
           text: message.content,
           open: false,
-          ...timed(message.at)
+          ...timed(message.at),
+          ...(cited ? { cited } : {})
         })
       }
       for (const call of message.tool_calls ?? []) items.push({ kind: 'tool', call, ...timed(message.at) })
@@ -124,18 +128,24 @@ interface Beside {
   item: Extract<Item, { kind: 'merge' | 'error' }>
 }
 
+/** When one of them happened. An error the page itself tells of has no time. */
+const timeOf = (item: Beside['item']): number | undefined => (item.kind === 'merge' ? item.record.at : item.at)
+
 const isBeside = (item: Item): item is Beside['item'] => item.kind === 'merge' || item.kind === 'error'
 
 /**
  * Puts one of them where it belongs: at the end of its turn, after whatever that turn holds by
  * now, and so after one of the same turn that was put there before it. One of before the first
- * message stands first; one of a turn that is not there stands last.
+ * message stands first; one of a turn that is not there stands last. A line that was drawn later,
+ * such as when the next message was sent, stays below it: it says nothing of the turn before.
  */
 function placeBeside(items: readonly Item[], placed: Beside): Item[] {
   let turns = 0
   // The first thing of the turn after it: it goes in front of that.
   const next = items.findIndex((item) => item.kind === 'user' && ++turns > placed.turn)
-  const at = next < 0 ? items.length : next
+  let at = next < 0 ? items.length : next
+  const time = timeOf(placed.item) ?? Infinity
+  for (let above = items[at - 1]; above?.kind === 'mark' && above.mark.at > time; above = items[at - 1]) at--
   return [...items.slice(0, at), placed.item, ...items.slice(at)]
 }
 
@@ -158,9 +168,10 @@ function withBeside(items: readonly Item[], beside: readonly Beside[]): Item[] {
 }
 
 /** An error that ended a turn, as it is shown. */
-const errorItem = (failure: Pick<TurnFailure, 'message' | 'hint' | 'provider'>): Extract<Item, { kind: 'error' }> => ({
+const errorItem = (failure: TurnFailure): Extract<Item, { kind: 'error' }> => ({
   kind: 'error',
   message: failure.message,
+  at: failure.at,
   ...(failure.hint ? { hint: failure.hint, ...(failure.provider ? { provider: failure.provider } : {}) } : {})
 })
 
@@ -321,12 +332,23 @@ export function itemsReducer(items: Item[], action: ItemsAction): Item[] {
       const last = items.at(-1)
       return last?.kind === 'assistant' && last.open ? [...items.slice(0, -1), item, last] : [...items, item]
     }
-    case 'compacted':
+    case 'cited': {
+      const last = items.at(-1)
+      return last?.kind === 'assistant' && last.open ? [...items.slice(0, -1), { ...last, cited: event.cited }] : items
+    }
+    case 'compacted': {
       // The conversation as it is kept now, with the mark in its place and the cleared results
       // told as such. What the page showed beyond the conversation itself (a notice, the beginning
       // of a reply that was given up) is not part of it. The merges of its worktree and the errors
       // that ended turns are: they are kept beside the messages, and stay where they were.
-      return withBeside(itemsFromMessages(event.messages), besideOf(items))
+      const kept = withBeside(itemsFromMessages(event.messages), besideOf(items))
+      if (event.messages.at(-1)?.role !== 'user') return kept
+      // Nothing has been answered yet: what was just said of the request stays below the message it
+      // is about, such as that the service did not take the PDFs either.
+      const said = new Set(kept.flatMap((item) => (item.kind === 'notice' ? [item.text] : [])))
+      const asked = items.findLastIndex((item) => item.kind === 'user')
+      return [...kept, ...items.slice(asked + 1).filter((item) => item.kind === 'notice' && !said.has(item.text))]
+    }
     case 'merged': {
       // Told once more of one it shows already (the page read the conversation from its file meanwhile), it shows it once.
       const others = besideOf(items).filter((kept) => !(kept.item.kind === 'merge' && kept.item.record.id === event.record.id))
@@ -342,7 +364,7 @@ export function itemsReducer(items: Item[], action: ItemsAction): Item[] {
         return { kind: 'mark', mark: { ...mark, after: event.after } }
       })
     case 'error':
-      return [...items, { kind: 'error', message: event.message, ...(event.hint ? { hint: event.hint, ...(event.provider ? { provider: event.provider } : {}) } : {}) }]
+      return [...items, { kind: 'error', message: event.message, ...(event.hint ? { hint: event.hint, ...(event.provider ? { provider: event.provider } : {}) } : {}), ...(event.at !== undefined ? { at: event.at } : {}) }]
     case 'notice': {
       return [...items, { kind: 'notice', get text() {
         const text = event.code === 'memory-context-restarted'

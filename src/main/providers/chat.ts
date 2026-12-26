@@ -6,7 +6,7 @@ import { isGemini, isLocalAddress, routesByConversation } from '../../shared/typ
 import type { ToolCall } from '../../shared/types.ts'
 import { cutAt } from '../../shared/well-formed.ts'
 import { fetchModelInfo, listModels } from '../models.ts'
-import { DocumentsRefused, ImagesRefused, carriesDocuments, carriesImages, imageUrl, pdfUrl, refusesDocuments, refusesImages, userDocuments, userImages } from './attachments.ts'
+import { DocumentsRefused, ImagesRefused, RequestTooLarge, carriesDocuments, carriesImages, imageUrl, pdfUrl, refusesDocuments, refusesImages, saysTooLarge, userDocuments, userImages } from './attachments.ts'
 import { refusesEffort } from './effort.ts'
 import { newReply, replayOf, userText, withSearchNote, withToolResults } from './history.ts'
 import { openaiClient } from './sdk-clients.ts'
@@ -507,6 +507,8 @@ export const chatAdapter: ProviderAdapter = {
       if (wired && refusesTools(err)) return new ToolsRefused((err as Error).message)
       // Or, where it was the PDFs that were turned down, with those told of by where they lie.
       if (carriesDocuments(request) && refusesDocuments(err)) return new DocumentsRefused((err as Error).message)
+      // Or it was more than the service takes at once. The caller knows whether less can go.
+      if (saysTooLarge(err)) return new RequestTooLarge(err, request)
       // Or, where it was the pictures that were turned down, with those told in words.
       if (carriesImages(request) && refusesImages(err)) return new ImagesRefused((err as Error).message)
       // A model server on one's own machine that does not answer is, as a rule, one that was not started.

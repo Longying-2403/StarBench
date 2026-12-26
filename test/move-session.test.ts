@@ -18,7 +18,7 @@ const base = tempFolderSync('starbench-move-')
 let userData = base
 Object.assign(globalThis, { moveSessionTest: () => userData })
 const electron = `
-export const app = { getPath: () => globalThis.moveSessionTest() }
+export const app = { getPath: () => globalThis.moveSessionTest(), getPreferredSystemLanguages: () => ['zh-Hans-CN'] }
 export const safeStorage = {
   isAsyncEncryptionAvailable: async () => true,
   encryptStringAsync: async (text) => Buffer.from(text),

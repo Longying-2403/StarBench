@@ -109,9 +109,9 @@ function usePressed(row: RefObject<HTMLElement | null>): (run: () => void) => (e
 /**
  * 复制 of what `take` gives when pressed, and for a moment after it what came of it: 已复制, or that
  * it could not be done. What is copied is the text as it is; where it holds characters that do not
- * show, how many is said with 已复制, a little longer (D24).
+ * show, how many is said with 已复制, a little longer (D24). `what` is what the button says until then.
  */
-function useCopy(take: () => string): { copied: boolean | null; hidden: number; tip: string; copy: () => void } {
+export function useCopy(take: () => string, what = ui('复制')): { copied: boolean | null; hidden: number; tip: string; copy: () => void } {
   const [copied, setCopied] = useState<boolean | null>(null)
   const [hidden, setHidden] = useState(0)
   useEffect(() => {
@@ -119,7 +119,7 @@ function useCopy(take: () => string): { copied: boolean | null; hidden: number; 
     const done = setTimeout(() => setCopied(null), copied && hidden > 0 ? 4000 : 1500)
     return () => clearTimeout(done)
   }, [copied, hidden])
-  const tip = copied === true ? (hidden > 0 ? ui('已复制，其中有 {0} 个看不见的字符', hidden) : ui('已复制')) : copied === false ? ui('没能复制。') : ui('复制')
+  const tip = copied === true ? (hidden > 0 ? ui('已复制，其中有 {0} 个看不见的字符', hidden) : ui('已复制')) : copied === false ? ui('没能复制。') : what
   const copy = (): void => {
     const text = take()
     void navigator.clipboard.writeText(text).then(

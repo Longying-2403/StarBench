@@ -32,6 +32,7 @@ export const usage = [
   ],
   ['对话消息', '對話訊息', 'Conversation messages'],
   ['思考', '思考', 'Reasoning'],
+  ['思考和搜索内容', '思考和搜尋內容', 'Reasoning and search'],
   ['压缩摘要', '壓縮摘要', 'Compaction summary'],
   ['工具调用和结果', '工具呼叫和結果', 'Tool calls and results'],
   ['内置工具', '內建工具', 'Built-in tools'],
@@ -68,6 +69,11 @@ export const usage = [
     ' “Reasoning” is the usage beyond the visible text: reasoning sent back with the answer.'
   ],
   [
+    ' “思考和搜索内容”是报告的用量里超出文字的部分：随回复一起带回去的思考，和联网搜索找到的内容。',
+    ' 「思考和搜尋內容」是報告的使用量裡超出文字的部分：隨回覆一起帶回去的思考，和連網搜尋找到的內容。',
+    ' “Reasoning and search” is the usage beyond the visible text: reasoning sent back with the answer, and what web searches found.'
+  ],
+  [
     ' 百分比是各部分占已用的比例。',
     ' 百分比是各部分佔已用的比例。',
     ' Percentages show each part’s share of the space used.'
@@ -91,6 +97,53 @@ export const usage = [
   ['立即压缩', '立即壓縮', 'Compact now'],
   ['会话统计：{0}', '對話統計：{0}', 'Conversation statistics: {0}'],
   ['Token 用量：{0}', 'Token 使用量：{0}', 'Token usage: {0}'],
+  ['改动的行数', '變更的行數', 'Lines changed'],
+  ['改动的行数：增加 {0}，删除 {1}', '變更的行數：增加 {0}，刪除 {1}', 'Lines changed: {0} added, {1} removed'],
+  [
+    '只算模型写入和编辑的文件，不含命令、插件和 MCP 改的。',
+    '只算模型寫入和編輯的檔案，不含命令、外掛程式和 MCP 改的。',
+    'Counts files the model wrote or edited, not changes made by commands, plugins, or MCP tools.'
+  ],
+  ['新文件', '新檔案', 'New file'],
+  ['空文件。', '空檔案。', 'Empty file.'],
+  ['现在没有改动。', '目前沒有變更。', 'No changes right now.'],
+  ['复制删掉的行', '複製刪除的行', 'Copy removed lines'],
+  [
+    '+{0} −{1} 只有行数，没有留下内容：这个文件改动太多。',
+    '+{0} −{1} 只有行數，沒有留下內容：這個檔案變更太多。',
+    '+{0} −{1} counted, lines not kept: too much of this file changed.'
+  ],
+  [
+    '+{0} −{1} 只有行数，没有留下内容：这个对话的改动太多。',
+    '+{0} −{1} 只有行數，沒有留下內容：這個對話的變更太多。',
+    '+{0} −{1} counted, lines not kept: too much changed in this conversation.'
+  ],
+  [
+    '+{0} −{1} 只有行数，没有留下内容：写入前的文件不是 UTF-8 文字。',
+    '+{0} −{1} 只有行數，沒有留下內容：寫入前的檔案不是 UTF-8 文字。',
+    '+{0} −{1} counted, lines not kept: the file was not UTF-8 text before it was written.'
+  ],
+  ['+{0} −{1} 只有行数：存下来的内容坏了，读不出来。', '+{0} −{1} 只有行數：存下來的內容壞了，讀不出來。', '+{0} −{1} counted: the saved lines are damaged and cannot be read.'],
+  [
+    '写入前的文件太大或读不到，下面整份都算新的。',
+    '寫入前的檔案太大或讀不到，下面整份都算新的。',
+    'The file was too large or could not be read before it was written, so all of it counts as new.'
+  ],
+  [
+    '这中间文件还有别的改动，比如命令或你自己改的，不算在内。下面是对话之后的改动。',
+    '這中間檔案還有其他變更，例如命令或你自己改的，不算在內。下面是對話之後的變更。',
+    'In between, the file also changed in other ways, such as by a command or by you. That is not counted. Below is what the conversation changed after that.'
+  ],
+  ['下面是再往后的改动。', '下面是再往後的變更。', 'Later changes are below.'],
+  ['（前面还有 {0} 个字符）…', '（前面還有 {0} 個字元）…', '({0} characters before this) …'],
+  ['…（后面还有 {0} 个字符）', '…（後面還有 {0} 個字元）', '… ({0} more characters)'],
+  ['再显示 {0} 行，还有 {1} 行', '再顯示 {0} 行，還有 {1} 行', 'Show {0} more lines of {1} left'],
+  [
+    ' 被盖掉的旧内容也在这里，随对话保存，删掉对话才没有。',
+    ' 被覆蓋的舊內容也在這裡，隨對話儲存，刪除對話才會消失。',
+    ' Old content that was overwritten is here too. It is saved with the conversation until you delete the conversation.'
+  ],
+  [' 这个对话更早的改动没有算进来。', ' 這個對話更早的變更沒有算進來。', ' Earlier changes in this conversation are not included.'],
   [' · 缓存命中 {0}', ' · 快取命中 {0}', ' · cache hits {0}'],
   ['上下文已用 {0}', '上下文已用 {0}', 'Context used: {0}'],
   ['上下文已用：{0}', '上下文已用：{0}', 'Context used: {0}'],

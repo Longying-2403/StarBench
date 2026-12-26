@@ -217,6 +217,16 @@ export function StackIcon() {
   )
 }
 
+/** A plus over a minus on a sheet: lines that came and lines that went. */
+export function ChangesIcon() {
+  return (
+    <svg {...line}>
+      <rect x="3" y="3" width="18" height="18" rx="4" />
+      <path d="M12 6.5v7M8.5 10h7M8.5 17h7" />
+    </svg>
+  )
+}
+
 /** A plug: what is added to the app from outside. */
 export function PluginIcon() {
   return (

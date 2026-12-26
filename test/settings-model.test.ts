@@ -3,6 +3,7 @@ import { test } from 'node:test'
 import * as model from '../src/main/settings-model.ts'
 import { presetEffort, startingEffort } from '../src/shared/effort-defaults.ts'
 import { CUSTOM_PROMPT_LIMIT, effortName, isLocalAddress, notReadyText, offersFastMode, usualEfforts } from '../src/shared/types.ts'
+import { UI_LANGUAGES, languageFor, openIn, openedIn } from '../src/shared/ui-language.ts'
 
 test('settings from before there were providers keep their key, model and effort', () => {
   const old = {
@@ -476,6 +477,47 @@ test('the interface language survives a reload and older settings use Simplified
   assert.deepEqual(model.setUiLanguage(settings, 'zh-CN'), original)
   assert.equal(model.toPublic(model.readSettings({ uiLanguage: 'unknown' })).uiLanguage, 'zh-CN')
   assert.throws(() => model.setUiLanguage(settings, 'unknown'), /Unknown interface language/)
+})
+
+test('a first start is in the first language of the system that the app has, and in English where it has none of them', () => {
+  const cases: [string[], string][] = [
+    [['zh-Hans-CN'], 'zh-CN'],
+    [['zh-Hant-TW'], 'zh-Hant'],
+    [['en-US'], 'en'],
+    // In the person's own order, past those the app does not have.
+    [['zh-Hans-CN', 'zh-Hant-TW', 'en-US'], 'zh-CN'],
+    [['zh-Hant-HK', 'en-US', 'zh-Hans-CN'], 'zh-Hant'],
+    [['en-GB', 'zh-Hant-TW'], 'en'],
+    [['ja', 'zh-Hant-TW', 'en-US'], 'zh-Hant'],
+    // Chinese by its script, or by that of its region.
+    [['zh'], 'zh-CN'],
+    [['zh-CN'], 'zh-CN'],
+    [['zh-SG'], 'zh-CN'],
+    [['zh-TW'], 'zh-Hant'],
+    [['zh-HK'], 'zh-Hant'],
+    [['zh-MO'], 'zh-Hant'],
+    [['zh-Hans-HK'], 'zh-CN'],
+    [['yue-Hant-HK'], 'zh-Hant'],
+    // None of them, or nothing that names a language.
+    [['ja'], 'en'],
+    [['de-DE', 'fr'], 'en'],
+    [['C', '', 'en_US.UTF-8'], 'en'],
+    [['C', 'zh-Hant-TW'], 'zh-Hant'],
+    [[], 'en']
+  ]
+  for (const [languages, expected] of cases) assert.equal(languageFor(languages), expected, languages.join())
+  for (const [languages, expected] of cases) {
+    const first = model.firstSettings(languages)
+    assert.equal(model.toPublic(first).uiLanguage, expected, languages.join())
+    // Nothing else of a first start goes by the system's languages, and a file keeps the language.
+    assert.deepEqual(model.setUiLanguage(first, 'zh-CN'), model.fromFile(undefined))
+    assert.equal(model.toPublic(model.fromFile(JSON.parse(JSON.stringify(first)))).uiLanguage, expected, languages.join())
+  }
+})
+
+test('a window is opened with the interface language, among the arguments of its process', () => {
+  for (const { id } of UI_LANGUAGES) assert.equal(openedIn(['StarBench.exe', '--type=renderer', '--lang=ja', 'x' + openIn('zh-CN') + 'x', openIn(id), '--more']), id)
+  for (const argv of [[], ['StarBench.exe', '--lang=en'], [openIn('en') + '-US'], ['x' + openIn('en')]]) assert.equal(openedIn(argv), 'zh-CN', argv.join())
 })
 
 test('reading settings omits the default interface language and non-string values', () => {

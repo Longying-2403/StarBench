@@ -6,7 +6,7 @@
 
 ## 简体中文
 
-StarBench 已知的安全问题和 bug，修好的也留在这里。最后一次更新是 2026-12-17，对应 0.1.0-r.18。
+StarBench 已知的安全问题和 bug，修好的也留在这里。最后一次更新是 2026-12-26，对应 0.1.0-r.19。
 
 - 新发现的安全问题，请用[私密漏洞报告](https://github.com/Longying-2403/StarBench/security/advisories/new)告诉作者，只有作者看得到；请不要开公开的 issue。
 - 一般 bug 请[开 issue](https://github.com/Longying-2403/StarBench/issues/new/choose)。
@@ -37,7 +37,7 @@ StarBench 已知的安全问题和 bug，修好的也留在这里。最后一次
 #### 已经修好的
 
 <details>
-<summary>展开 103 个已经修好的问题</summary>
+<summary>展开 104 个已经修好的问题</summary>
 
 | 编号 | 等级 | 类别 | 发现版本 | 问题 | 已解决 |
 |:---:|:---:|:---:|:---:|---|:---:|
@@ -144,6 +144,7 @@ StarBench 已知的安全问题和 bug，修好的也留在这里。最后一次
 | B106 | Low | Bug | 0.1.0-r.17 | [英文界面在最窄的窗口里，确认框的"Deny"按不到](#b106-英文界面在最窄的窗口里确认框的deny按不到) | ✓ 0.1.0-r.18 |
 | S113 | **Medium** | 安全 | 0.1.0-r.17 | [连接 GitHub 读取令牌时，提交以后点"取消"并不会取消](#s113-连接-github-读取令牌时提交以后点取消并不会取消) | ✓ 0.1.0-r.18 |
 | S114 | **Medium** | 隐私 | 0.1.0-r.17 | [全局记忆的提示说只有新对话会用上，其实别的工作区里正在进行的对话也会](#s114-全局记忆的提示说只有新对话会用上其实别的工作区里正在进行的对话也会) | ✓ 0.1.0-r.18 |
+| B115 | Low | Bug | 0.1.0-r.18 | [一个对话里的图片太多时，每发一句都报错，或者模型一张都看不到](#b115-一个对话里的图片太多时每发一句都报错或者模型一张都看不到) | ✓ 0.1.0-r.19 |
 
 </details>
 
@@ -1150,11 +1151,20 @@ StarBench 已知的安全问题和 bug，修好的也留在这里。最后一次
 - **临时解决方案**（还在用这些版本时）：把记忆设为全局以前，先想到别的工作区里正在进行的对话也会用上它。编辑"待确认"的记忆时，保存就等于确认。
 - **修复方式**：0.1.0-r.18 起，提示改成：点"设为全局"后，所有工作区的对话都会带上它，已经在进行的对话从下一轮起就带上。在记忆页编辑一条"待确认"的全局记忆时，保存按钮旁会写明：按"全局"保存，就等于设为全局。
 
+#### B115. 一个对话里的图片太多时，每发一句都报错，或者模型一张都看不到
+
+- **影响版本**：0.1.0-r.14 到 0.1.0-r.18（在 0.1.0-r.18 上看到的，按代码看，这几个版本都一样；0.1.0-r.10 起就可以给消息加图片，更早的版本没有对照过）。
+- **问题是什么**：每发一句，应用都会把这个对话里的图片全部再发给模型服务一遍。图片加起来超过服务一次能收的大小时，服务会拒绝，应用只把服务的错误原样显示出来（例如 `413`、`request_too_large`），以后每发一句都这样。直接用 Claude（Anthropic 的接口）时，大约是图片加起来超过 96 MB（过大的图片在加进消息时就缩小了，按缩小以后的大小算）；别的服务各有自己的上限，没有逐个试过。超过的如果是服务限制的张数（例如上下文为 200K 的 Claude 模型，一次最多 100 张），应用会误以为这个模型不能看图片，只把文件名告诉它，一张都不再发。
+- **影响**：图片加起来太大时，这个对话没法接着聊；张数太多时，模型看不到任何一张图片，提示却说"这个模型不能看图片"。对话里的文字和图片都还在，不会丢。
+- **临时解决方案**（还在用这些版本时）：每发一句都报错时，点输入框下面的上下文占用（一个小圆圈和百分比），再点卡片底部的"立即压缩"，之后通常就能接着聊；还是报错，就再点一次，有时要点两三次。压缩以后，较早的内容会换成一段摘要发给模型，页面上的原文和图片都还在。看不到这个按钮（例如"统计用量和上下文"关着），或者压缩了还是不行时，新开一个对话。张数太多时，新开一个对话，只加需要的图片。图片很多时，最好分到几个对话里。
+- **修复方式**：0.1.0-r.19 起，服务说请求太大或者图片太多时，应用会少发较早的图片，自动再试：先留较新的一半，不行再减少，最后只留最近一条消息里的。对话里有一条线写明有多少张不再发给模型；文字一个都不少，图片在页面上也都还在，要让模型再看某一张，重新加一次就行。少发以后服务仍然不收的话，一张都不会去掉，照样显示服务的错误。请求里没有图片、只是文字太大时，会先压缩对话，再发一次。服务不说原因就断开连接的，应用认不出来，仍然会报错。
+- **核实**：在 0.1.0-r.18 的源码上，用真实的应用和本机模拟的模型服务重现过：一次是图片加起来 102 MB，一次是 125 张；"立即压缩"也这样试过，那次点一次就够了；要点两三次的情形，是用应用自己的压缩代码和编造的对话试出来的。修好以后，图片加起来太大的情形也用真的 Claude 试过，每次都会自己少发较早的图片，接着答完；张数太多的情形只用模拟的模型服务试过。
+
 <a name="known-issues"></a>
 
 ## English
 
-Known security issues and bugs in StarBench are recorded here, including fixed issues. Last updated on 2026-12-17 for 0.1.0-r.18.
+Known security issues and bugs in StarBench are recorded here, including fixed issues. Last updated on 2026-12-26 for 0.1.0-r.19.
 
 - To tell the author about a newly discovered security issue, use [private vulnerability reporting](https://github.com/Longying-2403/StarBench/security/advisories/new). Only the author can see the report. Please do not open a public issue.
 - For an ordinary bug, [open an issue](https://github.com/Longying-2403/StarBench/issues/new/choose).
@@ -1185,7 +1195,7 @@ Known security issues and bugs in StarBench are recorded here, including fixed i
 #### Fixed
 
 <details>
-<summary>Show the 103 fixed issues</summary>
+<summary>Show the 104 fixed issues</summary>
 
 | ID | Severity | Category | Found in | Issue | Resolved |
 |:---:|:---:|:---:|:---:|---|:---:|
@@ -1292,6 +1302,7 @@ Known security issues and bugs in StarBench are recorded here, including fixed i
 | B106 | Low | Bug | 0.1.0-r.17 | [In the English interface at the narrowest window width, Deny on the approval prompt could not be reached](#b106-in-the-english-interface-at-the-narrowest-window-width-deny-on-the-approval-prompt-could-not-be-reached) | ✓ 0.1.0-r.18 |
 | S113 | **Medium** | Security | 0.1.0-r.17 | [Selecting Cancel after submitting the GitHub read token did not cancel the connection](#s113-selecting-cancel-after-submitting-the-github-read-token-did-not-cancel-the-connection) | ✓ 0.1.0-r.18 |
 | S114 | **Medium** | Privacy | 0.1.0-r.17 | [The global memory notice said only new conversations would use it, but ongoing conversations in other workspaces did too](#s114-the-global-memory-notice-said-only-new-conversations-would-use-it-but-ongoing-conversations-in-other-workspaces-did-too) | ✓ 0.1.0-r.18 |
+| B115 | Low | Bug | 0.1.0-r.18 | [If a conversation held too many images, every message failed, or the model saw none of them](#b115-if-a-conversation-held-too-many-images-every-message-failed-or-the-model-saw-none-of-them) | ✓ 0.1.0-r.19 |
 
 </details>
 
@@ -2297,3 +2308,12 @@ Known security issues and bugs in StarBench are recorded here, including fixed i
 - **Impact.** When you made a memory global, the notice said that only new conversations in all workspaces would use it. In fact, ongoing conversations in other workspaces also included it from their next turn and sent it to the model provider of each of those conversations. Also, editing a pending global memory on the Memory page and saving it as global confirmed it as global, without saying so.
 - **Workaround.** If you still use these versions, keep in mind before making a memory global that ongoing conversations in other workspaces will use it too. When you edit a pending memory, saving it confirms it.
 - **Fix.** Starting with 0.1.0-r.18, the notice says that after you select **Make global** (设为全局), conversations across all workspaces include the memory, and conversations already under way take it in from their next turn. When you edit a pending global memory on the Memory page, a note next to **Save** (保存) says that saving it as global makes it global.
+
+#### B115. If a conversation held too many images, every message failed, or the model saw none of them
+
+- **Affected versions.** 0.1.0-r.14 through 0.1.0-r.18. It was seen in 0.1.0-r.18, and by the code these versions are all the same. Images can be added to messages starting with 0.1.0-r.10; earlier versions were not compared.
+- **What happened.** With every message, StarBench sends all the images in the conversation to the model provider again. Once they added up to more than the provider accepts at one time, the provider refused, StarBench showed only the provider's error as it was (for example, `413` and `request_too_large`), and every later message failed the same way. When you used Claude directly through Anthropic's API, this happened once the images added up to more than about 96 MB (oversized images are made smaller when you add them; the smaller size is what counts). Other providers have limits of their own, which were not tried one by one. If it was the number of images that exceeded the provider's limit (for example, 100 at a time for Claude models with a 200K context window), StarBench wrongly concluded that the model cannot view images: it told the model only the file names and no longer sent any of them.
+- **Impact.** If the images added up to too much, you could not go on in that conversation. If there were too many of them, the model saw none, while the notice said that the model cannot view images. The text and images in the conversation were all still there, and nothing was lost.
+- **Workaround.** If you still use these versions and every message fails, select the context usage below the message box (a small ring with a percentage), then **Compact now** (立即压缩) at the bottom of the card. After that you can usually go on. If messages still fail, select it again; sometimes it takes two or three times. After compacting, the model receives a summary in place of the earlier part of the conversation; on the page, the original text and images are all still there. If you do not see the button (for example, because **Track usage and context** (统计用量和上下文) is off), or if compacting does not help, start a new conversation. If there are too many images, start a new conversation and add only the ones you need. It is best to spread a large number of images over several conversations.
+- **Fix.** Starting with 0.1.0-r.19, when the provider says that a request is too large or holds too many images, StarBench leaves out older images and tries again by itself. It first keeps the newer half, then fewer if that is not enough, and in the end only those of the latest message. A line in the conversation says how many are no longer sent to the model. No text is lost, and the images are all still on the page; if the model needs to see one of them again, attach it again. If the provider refuses all the same, no image is dropped, and its error is shown as before. If a request without images is too large because of its text, StarBench compacts the conversation first and then sends it again. If a provider closes the connection without giving a reason, StarBench cannot tell why, and the message still fails.
+- **Verification.** Reproduced on the 0.1.0-r.18 source, using the real app and a local mock model service: once with images adding up to 102 MB and once with 125 images. **Compact now** (立即压缩) was tried the same way, and once was enough there; the cases that take two or three times were found with the app's own compaction code and made-up conversations. After the fix, images that are too large together were also tried with the real Claude, and each time StarBench left out older images by itself and got the answer. Too many images were tried only with a mock model service.

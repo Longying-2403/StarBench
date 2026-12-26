@@ -74,6 +74,16 @@ async function copy(source: FileHandle, target: FileHandle, bytes?: number): Pro
   await target.sync()
 }
 
+/** What a copy that was just made says. Undefined where it cannot be read: nobody waits for it but the count of lines, and the write goes on. */
+async function readBack(copied: FileHandle, size: number): Promise<Buffer | undefined> {
+  try {
+    const bytes = Buffer.alloc(size)
+    return (await copied.read(bytes, 0, size, 0)).bytesRead === size ? bytes : undefined
+  } catch {
+    return undefined
+  }
+}
+
 async function durable(file: string, content: string): Promise<void> {
   const handle = await fs.open(file, 'wx', 0o600)
   try {
@@ -157,16 +167,20 @@ export class WorkspaceWrites {
     return found
   }
 
-  async write(file: string, content: string, checked: () => Promise<string>, expected?: string): Promise<void> {
+  /**
+   * Resolves with what was written over, as the copy has it that was made of it: null where there
+   * was no such file. Undefined where that is more than `most` bytes, or cannot be read.
+   */
+  async write(file: string, content: string, checked: () => Promise<string>, expected?: string, most = -1): Promise<Buffer | null | undefined> {
     const before = await statOf(file).catch(err => {
       if (missing(err)) return null
       throw err
     })
     const key = before?.ino ? before.dev + '/' + before.ino : file
-    await oneByOne('workspace write ' + key, () => this.change(file, content, before, checked, expected))
+    return oneByOne('workspace write ' + key, () => this.change(file, content, before, checked, expected, most))
   }
 
-  private async change(file: string, content: string, before: Identity | null, checked: () => Promise<string>, expected?: string): Promise<void> {
+  private async change(file: string, content: string, before: Identity | null, checked: () => Promise<string>, expected: string | undefined, most: number): Promise<Buffer | null | undefined> {
     if (await checked() !== file) throw new Error(unchanged)
     if (before && !before.isFile()) throw new Error('Only regular files can be changed.')
     let target: FileHandle | undefined
@@ -175,6 +189,7 @@ export class WorkspaceWrites {
     let altered = false
     let keep = false
     let created = false
+    let over: Buffer | null | undefined = before ? undefined : null
     const dir = path.join(this.folder, 'write-' + randomUUID())
     this.active.add(dir)
     try {
@@ -193,6 +208,7 @@ export class WorkspaceWrites {
         // As much as there was room found for: a file that grew since then is not the one that was looked at, which is found out below.
         await copy(target, backup, Number(initial.size))
         if (expected !== undefined && !(await fs.readFile(copyFile)).equals(Buffer.from(expected, 'utf8'))) throw new Error(unchanged)
+        if (initial.size <= most) over = await readBack(backup, Number(initial.size))
       } else {
         await backup.writeFile(content, 'utf8')
         await backup.sync()
@@ -223,6 +239,7 @@ export class WorkspaceWrites {
         await copy(backup, target)
         await syncDir(path.dirname(file))
       }
+      return over
     } catch (err) {
       if (altered && target && backup) {
         try {
@@ -274,6 +291,6 @@ process.once('exit', () => {
 })
 let writes = new WorkspaceWrites(firstFolder)
 export function useWorkspaceWrites(store: WorkspaceWrites): void { writes = store }
-export function writeWorkspaceFile(file: string, text: string, checked: () => Promise<string>, expected?: string): Promise<void> {
-  return writes.write(file, text, checked, expected)
+export function writeWorkspaceFile(file: string, text: string, checked: () => Promise<string>, expected?: string, most?: number): Promise<Buffer | null | undefined> {
+  return writes.write(file, text, checked, expected, most)
 }

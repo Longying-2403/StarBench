@@ -448,7 +448,7 @@ test('a turn holds each call, and the question before it, to the place it was to
         specs: () => registry.specs(),
         needsPermission: (name) => registry.needsPermission(name),
         accessFor: async (_name, _args, folder) => (seen.push(folder), 'edit'),
-        execute: async (_name, _args, { signal: _signal, ...folder }) => (seen.push(folder), 'ran')
+        execute: async (_name, _args, { signal: _signal, nowSays: _nowSays, ...folder }) => (seen.push(folder), 'ran')
       }
     })
     assert.equal(said, 'ran')

@@ -123,14 +123,20 @@ export const chat = [
   ['Google 搜索建议', 'Google 搜尋建議', 'Google search suggestions'],
   ['读取中…', '讀取中…', 'Reading…'],
   ['搜索中…', '搜尋中…', 'Searching…'],
+  ['已中断', '已中斷', 'Interrupted'],
   ['读取网页', '讀取網頁', 'Read webpage'],
   ['搜索网页', '搜尋網頁', 'Search the web'],
   ['原因', '原因', 'Reason'],
   ['读到的网页', '讀到的網頁', 'Pages read'],
   ['找到 {0} 个网页', '找到 {0} 個網頁', 'Pages found: {0}'],
   ['服务没有列出找到的网页。', '服務沒有列出找到的網頁。', 'The service did not list any pages.'],
+  ['{0} 个来源', '{0} 個來源', 'Sources: {0}'],
+  ['来源 {0}：{1}', '來源 {0}：{1}', 'Source {0}: {1}'],
+  ['没有可以打开的网址', '沒有可以開啟的網址', 'No address to open'],
+  ['没有标题', '沒有標題', 'Untitled'],
   ['以上 {0} 条消息已压缩为摘要', '以上 {0} 條訊息已壓縮為摘要', 'Earlier messages summarized: {0}'],
   ['已清理 {0} 个较早的工具结果', '已清理 {0} 個較早的工具結果', 'Older tool results cleared: {0}'],
+  ['图片太多，较早的 {0} 张不再发给模型', '圖片太多，較早的 {0} 張不再傳給模型', 'Too many images. Older ones no longer sent to the model: {0}'],
   ['约 ', '約 ', 'about '],
   [' token', ' token', ' tokens'],
   ['{0}，上下文占用 {1}', '{0}，上下文使用量 {1}', '{0}, context usage {1}'],
@@ -388,6 +394,11 @@ export const chat = [
     '链接上的文字是模型写的。实际要去的是上面这个网址，亮着的一段是网站。',
     '連結上的文字是模型寫的。實際要去的是上面這個網址，亮著的一段是網站。',
     'The model wrote the link text. The URL above is the actual destination. The highlighted portion is the website.'
+  ],
+  [
+    '来源的标题是网页自己写的。实际要去的是上面这个网址，亮着的一段是网站。',
+    '來源的標題是網頁自己寫的。實際要去的是上面這個網址，亮著的一段是網站。',
+    'The page itself wrote the title of this source. The URL above is the actual destination. The highlighted portion is the website.'
   ],
   [
     '这个网址在网站前面还写了一段名字（@ 之前的部分），这是把一个网站写得像另一个网站的常见手法。亮着的那一段才是要去的网站。',

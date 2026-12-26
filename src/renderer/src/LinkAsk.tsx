@@ -10,16 +10,19 @@ import { errorText } from './util.ts'
 
 const api = window.harness
 
+/** Who wrote the words a link stands on: the model, or the page it leads to, where they are the title of a source (Cited.tsx). */
+type WordsOf = 'model' | 'page'
+
 /** The page the person is being asked about, and whether the system has already failed to open it. One question at a time: a link pressed meanwhile takes its place. */
-let asked: { place: WebPlace; failed: boolean } | null = null
+let asked: { place: WebPlace; failed: boolean; words: WordsOf } | null = null
 const watchers = new Set<() => void>()
 const tell = (): void => watchers.forEach((watcher) => watcher())
 const watch = (watcher: () => void): (() => void) => {
   watchers.add(watcher)
   return () => watchers.delete(watcher)
 }
-const ask = (place: WebPlace, failed: boolean): void => {
-  asked = { place, failed }
+const ask = (place: WebPlace, failed: boolean, words: WordsOf): void => {
+  asked = { place, failed, words }
   tell()
 }
 
@@ -28,14 +31,14 @@ const ask = (place: WebPlace, failed: boolean): void => {
  * once only where they said not to ask again about its site; otherwise they are shown where the
  * link leads and asked first (`LinkAsk`). An address that is no page on the web is not followed.
  */
-export function openWebLink(address: string): void {
+export function openWebLink(address: string, words: WordsOf = 'model'): void {
   const place = webPlace(address)
   if (!place) return
   api.openWeb(place.address).then(
     (outcome) => {
-      if (!outcome.opened && outcome.reason !== 'not-web') ask(place, outcome.reason === 'failed')
+      if (!outcome.opened && outcome.reason !== 'not-web') ask(place, outcome.reason === 'failed', words)
     },
-    () => ask(place, false)
+    () => ask(place, false, words)
   )
 }
 
@@ -43,11 +46,11 @@ const FAILED = "系统没能打开这个网址。可以复制网址，自己在�
 
 /**
  * The question before a link of an answer is followed: the whole address, with the site told
- * apart from what stands around it. The words of a link are the model's, and an address is
- * something an answer can be led to write, by a file or a page the model read, with whatever it
- * was told to give away put into it; so the person sees where they are going before the browser
- * goes there. A site they tick "do not ask again" for is kept (设置 → 通用), and its links open
- * at once from then on.
+ * apart from what stands around it. The words of a link are the model's, or, of a source, those of
+ * the page itself, and an address is something an answer can be led to write, by a file or a page
+ * the model read, with whatever it was told to give away put into it; so the person sees where
+ * they are going before the browser goes there. A site they tick "do not ask again" for is kept
+ * (设置 → 通用), and its links open at once from then on.
  */
 export function LinkAsk({ onSettings }: { onSettings: (settings: Settings) => void }) {
   const now = useSyncExternalStore(watch, () => asked)
@@ -77,7 +80,7 @@ export function LinkAsk({ onSettings }: { onSettings: (settings: Settings) => vo
   }, [now])
 
   if (!now) return null
-  const { place } = now
+  const { place, words } = now
   const close = (): void => {
     asked = null
     tell()
@@ -127,7 +130,9 @@ export function LinkAsk({ onSettings }: { onSettings: (settings: Settings) => vo
           </span>
         </div>
         <p id="link-ask-text" className="hint">
-          {ui('链接上的文字是模型写的。实际要去的是上面这个网址，亮着的一段是网站。')}
+          {words === 'page'
+            ? ui('来源的标题是网页自己写的。实际要去的是上面这个网址，亮着的一段是网站。')
+            : ui('链接上的文字是模型写的。实际要去的是上面这个网址，亮着的一段是网站。')}
         </p>
         {place.named && <Notice role="alert">{ui('这个网址在网站前面还写了一段名字（@ 之前的部分），这是把一个网站写得像另一个网站的常见手法。亮着的那一段才是要去的网站。')}</Notice>}
         <label className="check-row">

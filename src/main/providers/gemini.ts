@@ -38,7 +38,7 @@ import { ui } from '../../shared/ui-text.ts'
 import { cutAt } from '../../shared/well-formed.ts'
 import { forInterface, InterfaceError } from '../interface-language.ts'
 import type { ToolDefinition } from '../tools.ts'
-import { DocumentsRefused, ImagesRefused, carriesDocuments, carriesImages, refusesDocuments, refusesImages, userDocuments, userImages } from './attachments.ts'
+import { DocumentsRefused, ImagesRefused, RequestTooLarge, carriesDocuments, carriesImages, refusesDocuments, refusesImages, saysTooLarge, userDocuments, userImages } from './attachments.ts'
 import { isErrorResult, newReply, replayOf, searchNote, userText, withSearchNote, withToolResults } from './history.ts'
 import { hiding } from './secrets.ts'
 import { newCallId } from './tool-text.ts'
@@ -695,6 +695,8 @@ export const geminiAdapter: ProviderAdapter = {
         const shown = Boolean(message.content || message.reasoning_content || message.web?.length)
         // PDFs the service turned down: the caller sends the message again with them told of by where they lie.
         if (!shown && carriesDocuments(asked) && refusesDocuments(err)) throw new DocumentsRefused((err as Error).message)
+        // More than the service takes at once: the caller knows whether less can go.
+        if (!shown && saysTooLarge(err)) throw new RequestTooLarge(err, asked)
         // A model that takes no pictures: the caller sends the message again with them told in words.
         if (!shown && carriesImages(asked) && refusesImages(err)) throw new ImagesRefused((err as Error).message)
         // A level of thinking the model does not take must not be what stops the conversation, and

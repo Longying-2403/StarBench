@@ -17,7 +17,7 @@ import { DEFAULT_THEME, isTheme } from '../shared/theme.ts'
 import type { Theme } from '../shared/theme.ts'
 import { CUSTOM_PROMPT_LIMIT, PROVIDER_KINDS, PROVIDER_PRESETS, isLocalAddress, isReasoningEffort } from '../shared/types.ts'
 import type { ChatGptAccount, ConversationModel, CustomPrompt, ListedWorkspace, ProviderInfo, ProviderInput, ProviderKind, ReasoningEffort, Settings } from '../shared/types.ts'
-import { DEFAULT_UI_LANGUAGE, isUiLanguage } from '../shared/ui-language.ts'
+import { DEFAULT_UI_LANGUAGE, isUiLanguage, languageFor } from '../shared/ui-language.ts'
 import type { UiLanguage } from '../shared/ui-language.ts'
 import { ui } from '../shared/ui-text.ts'
 import { cutAt } from '../shared/well-formed.ts'
@@ -97,7 +97,7 @@ export interface StoredSettings {
   compaction?: { auto?: false; share?: number; cap?: number }
   /** The look the person chose, where it is not the one the app comes with (`DEFAULT_THEME`). Absent, the app goes by the system. */
   theme?: Exclude<Theme, typeof DEFAULT_THEME>
-  /** Older settings use the original Simplified Chinese interface. */
+  /** The interface language, where it is not 简体中文. Absent, it is, as in settings from before there was a choice. A first start has that of the system (`firstSettings`). */
   uiLanguage?: Exclude<UiLanguage, typeof DEFAULT_UI_LANGUAGE>
   /** Set, to false, when conversations are no longer to be named by the model after their first turn (title.ts). Absent, they are. */
   titles?: false
@@ -323,6 +323,13 @@ export function fromFile(held: Record<string, unknown> | undefined): StoredSetti
   const early = held !== undefined && !Object.hasOwn(held, 'trustedFolders') && settings.providers.some((provider) => !asItComes(provider))
   return early ? settings : { ...settings, trustedFolders: [] }
 }
+
+/**
+ * The settings of a first start, where no file says what was chosen: as the app comes, in the
+ * language of the system (`languageFor`). It is written down with the first change, and holds from
+ * then on like one that was chosen.
+ */
+export const firstSettings = (languages: readonly string[]): StoredSettings => ({ ...fromFile(undefined), ...keptUiLanguage(languageFor(languages)) })
 
 /** The names given to workspaces as they are written down: each as a typed one is kept, none of them empty. Undefined when there is none. */
 function keptNames(raw: Record<string, unknown>): StoredSettings['workspaceNames'] {
@@ -575,7 +582,7 @@ export function toPublic(settings: StoredSettings, accounts: Readonly<Record<str
     listedWorkspaces: settings.listedWorkspaces ?? [],
     trustedFolders: settings.trustedFolders ?? [],
     theme: themeOf(settings),
-    uiLanguage: settings.uiLanguage ?? DEFAULT_UI_LANGUAGE,
+    uiLanguage: languageOf(settings),
     titles: settings.titles !== false,
     sessionTimes: settings.sessionTimes !== false,
     textLook: textLookOf(settings),
@@ -850,6 +857,11 @@ const keptTheme = (value: unknown): Pick<StoredSettings, 'theme'> => (isTheme(va
 /** Keeps a language in the settings file only if it is supported and differs from the default. */
 const keptUiLanguage = (value: unknown): Pick<StoredSettings, 'uiLanguage'> =>
   isUiLanguage(value) && value !== DEFAULT_UI_LANGUAGE ? { uiLanguage: value } : {}
+
+/** The interface language in use. */
+export function languageOf(settings: Pick<StoredSettings, 'uiLanguage'>): UiLanguage {
+  return settings.uiLanguage ?? DEFAULT_UI_LANGUAGE
+}
 
 /** The look in use: the one that was chosen, or how the app comes. */
 export function themeOf(settings: Pick<StoredSettings, 'theme'>): Theme {

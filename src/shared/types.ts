@@ -1,6 +1,8 @@
 // Types shared between the main process, the preload bridge and the renderer.
 
 import type { Attachment, AttachmentsRead } from './attachments.ts'
+import type { Changes } from './changed-lines.ts'
+import type { Cited } from './cited.ts'
 import type { CompactionChange, CompactionSettings } from './compaction.ts'
 import type { WriteMark } from './connector-writes.ts'
 import type { ConnectorId, ConnectorsState } from './connectors.ts'
@@ -142,6 +144,12 @@ export type ChatMessage =
        */
       web?: WebActivity[]
       /**
+       * The pages the reply names as its sources, and where in `content` it names them, as the
+       * service told it (shared/cited.ts). Shown in the reply and under it, and sent to no service:
+       * its own service gets it back in `origin.replay`.
+       */
+      cited?: Cited
+      /**
        * Who wrote the message. `replay` holds what that service wants to see again to carry on from
        * this message exactly (signed thinking blocks, encrypted reasoning); only the same provider
        * reads it, anyone else builds the message from the fields above. Absent on messages written
@@ -194,6 +202,8 @@ export interface CompactionMark {
   rough?: boolean
   /** How many tool results were cleared at this point. */
   cleared?: number
+  /** How many pictures are no longer sent from this point on, because a service takes no more of them at once (`ImageAttachment.left`). */
+  pictures?: number
   /** Present when everything before the mark is no longer sent, and this is sent in its place. */
   summary?: {
     /** What the model wrote of the conversation up to here. Shown to the person. */
@@ -302,6 +312,12 @@ export interface Session {
   messages: StoredMessage[]
   /** What was measured of the conversation since the app began to keep count (shared/stats.ts). */
   stats?: SessionStats
+  /**
+   * The lines the app's own tools added to files and took out of them, while the app keeps count
+   * (shared/changed-lines.ts). It holds what files said, those written over without having been read
+   * among them: it is for the person to look at, and is handed to no model, plugin or log.
+   */
+  changes?: Changes
 }
 
 /**
@@ -1041,6 +1057,8 @@ export type AgentEvent =
   | { type: 'tool_result'; id: string; output: string }
   /** The service searched the web, or read a page, with its own search tool. Told again under the same id as it goes on. */
   | { type: 'web_activity'; activity: WebActivity }
+  /** What the message being written cites by now, all of it: told again whenever it names another source. */
+  | { type: 'cited'; cited: Cited }
   | { type: 'permission_request'; id: string; call: PermissionCall }
   | { type: 'turn_end' }
   /**
@@ -1068,6 +1086,8 @@ export type AgentEvent =
   | { type: 'plugin_message'; message: PluginMessage }
   /** The numbers of the conversation, after a request or a tool call changed them. */
   | { type: 'stats'; stats: SessionStats }
+  /** What the conversation has changed of files, after a file was written. Not with the numbers above, which come at every step: this can be a million characters. */
+  | { type: 'changes'; changes: Changes }
   /**
    * The conversation has another name: the one the model wrote for it once its first turn was
    * over. It comes when it comes, a moment after that turn or well into the next one, and says
@@ -1087,8 +1107,8 @@ export type AgentEvent =
   | { type: 'merged'; record: MergeRecord; name: string }
   /** The merge `id` of the conversation was taken back, at `at`. */
   | { type: 'merge_undone'; id: string; at: number }
-  /** `provider` is whose request failed, where the way out depends on that: which ChatGPT account, of the several that can be signed in. */
-  | { type: 'error'; message: string; hint?: ErrorHint; provider?: string }
+  /** `provider` is whose request failed, where the way out depends on that: which ChatGPT account, of the several that can be signed in. `at` is when, as the conversation keeps it. */
+  | { type: 'error'; message: string; hint?: ErrorHint; provider?: string; at?: number }
   /**
    * Something the person should know that did not stop the turn. `code` is what the page words it
    * by; `detail` is what the service itself said, when that helps to look the matter up.
@@ -1148,6 +1168,8 @@ export type OpenOutcome =
 export type LinkOutcome = { opened: true; settings?: Settings } | { opened: false; reason: 'ask' | 'not-web' | 'failed' }
 
 export interface HarnessApi {
+  /** The interface language the window was opened in. The page goes by it until it has the settings. */
+  openedIn: UiLanguage
   /** Rejects where they cannot be read, and were not read before: the app goes by nothing else in their place. */
   getSettings(): Promise<Settings>
   /**

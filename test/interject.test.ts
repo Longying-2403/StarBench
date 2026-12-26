@@ -477,7 +477,7 @@ test('what waits above the box takes room from the conversation, whose end is br
   // With what waits and with what was left, as with the conversation itself; never against a person who moved up from the end.
   assert.match(page, /useEffect\(keepEndInView, \[items, permission, waiting, left, keepEndInView\]\)/)
   assert.match(page, /const keepEndInView = useCallback\(\(\): void => \{\s+const el = scrollRef\.current\s+if \(!el \|\| !stickToBottom\.current\) return\s+el\.scrollTop = el\.scrollHeight/)
-  assert.match(page, /const \{ items, running, compacting, betweenTurns, stats, waiting, canSayNow, saidLater, left \} = views\[pageKey\] \?\? EMPTY_VIEW/)
+  assert.match(page, /const \{ items, running, compacting, betweenTurns, stats, changes, waiting, canSayNow, saidLater, left \} = views\[pageKey\] \?\? EMPTY_VIEW/)
 })
 
 test('what stands in a conversation as the person\'s comes from the page of the app alone', () => {

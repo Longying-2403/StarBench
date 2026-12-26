@@ -37,17 +37,19 @@ import type { AttachmentsRead } from '../shared/attachments.ts'
 import { knownContextWindow } from '../shared/context-windows.ts'
 import { DEFAULT_PERMISSION_MODE, isPermissionMode } from '../shared/permissions.ts'
 import type { PermissionMode } from '../shared/permissions.ts'
+import { countWrite } from '../shared/changed-lines.ts'
 import { addCompaction, addStep, addToolTime, addTurn, emptyStats } from '../shared/stats.ts'
 import type { StepMeasure } from '../shared/stats.ts'
 import { ABOUT } from '../shared/about.ts'
 import { buildOf } from '../shared/update.ts'
 import { DEFAULT_THEME } from '../shared/theme.ts'
+import { openIn } from '../shared/ui-language.ts'
 import { webPlace } from '../shared/links.ts'
 import { isMemoryCommand, memoryCommandOf } from '../shared/memory.ts'
 import type { MemoryCommand } from '../shared/memory.ts'
 import { isLocalAddress, isSessionIcon, notReadyText } from '../shared/types.ts'
 import { failureOf, withFailure } from '../shared/failures.ts'
-import { ui } from '../shared/ui-text.ts'
+import { currentUiLanguage, ui } from '../shared/ui-text.ts'
 import { cutAt } from '../shared/well-formed.ts'
 import { MODULES_HELD, REFS_UNCOUNTED, REFS_UNCOUNTED_TOO, checkedAgainText, hasUnmerged, isWorktreeName, leftFiles, mergeRecord, missedText, notAllowedText, projectFolder, uncheckedText, unseenText, worktreeFolder, worktreeOfFolder } from '../shared/worktree.ts'
 import type { LeftTree, MergeRecord, Merged, TreeUser, Unchecked, WorktreeInfo } from '../shared/worktree.ts'
@@ -541,6 +543,7 @@ function createWindow(): void {
     icon: app.isPackaged ? undefined : path.join(app.getAppPath(), 'build/icon.png'),
     webPreferences: {
       preload: path.join(import.meta.dirname, '../preload/index.cjs'),
+      additionalArguments: [openIn(forInterface(currentUiLanguage))],
       contextIsolation: true,
       sandbox: true,
       nodeIntegration: false
@@ -2111,9 +2114,10 @@ function registerIpc(): void {
           // the reason was gone once the person went to another conversation and came back.
           if (event.type === 'error') {
             failed = true
-            current.failures = withFailure(current.failures, failureOf(event, turnsOf(current), Date.now()))
-          }
-          send({ sessionId: current.id, event })
+            const at = Date.now()
+            current.failures = withFailure(current.failures, failureOf(event, turnsOf(current), at))
+            send({ sessionId: current.id, event: { ...event, at } })
+          } else send({ sessionId: current.id, event })
           // What the model said, for the plugins that listen (plugin-chat.ts): each reply once it is
           // finished and kept, in its words. A reply that is calls and no words says nothing to them.
           if (event.type === 'assistant_done') {
@@ -2140,6 +2144,10 @@ function registerIpc(): void {
                 current.stats = addCompaction(current.stats ?? emptyStats(), done)
                 send({ sessionId: current.id, event: { type: 'stats', stats: current.stats } })
                 if (done.cost) usage.record(done.cost, connection.providerName)
+              },
+              wrote: (write) => {
+                current.changes = countWrite(current.changes, write, current.messages)
+                send({ sessionId: current.id, event: { type: 'changes', changes: current.changes } })
               }
             }
           : undefined,
@@ -2493,9 +2501,11 @@ if (!isPrimaryInstance) {
     registerIpc()
     servePluginUi()
     confinePageFiles()
-    // The look that was chosen holds from the first thing the window shows. Settings that cannot be
-    // read are no reason not to open: the window says so then (OwnFiles.tsx).
+    // The look and the language that were chosen hold from the first thing that is shown. Settings
+    // that cannot be read are no reason not to open: the window says so then (OwnFiles.tsx).
+    const language = store.languageChoice()
     nativeTheme.themeSource = await store.themeChoice().catch(() => DEFAULT_THEME)
+    setInterfaceLanguage(await language)
     const recovery = await workspaceWrites.hasRecovery().catch(err => {
       console.error('File recovery check failed', err)
       return false

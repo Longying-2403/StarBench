@@ -8,7 +8,47 @@
 
 StarBench 的变化，最新的在最上面。版本写作 `0.1.0-r.N`：`0.1.0` 在 Beta 测试结束之前不变，`r.N` 是第几次修改。2026-11-24 以前写作 `0.1.0-rN`，r 和数字之间没有点；这份日志里已经统一成现在的写法。r.8 以前的修订（r.1 到 r.7）没有记下各自对应的提交，所以按日期列出。
 
-[r.18](#010-r182026-12-17) · [r.17](#010-r172026-12-13) · [r.16](#010-r162026-12-11) · [r.15](#010-r152026-12-04) · [r.14](#010-r142026-11-27) · [r.13](#010-r132026-11-25) · [r.12](#010-r122026-11-24) · [r.11](#010-r112026-11-24) · [r.10](#010-r102026-11-24) · [r.9](#010-r92026-11-23) · [r.8](#010-r82026-11-23) · [2026-11-22](#2026-11-22) · [2026-11-21](#2026-11-21)
+[r.19](#010-r192026-12-26) · [r.18](#010-r182026-12-17) · [r.17](#010-r172026-12-13) · [r.16](#010-r162026-12-11) · [r.15](#010-r152026-12-04) · [r.14](#010-r142026-11-27) · [r.13](#010-r132026-11-25) · [r.12](#010-r122026-11-24) · [r.11](#010-r112026-11-24) · [r.10](#010-r102026-11-24) · [r.9](#010-r92026-11-23) · [r.8](#010-r82026-11-23) · [2026-11-22](#2026-11-22) · [2026-11-21](#2026-11-21)
+
+### 0.1.0-r.19（2026-12-26）
+
+这一版新增了四样：Claude 联网搜索的回答会标出来源；输入框下面能看到这个对话改动了多少行、改了哪几行；模型反复做同一件事时会提醒它，再不行就停下来；第一次打开时，界面跟着系统的语言。另外修了几处问题，包括一个对话里图片太多以后，每发一句都报错。
+
+#### 新增
+
+- **Claude 联网搜索的回答会标出来源**：Claude 搜过网页再回答时，根据网页写的那几句话后面有一个小编号，回答下面有一行"N 个来源"，点开能看到每个来源的标题和网站。
+  - 点编号或标题，和点回答里的链接一样：先写出完整网址，问过你才在浏览器里打开。标题是网页自己写的，确认框里会说明。
+  - 选中文字复制，或者点"复制"，都不带编号。一条回答最多列 100 个来源、标 500 个编号。
+  - 更新以前的回答没有记下来源，不会补上。别的服务的回答照旧：用到的网页写在回答里，或者列在"搜索网页"那一行里。
+- **看得到这个对话改动了多少行、改了哪几行**：模型写过文件以后，输入框下面会多一个小工具，写着增加和删除了多少行。点它列出改过的文件，再点一个文件，就打开"改动"页：删掉的行是红的，新增的行是绿的，旁边有行号；删掉的行可以复制出来。
+  - 每个文件都跟这个对话第一次写它之前比：同一行改了几次只算一次，改回原样就不算。只算模型用"写入文件"和"编辑文件"改的；命令、插件、MCP 和你自己改的不算。
+  - **被盖掉的旧内容也存在这个对话里**，只放在本机，不发给模型服务。所以文件后来又被改了、删了，这里还看得到。关掉统计、修改或重新发送消息时，它们仍会留着；删掉对话才没有。
+  - 一个对话最多留 100 万个字符，一个文件最多 25 万个字符、2 万行。超过的，还有原来不是 UTF-8 文字的文件，只写行数，不留内容。写完以后超过 100 万个字符的文件，整份都算新的，也只写行数。
+  - 它跟着"设置 → 通用"里的"统计用量和上下文"：关掉以后不再记新的。更新以前的改动没有记下，不会补上。
+- **模型反复做同一件事时，会提醒它，再不行就停下来**（GitHub Issue #8）：以前模型一直读同一行，或者反复提交同一个套不上的修改时，没有任何提醒，要走满 50 步才停。
+  - 现在同一轮里，同样的操作得到同样的结果，第三次起，应用会在结果里加一行，提醒模型换个做法。修改时找不到旧文字的，会叫它先重新读那一段，再照原文改，或者改小一点的范围。
+  - 读取、列出、搜索、写入和编辑文件，到第六次还是一样，这一轮就停下来，写明是哪个操作、重复了几次，出错的写出最后的错误。现场都留着，说一句话，它就接着做。中间读到了新的内容、跑过命令或者写成了文件，停下来的次数就从头数；一直套不上的同一个修改，要写成了文件才从头数。
+  - 执行命令、插件、MCP 和连接器的工具不会因此停下来，最多只提醒：重跑测试、等服务启动，本来就要反复做。
+  - 同一个修改每次都让文件多出新内容的（例如在同一处一行一行地加），也只提醒，不会停。改过去又改回来的，照样算重复。
+  - 模型每次都换一点花样、却没有进展的，不算重复，仍要到 50 步才停。真的模型看到提醒会不会换个做法，还没有试过。
+- **第一次打开时，界面跟着系统的语言**：以前第一次打开总是简体中文。现在照系统里设的语言顺序，用第一个应用有的（简体中文、繁體中文或 English），都没有就用英文。已经在用的不变；之后照样可以在"设置 → 通用 → 界面语言"里改。
+
+#### 修复
+
+- **一个对话里图片太多时，会自己少发较早的图片，接着聊**：每发一句，对话里的图片都会全部再发给模型服务一遍。以前图片加起来太大时，服务会拒绝，之后每发一句都报错；张数超过服务的限制时，应用误以为这个模型不能看图片，一张都不再发。现在服务说太大或太多时，应用会少发较早的图片，自动再试，对话里有一条线写明"图片太多，较早的 N 张不再发给模型"。文字一个都不少，图片在页面上也都还在；要让模型再看某一张，重新加一次就行；从那条线以前重新发送或修改消息，那些图片也会再发一次。请求里没有图片、只是文字太大被拒时，会先压缩对话，再发一次。（B115；0.1.0-r.14 到 0.1.0-r.18 都有这个问题）
+- **Claude 搜索网页很久时，回答不会再停在一半**：Claude 一次回答里搜索很多次时，服务会中途停一下，要应用把话接回去，它才接着写。以前应用不认识这种停顿，回答没写完就结束了，也不说原因；之后还可能每发一句都报错。现在应用会自动让它接着写，最多接 5 次；还没写完的话，写明原因停下来，发送"继续"，它会接着写。以前这样卡住的对话，更新以后可以直接接着聊。搜索到一半被打断的，那一行写"已中断"，不再一直显示"搜索中…"。（0.1.0-r.18 就有这个问题）
+- **Claude 和 Grok 联网搜索以后，上下文占用不再算得太高**：它们在一次回答里可以搜索很多次，每搜一次就把前面的内容重新读一遍。以前应用把每一遍都加在一起，上下文占用显示得比实际高很多，有时直接到 100%，对话因此太早被压缩。现在按最后真正留在上下文里的算；搜索过的对话里，明细的"思考"那一行改叫"思考和搜索内容"，找到的内容也算在里面。以前的对话要再收到一条回复，数字才会变对；要是已经到了自动压缩的线，发下一句时还会先压缩一次。用掉多少 token 的统计一直没有错，也没有改。（0.1.0-r.18 就有这个问题）
+- **回答里直接写出的网址，后面紧跟中文时很少再连错**：网址没有写成链接、后面又紧跟着中文的句号、括号或文字时，以前会把它们也算进网址，点开是一个不存在的页面。现在网址到那里为止。本来就带中文的网址，常见的写法照样完整，例如维基百科的条目。有的写法分不出中文是不是网址的一部分，仍会算进去，例如网址以 / 结尾、后面直接跟着中文字的。（0.1.0-r.18 就有这个问题）
+- **Claude 拒绝一个请求、由另一个模型接着答时，处理得更完整**：Opus 5.6 和 Sonnet 5.6 拒绝时，现在也会由 Anthropic 换另一个模型接着答（以前只有 Opus 5.5 等几个模型会）；有的原因没有模型可以接手，仍然显示拒绝。另外，前一个模型想的内容和它要调用的工具，不再随对话发回去，也不会运行；以前带着它们，之后可能每发一句都报错。这一条是照 Anthropic 的文档和模拟的服务试的，还没有碰到过真的换模型。（0.1.0-r.18 就有这个问题）
+- **一轮出错以后再压缩对话，那条错误不会再跑到压缩线下面**：以前压缩以后，上一轮的出错提示会排到分隔线下面，看起来像后来才出的错。现在按发生的时间，排在分隔线上面。（0.1.0-r.18 就有这个问题）
+- **界面用英文或繁體中文的，打开窗口时不会再先闪一下简体中文**：以前每次打开窗口，读到设置以前会先显示简体中文；启动时的报错框，和上次写文件被打断以后的那个提示，不管选了什么语言，也都是简体中文。现在一开始就用选好的语言。（0.1.0-r.18 就有这个问题）
+
+#### 开发与发布
+
+- 测试从 1,760 项增加到 1,914 项。
+- 用真的 Claude 试过的：来源、搜索很久时的停顿、图片加起来太大。没有用真的服务试过的：图片张数太多时服务的拒绝。
+- **Electron 从 45.7.0 升到 45.8.2**：同一大版本里最新的补丁版，带 Chromium 的安全修复。
+- README 顶端加上了[手机版](https://github.com/Longying-2403/StarBench-Mobile)的仓库。手机版还在开发，目前没有可以下载的版本。
 
 ### 0.1.0-r.18（2026-12-17）
 
@@ -653,7 +693,49 @@ StarBench 的变化，最新的在最上面。版本写作 `0.1.0-r.N`：`0.1.0`
 
 Changes to StarBench, newest first. Versions are written as `0.1.0-r.N`. The `0.1.0` part stays the same until beta testing ends. `r.N` is the revision number. Before 2026-11-24 the format was `0.1.0-rN`, without a dot between r and the number. This log uses the current notation. Revisions before r.8 (r.1 through r.7) are listed by date because their individual commits were not recorded.
 
-[r.18](#en-r18) · [r.17](#en-r17) · [r.16](#en-r16) · [r.15](#en-r15) · [r.14](#en-r14) · [r.13](#en-r13) · [r.12](#en-r12) · [r.11](#en-r11) · [r.10](#en-r10) · [r.9](#en-r9) · [r.8](#en-r8) · [2026-11-22](#en-2026-11-22) · [2026-11-21](#en-2026-11-21)
+[r.19](#en-r19) · [r.18](#en-r18) · [r.17](#en-r17) · [r.16](#en-r16) · [r.15](#en-r15) · [r.14](#en-r14) · [r.13](#en-r13) · [r.12](#en-r12) · [r.11](#en-r11) · [r.10](#en-r10) · [r.9](#en-r9) · [r.8](#en-r8) · [2026-11-22](#en-2026-11-22) · [2026-11-21](#en-2026-11-21)
+
+<a name="en-r19"></a>
+
+### 0.1.0-r.19（2026-12-26）
+
+This version adds four things: Claude's web search answers show their sources; below the message box you can see how many lines the conversation changed, and which ones; a model that keeps repeating the same call is told so and, if that does not help, stopped; and the first start follows your system's language. It also fixes several issues, including one that made every message fail once a conversation held too many images.
+
+#### Added
+
+- **Claude's web search answers show their sources.** When Claude searches the web before it answers, a small number follows each passage that rests on a web page, and a line below the answer says how many sources there are (**Sources: N**, N 个来源). Open it to see the title and site of each source.
+  - Selecting a number or a title works like any link in an answer: StarBench shows the full address and asks you before it opens in your browser. The page itself wrote the title, and the dialog says so.
+  - The numbers are left out when you copy, whether you select text or use **Copy** (复制). An answer lists up to 100 sources and holds up to 500 numbers.
+  - Answers from before the update have no sources recorded, and none are added. Answers from other providers are as before: the pages they used are named in the text or listed in the **Search the web** (搜索网页) row.
+- **See how many lines a conversation changed, and which ones.** Once the model has written a file, another meter below the message box shows how many lines were added and removed. Select it for a list of the changed files, then select a file to open the **Changes** (改动) page: removed lines are red, added lines are green, line numbers stand beside them, and the removed lines can be copied.
+  - Each file is compared with what it was before this conversation first wrote it. A line changed several times counts once, and a change that was taken back does not count. Only what the model changed with **Write file** (写入文件) and **Edit file** (编辑文件) counts, not what commands, plugins, MCP tools, or you changed.
+  - **Old content that was overwritten is saved with the conversation too**, on this computer only, and is not sent to any model provider. So you can still see it here after the file was changed again or deleted. It stays when you turn the statistics off, edit a message, or send it again, and is gone only once you delete the conversation.
+  - A conversation keeps up to 1,000,000 characters of this, and a file up to 250,000 characters and 20,000 lines. Beyond that, and for files that were not UTF-8 text before, only the number of lines is shown. If a file is longer than 1,000,000 characters after a write, all of it counts as new, and only the number of lines is shown.
+  - It follows **Track usage and context** (统计用量和上下文) in Settings → General: once that is off, nothing new is recorded. Changes made before the update were not recorded and are not added.
+- **A model that keeps repeating the same call is told so, and then stopped** (GitHub Issue #8). Before, when a model read the same line over and over or kept sending the same edit that did not fit, nothing told it so, and the turn stopped only after 50 steps.
+  - Now, from the third time the same call gives the same result within a turn, StarBench adds a line to the result that asks the model to try something else. If the old text of an edit was not found, the model is told to read that part of the file again and copy the text exactly, or to make a smaller edit.
+  - If reading, listing, searching, writing, or editing files still gives the same result the sixth time, the turn stops. A message names the call, how often it was repeated, and, if it failed, the last error. Everything stays as it is; send a message and the model goes on. The count toward the stop starts again when the model reads something new, runs a command, or writes a file. For the same edit that keeps failing, it starts again only when a file is written.
+  - Commands and the tools of plugins, MCP servers, and connectors never stop a turn this way; at most, the model is told. Running tests again or waiting for a service to start is meant to be repeated.
+  - The same edit that leaves something new in the file each time, such as one more line in the same place, does not stop a turn either; the model is only told. A change that is made and taken back over and over still counts as repeated.
+  - A model that varies its calls a little each time without getting anywhere is not noticed, and the turn still stops only after 50 steps. Whether a real model tries something else when it is told has not been tested yet.
+- **The first start follows your system's language.** Before, StarBench always started in Simplified Chinese. Now it goes through the languages set in your system, in order, and uses the first one it has (Simplified Chinese, Traditional Chinese, or English), or English if it has none of them. Nothing changes if you already use StarBench, and you can still change the language in Settings → General → Interface language (设置 → 通用 → 界面语言).
+
+#### Fixed
+
+- **When a conversation holds too many images, StarBench sends fewer of the older ones and goes on.** With every message, all the images in the conversation are sent to the model provider again. Before, once they were too large together, the provider refused, and every later message failed. Once there were more of them than the provider allows, StarBench wrongly concluded that the model cannot view images and no longer sent any. Now, when the provider says that the images are too large or too many, StarBench leaves out older ones and tries again by itself, and a line in the conversation says **Too many images. Older ones no longer sent to the model: N** (图片太多，较早的 N 张不再发给模型). No text is lost, and the images are all still on the page. If the model needs to see one of them again, just attach it again; if you edit or send again a message from before that line, those images are sent once more, too. If a request without images is refused because its text is too large, StarBench compacts the conversation first and then sends it again. (B115; 0.1.0-r.14 through 0.1.0-r.18 had this issue)
+- **Claude's answers no longer stop halfway after long web searches.** When Claude searches many times within one answer, the service pauses on the way, and the app has to hand the reply back before Claude goes on writing. Before, StarBench did not know this pause: the answer ended unfinished without saying why, and after that, every message could fail. Now StarBench has Claude go on by itself, up to 5 times. If the answer is still not finished, it stops there and says why; send “continue” and Claude goes on with it. Conversations that got stuck this way can simply be continued after the update. A search that was cut off now says **Interrupted** (已中断) instead of showing **Searching…** (搜索中…) forever. (0.1.0-r.18 had this issue)
+- **After web searches by Claude and Grok, context usage is no longer far too high.** They can search many times within one answer, and each time they read everything before it again. Before, StarBench added all of these readings together, so context usage looked much higher than it was, sometimes 100% right away, and conversations were compacted too early. Now it goes by what the context really holds in the end. In conversations with searches, the **Reasoning** (思考) row of the details is now called **Reasoning and search** (思考和搜索内容) and includes what the searches found. In an existing conversation, the number is right again after the next reply; if it has already reached the line for automatic compaction, the conversation is compacted once more with your next message. The number of tokens used was always right and has not changed. (0.1.0-r.18 had this issue)
+- **An address written out in an answer now rarely runs into the Chinese text that follows it.** When an address was not written as a link and Chinese punctuation or words followed it directly, they used to become part of the address, which then led to a page that does not exist. Now the address ends before them. Addresses that contain Chinese themselves stay whole in the usual forms, such as those of Wikipedia articles. In some forms StarBench cannot tell whether the Chinese belongs to the address and still takes it in, for example when an address ends in a slash and Chinese words follow it directly. (0.1.0-r.18 had this issue)
+- **When Claude declines a request and another model answers instead, StarBench handles it more completely.** For Opus 5.6 and Sonnet 5.6, Anthropic can now have another model answer too (before, only for Opus 5.5 and a few others). Some refusals cannot be handed to another model; those are still shown. Also, what the first model was thinking and the tools it wanted to call are no longer sent back with the conversation, and those tools are not run; before, every later message could fail because of them. This was tested against Anthropic's documentation and a mock service; a real change of models has not come up yet. (0.1.0-r.18 had this issue)
+- **When a conversation is compacted after a turn failed, the error no longer moves below the compaction line.** Before, the error of the earlier turn was shown below the line after compacting, as if it had happened later. Now it stays above the line, in the order things happened. (0.1.0-r.18 had this issue)
+- **If you use English or Traditional Chinese, the window no longer shows Simplified Chinese for a moment when it opens.** Before, every window started in Simplified Chinese until the settings had been read, and error messages at startup and the startup notice about a file write that was interrupted last time were always in Simplified Chinese, whatever language you had chosen. Now the chosen language is used from the start. (0.1.0-r.18 had this issue)
+
+#### Development and releases
+
+- The number of tests increased from 1,760 to 1,914.
+- Tried with the real Claude: sources, the pause after long searches, and images that are too large together. Not tried with a real service: a refusal because there are too many images.
+- **Electron went from 45.7.0 to 45.8.2.** It is the latest patch release of the same major version and includes security fixes in Chromium.
+- The README now links to the repository of the [phone version](https://github.com/Longying-2403/StarBench-Mobile) at the top. It is still in development, and there is nothing to download yet.
 
 <a name="en-r18"></a>
 

@@ -6,6 +6,7 @@ import { test } from 'node:test'
 import type { Item } from '../src/renderer/src/items.ts'
 import { EMPTY_VIEW, draftKey, isDraft, unseenIds, viewsReducer, workingIds } from '../src/renderer/src/views.ts'
 import type { Views, ViewsAction } from '../src/renderer/src/views.ts'
+import type { Changes } from '../src/shared/changed-lines.ts'
 import { emptyStats } from '../src/shared/stats.ts'
 import type { AgentEvent } from '../src/shared/types.ts'
 
@@ -33,6 +34,21 @@ test('two conversations at work at once each get their own events, on the page o
   assert.deepEqual(kinds(views.b.items), ['user:question for b', 'assistant:B1 ', 'assistant:B2'])
   assert.deepEqual(workingIds(views).sort(), ['a', 'b'])
   assert.equal(views.a.partial, false, 'followed from the start of its turn: gone back to, it shows as the page has it')
+})
+
+test('what a conversation has changed is held with it, as it was saved and as it goes on', () => {
+  const [saved, more]: Changes[] = [1, 2].map((added) => ({ files: [{ file: 'a.txt', made: true, mark: '', parts: [{ added, removed: 0, lines: [[0, '+a\n'.repeat(added)]] }] }] }))
+  const views = run(
+    {},
+    { type: 'opened', id: 'a', items: [], stats: null, changes: saved, running: false },
+    { type: 'opened', id: 'b', items: [], stats: null, running: false },
+    user('a', 'q'),
+    text('a', 'answer', false)
+  )
+  assert.deepEqual([views.a.changes, views.b.changes], [saved, null])
+  // It comes while the person looks at another one.
+  const later = run(views, said('a', { type: 'changes', changes: more }, false), said('a', { type: 'turn_end' }, false))
+  assert.deepEqual([later.a.changes, later.b.changes], [more, null])
 })
 
 test('a turn that ends on the page stays as it is; one that ends off it is kept as it ended and marked as not looked at yet', () => {

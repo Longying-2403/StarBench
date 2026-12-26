@@ -4,13 +4,14 @@
 // full record of a request, and only while a plugin watches.)
 // Nothing in this file depends on Electron.
 
-import { IMAGE_TOKENS, fileNote, pageTokens, pdfNote, pdfTokens } from '../shared/attachments.ts'
+import { IMAGE_TOKENS, fileNote, leftImageNote, pageTokens, pdfNote, pdfTokens } from '../shared/attachments.ts'
 import { SUMMARY_CLOSE, SUMMARY_OPEN } from '../shared/compaction.ts'
-import { estimateTokens, normalizeUsage } from '../shared/stats.ts'
+import { countsFound, estimateTokens, normalizeUsage, roundsOf } from '../shared/stats.ts'
 import type { ContextParts, StepMeasure } from '../shared/stats.ts'
 import type { ChatMessage } from '../shared/types.ts'
 import { pdfWithheld } from './providers/attachments.ts'
 import type { PdfReach } from './providers/attachments.ts'
+import { replayOf } from './providers/history.ts'
 import type { Connection, ModelRequest } from './providers/types.ts'
 
 export interface StepMeter {
@@ -19,8 +20,8 @@ export interface StepMeter {
    * plugin's watch) still hears everything. Called again when the request is sent a second time.
    */
   over(request: ModelRequest): ModelRequest
-  /** What was measured, once the reply has ended. */
-  done(): StepMeasure
+  /** What was measured, once the reply has ended. `searched`: the service searched on the way to it, and it goes back as it came. */
+  done(searched?: boolean): StepMeasure
 }
 
 /** What the meter is told of a request beyond the request itself, to tell its parts apart. */
@@ -50,14 +51,17 @@ export function messageWeight(message: ChatMessage, connection?: PdfReach): { sa
   }
   // What goes in front of what was typed: the text of a picked skill, and of the files put with the
   // message, or what is told of a file whose content does not go. A picture weighs about the same
-  // whatever it shows; a PDF that goes as it is by its pages, one that is told of by its note.
+  // whatever it shows, and one that is no longer sent weighs its note; a PDF that goes as it is by
+  // its pages, one that is told of by its note.
+  const picture = (file: Extract<NonNullable<typeof message.attachments>[number], { kind: 'image' }>): number =>
+    file.left === undefined ? IMAGE_TOKENS : estimateTokens(leftImageNote(file))
   const pdf = (file: Extract<NonNullable<typeof message.attachments>[number], { kind: 'pdf' }>): number => {
     const why = pdfWithheld(file, connection)
     return why ? estimateTokens(pdfNote(file, why)) : pdfTokens(file, pageTokens(connection?.kind))
   }
   const files = (message.attachments ?? []).reduce(
     (sum, file) =>
-      sum + (file.kind === 'text' ? estimateTokens(file.text) : file.kind === 'file' ? estimateTokens(fileNote(file)) : file.kind === 'pdf' ? pdf(file) : IMAGE_TOKENS),
+      sum + (file.kind === 'text' ? estimateTokens(file.text) : file.kind === 'file' ? estimateTokens(fileNote(file)) : file.kind === 'pdf' ? pdf(file) : picture(file)),
     0
   )
   const skill = (message.skill ? estimateTokens(message.skill.prompt) : 0) + files
@@ -114,21 +118,34 @@ export function meterStep(connection: Connection, hints: MeterHints = {}): StepM
   let first: number | undefined
   let pieces = 0
   let usage: unknown
+  let each: readonly unknown[] | undefined
   let parts: ContextParts = {}
   let fresh = false
+  /** A reply before this one searched, and goes back as it came, with what was found: only to a request that may search as well. */
+  let brought = false
+  /** Whether the first reply of the conversation searched; undefined while there is none. Not known behind a summary: that reply is not sent any more. */
+  let began: boolean | undefined
   return {
     over(request) {
       const inner = request.probe
       parts = weigh(request, hints)
       fresh = !request.messages.some((message) => message.role === 'assistant')
+      const replies = request.messages.filter((message) => message.role === 'assistant')
+      began = parts.summary ? false : replies[0] && Boolean(replies[0].web?.length)
+      // As the adapters have it: xAI takes back only what the same model wrote.
+      const same = connection.kind === 'openai-responses'
+      brought = Boolean(connection.webSearch) && replies.some((message) => Boolean(message.web?.length) && replayOf(message, connection, same) !== undefined)
       return {
         ...request,
         // Its presence is also what has the adapter ask the service for the cost of a streamed reply.
         probe: {
           sent: (body, headers) => inner?.sent(body, headers),
-          usage(told) {
-            if (told !== undefined && told !== null) usage = told
-            inner?.usage(told)
+          usage(told, rounds) {
+            if (told !== undefined && told !== null) {
+              usage = told
+              each = rounds
+            }
+            inner?.usage(told, rounds)
           },
           finished: (reason) => inner?.finished(reason),
           arrived() {
@@ -140,15 +157,20 @@ export function meterStep(connection: Connection, hints: MeterHints = {}): StepM
         onReasoning: (delta) => (pieces++, request.onReasoning(delta))
       }
     },
-    done() {
+    done(searched = false) {
       const told = normalizeUsage(connection.kind, usage)
+      const rounds = roundsOf(connection.kind, each ? { iterations: each } : usage)
+      const counts = countsFound(connection.kind, usage)
       return {
         ms: Date.now() - at,
         ...(first !== undefined ? { firstMs: first } : {}),
         pieces,
         ...(told ? { usage: told } : {}),
+        ...(!rounds ? {} : rounds.sent === undefined ? { held: rounds.held } : { sent: rounds.sent, carried: rounds.held - rounds.sent }),
         parts,
         ...(fresh ? { fresh: true } : {}),
+        ...(counts && (searched || brought) ? { found: true } : {}),
+        ...(counts && connection.kind !== 'anthropic' && (began ?? searched) ? { unseen: true } : {}),
         provider: connection.provider,
         model: connection.model
       }

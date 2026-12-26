@@ -486,6 +486,10 @@ test('the numbers of a conversation take a compaction in', () => {
   const after = addCompaction(stats, { parts, provider: 'p1', model: 'm1', fit, cost: { ms: 9000, pieces: 0, usage: { input: 4000, output: 300 }, parts: {}, provider: 'p1', model: 'm1' } })
   assert.equal(after.compactions, 1)
   assert.equal(addCompaction(after, { parts, provider: 'p1', model: 'm1' }).compactions, 2)
+  // Older pictures that are no longer sent make the next request lighter, and are no compaction.
+  const fewer = addCompaction(stats, { parts, provider: 'p1', model: 'm1', fit, pictures: true })
+  assert.deepEqual([fewer.compactions, fewer.context?.parts], [undefined, parts])
+  assert.equal(addCompaction(after, { parts, provider: 'p1', model: 'm1', pictures: true }).compactions, 1)
   // The summary cost tokens and time, and was no step of the conversation.
   assert.deepEqual([after.steps, after.modelMs, after.usage], [2, 19_000, { input: 5000, cacheRead: 5000, output: 400 }])
   // The context is what the next request is expected to weigh: a guess, shown as one, with the summary a part of its own.

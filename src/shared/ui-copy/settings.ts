@@ -381,11 +381,15 @@ export const settings = [
   ['换行', '換行', 'New line'],
   ['统计用量和上下文', '統計使用量和上下文', 'Track usage and context'],
   [
-    '在输入框下方显示请求次数、耗时、token 用量和上下文占用。',
-    '在輸入框下方顯示請求次數、耗時、token 使用量和上下文使用量。',
-    'Show request count, elapsed time, token usage, and context usage below the message box.'
+    '在输入框下方显示请求次数、耗时、token 用量、上下文占用和改动的行数。',
+    '在輸入框下方顯示請求次數、耗時、token 使用量、上下文使用量和變更的行數。',
+    'Show request count, elapsed time, token usage, context usage, and lines changed below the message box.'
   ],
-  ['统计随对话保存，也会按天汇总到「用量」页。', '統計資料會隨對話儲存，「使用量」頁也會依日彙整。', 'Stats are saved with the conversation and summarized by day on the Usage page.'],
+  [
+    '统计随对话保存，也会按天汇总到「用量」页。改动的内容也存在对话里，包括被盖掉的旧内容：关掉统计、修改或重新发送消息时仍会留着，删掉对话才没有。',
+    '統計資料會隨對話儲存，「使用量」頁也會依日彙整。變更的內容也存在對話裡，包括被覆蓋的舊內容：關掉統計、修改或重新傳送訊息時仍會留著，刪除對話才會消失。',
+    'Stats are saved with the conversation and summarized by day on the Usage page. Changed lines are saved with the conversation too, including old content that was overwritten. They stay when you turn this off, edit a message, or send it again, and are gone once you delete the conversation.'
+  ],
   ['自动给对话起标题', '自動給對話起標題', 'Automatically title conversations'],
   [
     '首轮结束后，会向当前模型多发一次请求，用首条消息和回复开头生成标题。',
@@ -526,6 +530,56 @@ export const settings = [
     '粘贴或拖进来的文件还没添加好就发送时，消息先不发，不会再丢下文件先发出去。',
     '貼上或拖進來的檔案還沒新增好就傳送時，訊息會先不傳送，不會再丟下檔案先送出去。',
     'If you send before pasted or dropped files have been added, the message is not sent yet, so it no longer goes out without them.'
+  ],
+  [
+    'Claude 联网搜索的回答会标出来源，点开能看到是哪些网页。',
+    'Claude 連網搜尋的回答會標出來源，點開能看到是哪些網頁。',
+    'After a web search, Claude’s replies now show their sources, listed below the reply.'
+  ],
+  [
+    '输入框下面会显示这个对话改动了多少行，点开能看改了哪几行。',
+    '輸入框下面會顯示這個對話變更了多少行，點開能看變更了哪幾行。',
+    'A new meter below the message box shows how many lines the conversation changed. Open it to see which ones.'
+  ],
+  [
+    '模型反复做同一件事、结果也一样时，会提醒它换个做法；读写文件还是一样就停下来，写明卡在哪里。',
+    '模型反覆做同一件事、結果也一樣時，會提醒它換個做法；讀寫檔案還是一樣就停下來，寫明卡在哪裡。',
+    'A model that repeats the same call with the same result is told to try something else. If it keeps reading or writing files that way, StarBench stops it and says where it got stuck.'
+  ],
+  [
+    '第一次打开时，界面跟着系统的语言；已经在用的不变。',
+    '第一次開啟時，介面跟著系統的語言；已經在用的不變。',
+    'The first start now follows your system’s language. Existing setups do not change.'
+  ],
+  [
+    '一个对话里图片太多时，会少发较早的图片，自动再试，不再每发一句都报错。',
+    '一個對話裡圖片太多時，會少傳較早的圖片，自動再試，不再每傳一句都出錯。',
+    'When a conversation holds too many images, StarBench leaves out older ones and tries again, so messages no longer keep failing.'
+  ],
+  [
+    'Claude 搜索网页很久时，回答不再停在一半：会自动接着写，还写不完就写明原因。',
+    'Claude 搜尋網頁很久時，回答不再停在一半：會自動接著寫，還寫不完就寫明原因。',
+    'Claude’s replies no longer stop halfway after long web searches: they go on by themselves, or say why they end there.'
+  ],
+  [
+    '界面用英文或繁体的，打开窗口时不会再先闪一下简体。',
+    '介面用英文或繁體的，開啟視窗時不會再先閃一下簡體。',
+    'If you use English or Traditional Chinese, the window no longer shows Simplified Chinese for a moment when it opens.'
+  ],
+  [
+    'Claude 和 Grok 联网搜索以后，上下文占用不再算得太高，对话不会太早被压缩。',
+    'Claude 和 Grok 連網搜尋以後，上下文使用量不再算得太高，對話不會太早被壓縮。',
+    'After Claude or Grok searches the web, context usage is no longer counted far too high, so conversations are not compacted too early.'
+  ],
+  [
+    '回答里直接写出的网址，后面紧跟中文时很少再连错。',
+    '回答裡直接寫出的網址，後面緊跟中文時很少再連錯。',
+    'A URL written out in a reply now rarely runs into Chinese text that follows it.'
+  ],
+  [
+    'Opus 5.6 和 Sonnet 5.6 拒绝回答时，也可以由别的 Claude 模型接着答。',
+    'Opus 5.6 和 Sonnet 5.6 拒絕回答時，也可以由別的 Claude 模型接著答。',
+    'When Opus 5.6 or Sonnet 5.6 declines a request, another Claude model can now answer instead.'
   ],
   [
     '遇到问题或者有建议，可以在这里提出。',

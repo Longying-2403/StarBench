@@ -336,7 +336,7 @@ test('English sentences and colon labels leave a space before the next fragment'
   })
 })
 
-test('the provider form and transcript compaction mark render in each interface language', async (t) => {
+test('the provider form, the sources of an answer and the compaction mark render in each interface language', async (t) => {
   const cacheDir = await tempFolder('starbench-ui-copy-')
   let server: ViteDevServer | undefined
   t.after(async () => {
@@ -357,12 +357,25 @@ test('the provider form and transcript compaction mark render in each interface 
       transform(source, id) {
         // Expose the private component only on this test import.
         if (id.endsWith('/App.tsx?test-compaction-mark')) return source + '\nexport { MarkLine }'
+        // An answer is drawn once here, without a page: what it would keep watching is read as it is just then.
+        if (/\/(?:ui-nodes\.tsx|trust-count\.ts)$/.test(id)) return source.replaceAll('useSyncExternalStore(', '((_, now) => now())(')
       }
     }]
   })
   const { SettingsPage } = await server.ssrLoadModule('/src/renderer/src/Settings.tsx')
   const { MarkLine } = await server.ssrLoadModule('/src/renderer/src/App.tsx?test-compaction-mark')
+  const { AnswerText } = await server.ssrLoadModule('/src/renderer/src/AnswerText.tsx')
+  const { CitedList } = await server.ssrLoadModule('/src/renderer/src/Cited.tsx')
   const copy = await server.ssrLoadModule('/src/shared/ui-text.ts')
+  const cited = {
+    pages: [{ url: 'https://a.example/x?y=1', title: 'A <b>page</b>' }, { url: 'https://b.example/' }, { title: 'Lost' }],
+    marks: [{ at: 8, page: 0 }, { at: 8, page: 2 }]
+  }
+  const sources = {
+    'zh-CN': { count: '3 个来源', label: '来源 1：', none: '没有可以打开的网址' },
+    'zh-Hant': { count: '3 個來源', label: '來源 1：', none: '沒有可以開啟的網址' },
+    en: { count: 'Sources: 3', label: 'Source 1: ', none: 'No address to open' }
+  }
   const provider = { id: 'example', name: 'Example', kind: 'openai-responses', baseURL: '', model: '', hasApiKey: false, keyHint: '' }
   const expected = [
     ['openai-responses', 'OpenAI（Responses API）', 'OpenAI (Responses API)'],
@@ -399,6 +412,17 @@ test('the provider form and transcript compaction mark render in each interface 
       const line = renderToStaticMarkup(createElement(MarkLine, { mark, workspace: '', faded: false }))
       assert.equal(line.match(/class="compact-saved">([^<]*)<\/span>/)?.[1], saved, uiLanguage)
     }
+    // A number of an answer, and the list under it: links that name no address the window could go to by itself.
+    const { count, label, none } = sources[uiLanguage]
+    const answer = renderToStaticMarkup(createElement(AnswerText, { text: 'It rains. Go.', workspace: '', cited }))
+    const title = 'A &lt;b&gt;page&lt;/b&gt;'
+    const number = `<a class="cited-number web-link" role="link" tabindex="0" aria-label="${label}${title}" data-tip="${title}\nhttps://a.example/x?y=1">1</a>`
+    assert.ok(answer.includes('<p>It rains.<span class="cited-mark">' + String.fromCharCode(0x2060) + number + '</span>'), uiLanguage + ' ' + answer)
+    assert.ok(answer.includes(`data-tip="Lost\n${none}">3</span></span> Go.</p>`), uiLanguage + ' ' + answer)
+    const list = renderToStaticMarkup(createElement(CitedList, { cited }))
+    assert.ok(list.includes(`</svg>${count}<svg`), uiLanguage + ' ' + list)
+    assert.deepEqual([...list.matchAll(/<li>([^]*?)<\/li>/g)].map(([, row]) => row.replace(/<[^>]*>/g, '|').replace(/\|+/g, '|')), [`|1|${title}|a.example|`, '|2|b.example|', `|3|Lost|${none}|`])
+    assert.ok(!/href/.test(answer + list), uiLanguage)
   }
 })
 

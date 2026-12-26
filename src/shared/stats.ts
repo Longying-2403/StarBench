@@ -56,6 +56,8 @@ export interface ContextUse {
    * (main/compaction.ts). Absent while no service said.
    */
   fit?: Fit
+  /** What searches found is in it, beside the text (`StepMeasure.found`). */
+  found?: boolean
 }
 
 /**
@@ -86,9 +88,10 @@ export interface Fit {
   /** Whether `said` was learned from what a request added, and not taken for want of anything better. */
   learned?: boolean
   /**
-   * The last request the service counted: its count, the count with the reply to it, and what was
-   * guessed of its instructions and tools, of its conversation, and of that reply. Gone once the
-   * conversation was compacted: the next request is not that one grown.
+   * The last request the service counted: its count (or what it was expected to be, see
+   * `StepMeasure.expected`), the count with the reply to it, and what was guessed of its
+   * instructions and tools, of its conversation, and of that reply. Gone once the conversation was
+   * compacted: the next request is not that one grown.
    */
   last?: { sent: number; tokens: number; base: number; said: number; reply: number }
 }
@@ -106,12 +109,37 @@ export interface StepMeasure {
   /** A guess at what the reply weighs as part of the conversation, when it is sent back with the next request. */
   reply?: number
   /**
-   * What of the reply, as the service counted it (`usage.output`), the next request carries,
-   * where that is not all of it: thinking that is not sent back with the reply is gone by then.
-   * What a request is expected to weigh, and what the context holds after it, go by this; what
-   * the reply cost and how fast it came go by the whole count.
+   * What the request weighed when it was made, where the service read it more than once and
+   * `usage` holds the sum of that (`roundsOf`). What the context holds goes by this, and what
+   * the request cost by the sum.
+   */
+  sent?: number
+  /**
+   * `sent` was not counted. It is what the request was expected to weigh, where the service tells
+   * only what the context held in the end (`held`): nothing is learned from it (`fitTo`).
+   */
+  expected?: boolean
+  /** What the context held once the reply was whole, where the service tells that and not `sent` (`roundsOf`). */
+  held?: number
+  /**
+   * What the next request carries of the reply, where that is not what the service counted for it
+   * (`usage.output`): less, where the thinking is not sent back with the reply; more, where the
+   * service searched the web on the way to it, and what it found goes back as well. What a request
+   * is expected to weigh, and what the context holds after it, go by this; what the reply cost and
+   * how fast it came go by the whole count.
    */
   carried?: number
+  /**
+   * What the service found on the web is in the context, and counted: it came on the way to this
+   * reply, or to one before it that went back as it came.
+   */
+  found?: boolean
+  /**
+   * What the instructions and tools weigh by themselves was never seen: the first reply of the
+   * conversation already searched, and the service tells only what was held in the end (`expected`).
+   * Not said of a conversation that was summed up: it may have been seen before that.
+   */
+  unseen?: boolean
   /** The request held no reply of the model's yet: what it weighs is the instructions, the tools, and what the person wrote. */
   fresh?: boolean
   provider: string
@@ -211,6 +239,46 @@ export function normalizeUsage(kind: ProviderKind, raw: unknown): StepUsage | un
     output: beyond !== undefined && beyond > (reply ?? 0) ? beyond : reply,
     reasoning: count(field(field(raw, responses ? 'output_tokens_details' : 'completion_tokens_details'), 'reasoning_tokens'))
   })
+}
+
+/**
+ * What a request weighed when it was made, and what the context held once the reply to it was
+ * whole, where the service read the conversation several times on the way. Claude's searches run
+ * within a request: after each, the model reads everything again with what was found, and the
+ * counts the service gives (`normalizeUsage`) are the sum over all these rounds. That is what is
+ * paid for, and can be many times what the context holds. The rounds are told one by one beside
+ * the sum (`iterations`), or worked out by the adapter where the service tells none
+ * (`eachRound` in providers/anthropic.ts). Undefined where there was one round, or none is known.
+ *
+ * xAI's searches run the same way. Beside the sum it tells the last round alone (`context_details`,
+ * seen in its replies on 2026-12-24 and not in its documentation), so what the request weighed
+ * when it was made is left out. Where nothing was searched for, that round is the whole request.
+ */
+export function roundsOf(kind: ProviderKind, raw: unknown): { sent?: number; held: number } | undefined {
+  if (kind === 'openai-responses') {
+    const last = field(raw, 'context_details')
+    const read = count(field(last, 'input_tokens'))
+    const wrote = count(field(last, 'output_tokens'))
+    const all = count(field(raw, 'input_tokens'))
+    return read && wrote !== undefined && all !== undefined && read < all ? { held: read + wrote } : undefined
+  }
+  const told = kind === 'anthropic' ? field(raw, 'iterations') : undefined
+  // The other kinds are of work beside the conversation: a summary of it, or another model asked for advice.
+  const rounds = Array.isArray(told) ? told.filter((round: unknown) => ['message', 'fallback_message'].includes(String(field(round, 'type')))) : []
+  if (rounds.length < 2) return undefined
+  const last = normalizeUsage(kind, rounds.at(-1))
+  const sent = sentTokens(normalizeUsage(kind, rounds[0]))
+  const read = sentTokens(last)
+  return sent === undefined || read === undefined ? undefined : { sent, held: Math.max(sent, read + (last?.output ?? 0)) }
+}
+
+/**
+ * Whether a service is known to count what its searches found, in the reply they were made for and
+ * in each request that brings that reply back: Claude, whose replies hold it, and xAI, which tells
+ * the last round apart (`roundsOf`).
+ */
+export function countsFound(kind: ProviderKind, raw: unknown): boolean {
+  return kind === 'anthropic' || (kind === 'openai-responses' && field(raw, 'context_details') !== undefined)
 }
 
 /** Whether a character is as wide as two Latin letters: Chinese, Japanese and Korean writing, and the full-width forms. */
@@ -321,12 +389,26 @@ const within = (value: number, least: number, most: number): number => Math.roun
  * conversation that is short beside the instructions is taken at its guess, and a long one,
  * which is nearly all the count speaks of, at the count. What the count then holds beyond the
  * text of the conversation goes to the instructions and tools. A request the service did not
- * count changes nothing.
+ * count changes nothing. Of one it counted only in the end (`expected`), nothing is learned but
+ * what the next request grows from.
  */
-export function fitTo(before: Fit | undefined, counted: { sent: number | undefined; output?: number }, parts: ContextParts, reply = 0, fresh = false): Fit | undefined {
+export function fitTo(
+  before: Fit | undefined,
+  counted: { sent: number | undefined; output?: number } & Pick<StepMeasure, 'expected' | 'found' | 'unseen'>,
+  parts: ContextParts,
+  reply = 0,
+  fresh = false
+): Fit | undefined {
   const now = halves(parts)
   const { sent } = counted
   if (sent === undefined || sent <= 0 || now.base + now.said <= 0) return before
+  const request: Fit['last'] = { sent, tokens: sent + Math.max(0, counted.output ?? 0), base: now.base, said: now.said, reply: Math.max(0, Math.round(reply)) }
+  // Up to 0.1.0-r.18, what the instructions and tools weigh could be learned from the sum of all that
+  // was read on the way to a first reply that searched. That is given up where it was never seen, and
+  // in a conversation with searches where the whole request and its reply weigh less than that.
+  const own = before?.pinned !== undefined && sameBase(before.pinned, now.base) ? before.base * now.base : 0
+  if (own > 0 && (counted.unseen || (counted.found && request.tokens < 0.95 * own))) before = undefined
+  if (counted.expected) return { ...(before ?? { base: 1, said: 1 }), last: request }
   let said = before?.said
   let learned = before?.learned === true
   const last = before?.last
@@ -351,7 +433,7 @@ export function fitTo(before: Fit | undefined, counted: { sent: number | undefin
     ...(pinned !== undefined ? { pinned } : {}),
     said,
     ...(learned ? { learned: true } : {}),
-    last: { sent, tokens: sent + Math.max(0, counted.output ?? 0), base: now.base, said: now.said, reply: Math.max(0, Math.round(reply)) }
+    last: request
   }
 }
 
@@ -387,18 +469,19 @@ export function addStep(stats: SessionStats, step: StepMeasure): SessionStats {
     const value = step.usage?.[key]
     if (value !== undefined) next.usage[key] = (next.usage[key] ?? 0) + value
   }
-  const sent = sentTokens(step.usage)
+  const sent = step.sent ?? sentTokens(step.usage)
   // What of the reply is still there when the next request goes out: all of it, unless its thinking stays behind.
   const output = step.carried ?? step.usage?.output
   // What the requests before taught about the size of a guess holds for the next one of the same model.
   const before = stats.context?.provider === step.provider && stats.context.model === step.model ? stats.context.fit : undefined
-  const fit = fitTo(before, { sent, output }, step.parts, step.reply, step.fresh)
+  const fit = fitTo(before, { ...step, sent, output }, step.parts, step.reply, step.fresh)
   next.context = {
     ...(sent !== undefined ? { tokens: sent + (output ?? 0) } : {}),
     parts: { ...step.parts },
     provider: step.provider,
     model: step.model,
-    ...(fit ? { fit } : {})
+    ...(fit ? { fit } : {}),
+    ...(step.found ? { found: true } : {})
   }
   return next
 }
@@ -413,6 +496,8 @@ export interface CompactionDone {
   fit?: Fit
   /** The request that asked the model for the summary, where one was made. */
   cost?: StepMeasure
+  /** Nothing was compacted: older pictures are no longer sent. That is not counted as one. */
+  pictures?: true
 }
 
 /**
@@ -421,7 +506,7 @@ export interface CompactionDone {
  * what the next request is expected to weigh: a guess, until that request says more.
  */
 export function addCompaction(stats: SessionStats, done: CompactionDone): SessionStats {
-  const next: SessionStats = { ...stats, compactions: (stats.compactions ?? 0) + 1, usage: { ...stats.usage } }
+  const next: SessionStats = { ...stats, ...(done.pictures ? {} : { compactions: (stats.compactions ?? 0) + 1 }), usage: { ...stats.usage } }
   if (done.cost) {
     next.modelMs += Math.max(0, done.cost.ms)
     for (const key of USAGE_KEYS) {
@@ -478,8 +563,9 @@ export interface ContextView {
 
 /**
  * A part of the context as it is shown: one of those that are kept, or the thinking that replies
- * carry along. The thinking is kept as no part of its own, since no text of the request stands
- * for it: it is what a count holds beyond the text (`weighed`).
+ * carry along, with what their searches found (`ContextUse.found`). That is kept as no part of its
+ * own, since no text of the request stands for it: it is what a count holds beyond the text
+ * (`weighed`).
  */
 export type ShownPart = ContextPart | 'thinking'
 /** The order the parts are shown in: the thinking right after the messages it came with. */
@@ -497,16 +583,21 @@ export const SHOWN_PARTS: readonly ShownPart[] = CONTEXT_PARTS.flatMap((part): S
  * The two are told apart where they can be (`thinks`: the service has said that the model thought
  * at all, and what the last reply weighs as text is known): the reply goes to the messages at
  * what its text weighs, and what is left is the thinking. Otherwise all of it is with the messages.
+ *
+ * What searches found is beyond the text as well, and is often most of the context: it is shown with
+ * the thinking. Where the first reply already searched, nobody knows what the instructions and tools
+ * weigh by themselves: then they are taken at their guess.
  */
 function weighed(context: ContextUse, thinks: boolean): Partial<Record<ShownPart, number>> {
-  const { fit, tokens } = context
-  if (tokens === undefined || fit?.pinned === undefined || !sameBase(fit.pinned, halves(context.parts).base)) return context.parts
-  const known = fitParts(context.parts, fit)
+  const { fit, tokens, found } = context
+  const pinned = fit?.pinned !== undefined && sameBase(fit.pinned, halves(context.parts).base)
+  if (tokens === undefined || !fit || !(pinned || found)) return context.parts
+  const known = fitParts(context.parts, pinned ? fit : { ...fit, base: 1 })
   const over = tokens - partsTotal(known)
   if (over <= 0) return known
   const last = fit.last
   // Only the request the count is of says what its reply weighs.
-  const reply = thinks && last && last.tokens === tokens ? Math.min(over, Math.round(fit.said * last.reply)) : over
+  const reply = (thinks || found) && last && last.tokens === tokens ? Math.min(over, Math.round(fit.said * last.reply)) : over
   return { ...known, messages: (known.messages ?? 0) + reply, ...(over > reply ? { thinking: over - reply } : {}) }
 }
 

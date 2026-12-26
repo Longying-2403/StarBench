@@ -19,9 +19,12 @@ import { tempFolderSync } from './temp-folders.ts'
 const base = tempFolderSync('starbench-kept-')
 
 let userData = base
-Object.assign(globalThis, { keptSettingsTest: () => userData })
+/** The languages the system is set to, and how often the app has asked for them. */
+let languages = ['zh-Hans-CN']
+let asked = 0
+Object.assign(globalThis, { keptSettingsTest: () => userData, keptSettingsLanguages: () => (asked++, languages) })
 const electron = `
-export const app = { getPath: () => globalThis.keptSettingsTest() }
+export const app = { getPath: () => globalThis.keptSettingsTest(), getPreferredSystemLanguages: () => globalThis.keptSettingsLanguages() }
 export const safeStorage = {
   isAsyncEncryptionAvailable: async () => true,
   // A test can have the sealing of a key take as long as it likes, as the system can.
@@ -95,7 +98,10 @@ const names = (folders: unknown): string[] => (folders as string[]).map((folder)
 const said = (message: string) => (err: unknown) => err instanceof Error && err.message === message
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
 const usual = { ...FILE_WAITS }
-afterEach(() => Object.assign(FILE_WAITS, usual))
+afterEach(() => {
+  Object.assign(FILE_WAITS, usual)
+  languages = ['zh-Hans-CN']
+})
 /** For what is held until the app has given up: it does so sooner. What it does then is the same. */
 const giveUpSoon = (store?: Store): void => {
   Object.assign(FILE_WAITS, { held: 300, broken: 50 })
@@ -350,6 +356,81 @@ test('with no settings, no folder of a conversation is trusted, neither at the f
   assert.deepEqual((await store.getSettings()).trustedFolders, [])
   assert.equal(await store.trusts(profile.takenBack), false)
   assert.deepEqual([profile.told, profile.beside()], [[], []])
+})
+
+test('a first start is in the language of the system, which is kept with the first thing that is chosen', async () => {
+  for (const [system, uiLanguage] of [[['en-US', 'zh-Hans-CN'], 'en'], [['zh-Hant-TW'], 'zh-Hant'], [['ja'], 'en'], [['zh-Hans-CN', 'en-US'], 'zh-CN']] as const) {
+    languages = [...system]
+    asked = 0
+    const profile = new Profile()
+    const store = await profile.start()
+    assert.deepEqual([await store.languageChoice(), (await store.getSettings()).uiLanguage], [uiLanguage, uiLanguage])
+    assert.equal(existsSync(profile.settings), false, 'nothing is written for that')
+    // It stays with that language while it runs, whatever the system is set to meanwhile.
+    languages = ['zh-Hant-HK']
+    assert.deepEqual([(await store.getSettings()).uiLanguage, asked], [uiLanguage, 1])
+    assert.equal((await store.setTheme('dark')).uiLanguage, uiLanguage)
+
+    const next = await profile.start()
+    assert.deepEqual([await next.languageChoice(), (await next.getSettings()).uiLanguage, asked], [uiLanguage, uiLanguage, 1], 'the system is not asked again')
+  }
+})
+
+test('settings that are there keep their language, whatever the system is set to', async () => {
+  languages = ['en-US']
+  asked = 0
+  // From an earlier version, used in 简体中文: no language is named in them.
+  const profile = new Profile()
+  profile.write()
+  const store = await profile.start()
+  assert.deepEqual([await store.languageChoice(), (await store.getSettings()).uiLanguage], ['zh-CN', 'zh-CN'])
+  assert.equal((await store.setTheme('light')).uiLanguage, 'zh-CN')
+  assert.equal((await (await profile.start()).getSettings()).uiLanguage, 'zh-CN')
+  assert.equal(asked, 0)
+
+  // Where the first start was in English, and 简体中文 is chosen then, it holds as well.
+  const other = new Profile()
+  const first = await other.start()
+  assert.equal((await first.getSettings()).uiLanguage, 'en')
+  assert.equal((await first.setUiLanguage('zh-CN')).uiLanguage, 'zh-CN')
+  assert.equal((await first.getSettings()).uiLanguage, 'zh-CN')
+  assert.equal((await (await other.start()).getSettings()).uiLanguage, 'zh-CN')
+})
+
+test('while the settings cannot be read, the window speaks the language of the system, and theirs once they can be', onlyWindows, async () => {
+  giveUpSoon()
+  languages = ['en-US']
+  const profile = new Profile()
+  profile.write()
+  const free = hold(profile.settings)
+  const store = await profile.start()
+  try {
+    assert.equal(await store.languageChoice(), 'en')
+    await assert.rejects(store.getSettings())
+  } finally {
+    free()
+  }
+  assert.deepEqual([await store.languageChoice(), (await store.getSettings()).uiLanguage], ['zh-CN', 'zh-CN'])
+  assert.deepEqual(profile.read(), profile.chosen(), 'nothing of it is written')
+})
+
+test('broken settings that nothing is known of are begun anew in the language of the system', async () => {
+  giveUpSoon()
+  languages = ['en-US']
+  for (const begin of [(store: Store) => store.getSettings(), (store: Store) => store.setTheme('dark')]) {
+    const profile = new Profile()
+    profile.write('{ "theme": ')
+    const store = await profile.start()
+    assert.equal((await begin(store)).uiLanguage, 'en')
+    assert.equal(profile.read().uiLanguage, 'en')
+  }
+  // Those the app knew are written again as they were.
+  const profile = new Profile()
+  profile.write()
+  const store = await profile.start()
+  await store.getSettings()
+  profile.write('{ "theme": ')
+  assert.equal((await store.setTheme('light')).uiLanguage, 'zh-CN')
 })
 
 test('settings from before the app asked about folders have those in use trusted, once, as ever', async () => {

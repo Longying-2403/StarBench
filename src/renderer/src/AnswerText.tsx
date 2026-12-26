@@ -9,6 +9,9 @@ import Markdown, { defaultUrlTransform } from 'react-markdown'
 import type { Components, Options } from 'react-markdown'
 import rehypeHighlight from 'rehype-highlight'
 import remarkGfm from 'remark-gfm'
+import { remarkAddressEnds } from '../../shared/address-end.ts'
+import { CITED_ELEMENT, markCited } from '../../shared/cited.ts'
+import type { Cited } from '../../shared/cited.ts'
 import { githubCommit, isCommitHash, linkGitHubRefs, onGitHub } from '../../shared/github.ts'
 import type { GitHubRepo, MarkdownNode } from '../../shared/github.ts'
 import { hiddenInAnswer, markHiddenInAnswer } from '../../shared/hidden-chars.ts'
@@ -16,6 +19,7 @@ import type { PageNode } from '../../shared/hidden-chars.ts'
 import { fetchablePicture, namesFile, webAddress, webPlace, writtenAddress } from '../../shared/links.ts'
 import type { ImagePreview, OpenOutcome } from '../../shared/types.ts'
 import { ui } from '../../shared/ui-text.ts'
+import { CitedMark, CitedPages } from './Cited.tsx'
 import { FileAtLine } from './FileAtLine.tsx'
 import { CheckIcon, CopyIcon, GitHubIcon, WarningIcon } from './icons.tsx'
 import { openWebLink } from './LinkAsk.tsx'
@@ -240,6 +244,13 @@ function remarkGitHubRefs(repo: GitHubRepo | null) {
   return (tree: MarkdownNode): void => linkGitHubRefs(tree, repo)
 }
 
+/** For the Markdown reader: puts the numbers of the answer's sources behind the words that rest on them (shared/cited.ts). */
+function remarkCited(cited: Cited | undefined) {
+  return (tree: MarkdownNode, file: unknown): void => {
+    if (cited) markCited(tree, String(file), cited)
+  }
+}
+
 /** For the Markdown reader: marks each character of the answer that would not show, in its words and its code alike (shared/hidden-chars.ts, D24). */
 function rehypeHiddenMarks() {
   return (tree: PageNode): void => markHiddenInAnswer(tree, ui('看不见的字符'))
@@ -352,28 +363,34 @@ function AnswerImage({ src, alt, title }: ComponentProps<'img'>) {
 
 // Kept from one drawing to the next: with new ones every time, each picture would be read again
 // at every word of an answer that is still being written.
-const COMPONENTS: Components = { a: AnswerLink, img: AnswerImage, pre: CodeWindow }
+const COMPONENTS: Components = { a: AnswerLink, img: AnswerImage, pre: CodeWindow, [CITED_ELEMENT]: CitedMark }
 // Code is coloured only in the language it says it is in: a guess at an unnamed one colours plain text.
 // Then what would not show is marked, in the coloured code as well.
 const COLOURS: Options['rehypePlugins'] = [[rehypeHighlight, { languages: LANGUAGES }], rehypeHiddenMarks]
 
+const NO_PAGES: Cited['pages'] = []
+
 /**
  * The text of an answer, as Markdown. Pictures and links that name a file in `workspace` show
  * and open that file; a link to the web asks before it is followed; words that name a pull
- * request or a commit of the repository the workspace is a clone of become links to it. An
- * answer that has not changed is not read again when another one grows.
+ * request or a commit of the repository the workspace is a clone of become links to it. What it
+ * cites is named by numbers in it. An answer that has not changed is not read again when another
+ * one grows.
  */
-export const AnswerText = memo(function AnswerText({ text, workspace }: { text: string; workspace: string }) {
+export const AnswerText = memo(function AnswerText({ text, workspace, cited }: { text: string; workspace: string; cited?: Cited }) {
   useUiLanguage()
   const repo = useGitHubRepo(workspace)
-  // After the reader has made links of the addresses written out, which are then left alone.
-  const plugins = useMemo((): Options['remarkPlugins'] => [remarkGfm, [remarkGitHubRefs, repo]], [repo])
+  // The numbers first, while each word still says where in the text it stands. Then the links to
+  // GitHub, after the reader has made links of the addresses written out, which are left alone.
+  const plugins = useMemo((): Options['remarkPlugins'] => [remarkGfm, remarkAddressEnds, [remarkCited, cited], [remarkGitHubRefs, repo]], [repo, cited])
   return (
     <div className="markdown">
       <Workspace.Provider value={workspace}>
-        <Markdown remarkPlugins={plugins} rehypePlugins={COLOURS} urlTransform={keepFiles} components={COMPONENTS}>
-          {text}
-        </Markdown>
+        <CitedPages.Provider value={cited?.pages ?? NO_PAGES}>
+          <Markdown remarkPlugins={plugins} rehypePlugins={COLOURS} urlTransform={keepFiles} components={COMPONENTS}>
+            {text}
+          </Markdown>
+        </CitedPages.Provider>
       </Workspace.Provider>
     </div>
   )

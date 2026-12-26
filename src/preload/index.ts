@@ -6,8 +6,10 @@ import type { UpdateEvent } from '../shared/update.ts'
 import type { UsageApi, UsageEvent } from '../shared/usage.ts'
 import type { WorktreeApi } from '../shared/worktree.ts'
 import type { Settings } from '../shared/types.ts'
+import { openedIn } from '../shared/ui-language.ts'
 
 const api: HarnessApi = {
+  openedIn: openedIn(process.argv),
   getSettings: () => ipcRenderer.invoke('settings:get'),
   onSettingsRead: (listener) => {
     const handler = (): void => listener()

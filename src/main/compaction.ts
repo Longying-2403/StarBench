@@ -4,6 +4,9 @@
 // conversation is replaced by a summary a model writes. The conversation as it is kept and shown
 // loses nothing by any of this: what changes is what is sent (`sendable`).
 //
+// A conversation can also hold more pictures than a service takes in one request while its words
+// are few. Then only the older pictures are left out of what is sent (`leavePictures`).
+//
 // Why in this order. Whatever changes the beginning of a conversation makes the service read all
 // of it anew instead of from its cache, so nothing is trimmed a little at a time: a compaction
 // brings the conversation well under the line that set it off. Clearing old results costs no
@@ -18,11 +21,18 @@ import type { ChatMessage, CompactionMark, StoredMessage, WebActivity } from '..
 import { cutAt as cutText } from '../shared/well-formed.ts'
 import { messageWeight } from './meter.ts'
 import { pluginText } from './plugin-chat.ts'
-import { thinkingReturns, userText } from './providers/history.ts'
+import { userDocuments, userImages } from './providers/attachments.ts'
 import type { PdfReach } from './providers/attachments.ts'
+import { thinkingReturns, userText } from './providers/history.ts'
 
 /** Of what a request weighs when it is compacted, the share that stays as it is: the latest part of the conversation. */
 const KEPT_SHARE = 0.25
+/**
+ * Of the pictures of a conversation, the share that is still sent once a service took no more of
+ * them at once (`leavePictures`). As a rule the pictures have just come to more than it takes, and
+ * the first will do; the others are for a service that takes far less than the one before it.
+ */
+export const KEPT_PICTURES = [0.5, 0.125, 0] as const
 /** A compaction made unasked brings the conversation under this share of the size that set it off. */
 export const TARGET_SHARE = 0.75
 /** Of the size from which a conversation is compacted, the share that the results of one step's tool calls may take together. */
@@ -70,7 +80,8 @@ export function lastSummary(stored: readonly StoredMessage[]): number {
  * the start of the first message, and with a line in the place of every tool result that was
  * cleared. The summary goes into the person's message that follows it, so that the turns still
  * alternate for the servers that insist on it; where the model's own step follows, it stands as
- * a message of its own that tells the model to carry on.
+ * a message of its own that tells the model to carry on. What a reply cites is left out: it is
+ * for the page alone (shared/cited.ts).
  */
 export function sendable(stored: readonly StoredMessage[]): ChatMessage[] {
   const from = lastSummary(stored)
@@ -99,7 +110,10 @@ export function sendable(stored: readonly StoredMessage[]): ChatMessage[] {
     }
     if (message.role === 'tool' && message.cleared !== undefined) out.push({ role: 'tool', tool_call_id: message.tool_call_id, content: message.cleared })
     else if (message.role === 'plugin') out.push({ role: 'user', content: pluginText(message) })
-    else out.push(message)
+    else if (message.role === 'assistant' && message.cited) {
+      const { cited: _shown, ...reply } = message
+      out.push(reply)
+    } else out.push(message)
   }
   if (lead !== undefined) out.push({ role: 'user', content: `${lead}\n\n${CARRY_ON}` })
   return out
@@ -223,6 +237,47 @@ export function dropThinking(messages: StoredMessage[], from: number): void {
       (block) => !(typeof block === 'object' && block !== null && THINKING.has(String((block as { type?: unknown }).type)))
     )
   }
+}
+
+/**
+ * Takes out the thinking that no longer holds once the PDFs sent over a connection are only told
+ * of from here on (`Connection.noDocuments`): that of the replies after the first of them.
+ */
+export function dropThinkingOnDocuments(messages: StoredMessage[], connection: PdfReach): void {
+  const summary = lastSummary(messages)
+  const first = messages.findIndex((message, index) => index > summary && message.role === 'user' && userDocuments(message, connection).length > 0)
+  if (first >= 0) dropThinking(messages, first)
+}
+
+/**
+ * Leaves the older pictures of a conversation out of what is sent, where together they are more
+ * than a service takes at once: every request brings all of them again, so nothing but fewer of
+ * them puts that right. No word is lost by it. The model is told the name of each one in its place
+ * (`leftImageNote`), and the page still shows them.
+ *
+ * What the person sent in this turn is what is being asked about: those pictures stay whatever they
+ * weigh. Of the messages before it the latest keep theirs, as long as all that stay are at most
+ * `share` of the pictures sent so far, by size as well as by number. With no share, only those of
+ * the last message of this turn that has any stay: a word the person sent into the turn since (插话)
+ * takes none away. The pictures of one message stay or go together. `at` is the time of the mark
+ * that is to tell of it. Returns how many were left out.
+ */
+export function leavePictures(messages: StoredMessage[], share: number, at: number): number {
+  const summary = lastSummary(messages)
+  const turn = messages.findLastIndex((message) => message.role === 'user' && !message.interjected)
+  const holding = messages.flatMap((message, index) => {
+    const pictures = index > summary && message.role === 'user' ? userImages(message, {}) : []
+    return pictures.length ? [{ index, number: pictures.length, size: pictures.reduce((sum, picture) => sum + picture.data.length, 0), pictures }] : []
+  })
+  const total = (of: 'size' | 'number', entries: typeof holding): number => entries.reduce((sum, entry) => sum + entry[of], 0)
+  const asked = holding.filter((entry) => entry.index >= turn).length
+  let from = holding.length - (share > 0 ? asked : Math.min(asked, 1))
+  while (from > 0 && (['size', 'number'] as const).every((of) => total(of, holding.slice(from - 1)) <= total(of, holding) * share)) from--
+  const older = holding.slice(0, from)
+  if (older.length === 0) return 0
+  for (const { pictures } of older) for (const picture of pictures) picture.left = at
+  dropThinking(messages, older[0].index)
+  return total('number', older)
 }
 
 /**

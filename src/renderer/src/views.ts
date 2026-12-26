@@ -5,6 +5,7 @@
 // Nothing here touches the page or the main process.
 
 import type { Attachment } from '../../shared/attachments.ts'
+import type { Changes } from '../../shared/changed-lines.ts'
 import type { SessionStats } from '../../shared/stats.ts'
 import type { AgentEvent, WaitingMessage, WaitingShown } from '../../shared/types.ts'
 import { cutItems, itemsReducer } from './items.ts'
@@ -24,6 +25,8 @@ export interface View {
   betweenTurns: boolean
   /** What was measured of the conversation, as far as the app has kept count of it. */
   stats: SessionStats | null
+  /** What it has changed of files, counted for as long. */
+  changes: Changes | null
   /**
    * The page did not follow the turn under way from its start: the turn was begun elsewhere, or the
    * page was loaded anew while it ran. What the view shows of that turn may have gaps, so the
@@ -115,7 +118,7 @@ const leftLess = (left: Left, messages: WaitingMessage[]): Left => {
 /** The view with what was left in it held from here on: the person says what becomes of it. */
 const withLeftHeld = (view: View): View => (view.left?.how === 'send' ? { ...view, left: { messages: view.left.messages, how: 'held' } } : view)
 
-export const EMPTY_VIEW: View = { items: [], running: false, compacting: false, betweenTurns: false, stats: null, partial: false, unseen: false, waiting: [], canSayNow: false, saidLater: false }
+export const EMPTY_VIEW: View = { items: [], running: false, compacting: false, betweenTurns: false, stats: null, changes: null, partial: false, unseen: false, waiting: [], canSayNow: false, saidLater: false }
 
 /** The views, each under the id of its conversation; a chat that has no id yet goes by a key of the page's own (`draftKey`). */
 export type Views = Readonly<Record<string, View>>
@@ -126,7 +129,7 @@ export const isDraft = (key: string): boolean => key.startsWith('draft:')
 
 export type ViewsAction =
   /** A conversation was read from its file. `running`: a turn of it is under way all the same, which the page did not follow from its start. */
-  | { type: 'opened'; id: string; items: Item[]; stats: SessionStats | null; running: boolean }
+  | { type: 'opened'; id: string; items: Item[]; stats: SessionStats | null; changes?: Changes; running: boolean }
   /** A new, empty chat. */
   | { type: 'draft'; key: string }
   /**
@@ -189,7 +192,7 @@ export type ViewsAction =
  * else of a turn (one of a PDF too long for the model is told as the turn begins, before the page
  * knows a new chat's id). A notice said outside both would leave a view that seems at work for good.
  */
-const IN_TURN: ReadonlySet<AgentEvent['type']> = new Set(['reasoning_delta', 'text_delta', 'assistant_rewrite', 'assistant_done', 'tool_start', 'tool_result', 'web_activity', 'permission_request', 'stats', 'notice', 'interjected'])
+const IN_TURN: ReadonlySet<AgentEvent['type']> = new Set(['reasoning_delta', 'text_delta', 'assistant_rewrite', 'assistant_done', 'tool_start', 'tool_result', 'web_activity', 'cited', 'permission_request', 'stats', 'notice', 'interjected'])
 
 /** The view without the press of 停止 that was noted in it. */
 const pressBehind = (view: View): View => {
@@ -230,6 +233,7 @@ export function viewsReducer(views: Views, action: ViewsAction): Views {
         ...EMPTY_VIEW,
         items: action.items,
         stats: action.stats,
+        changes: action.changes ?? null,
         running: action.running,
         partial: action.running,
         ...(had?.left ? { left: had.left } : {}),
@@ -289,6 +293,7 @@ export function viewsReducer(views: Views, action: ViewsAction): Views {
       // once what only a turn brings comes for it.
       if (known?.partial && !known.running && IN_TURN.has(event.type)) next.running = true
       if (event.type === 'stats') next.stats = event.stats
+      else if (event.type === 'changes') next.changes = event.changes
       else if (event.type === 'compacting') next.compacting = event.on
       else if (event.type === 'turn_end') {
         next.running = false

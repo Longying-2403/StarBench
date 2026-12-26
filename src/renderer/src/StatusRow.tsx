@@ -1,13 +1,16 @@
 // The row under the message box that says what the conversation has cost so far: how many
 // requests it took and how fast the model wrote, how many tokens went back and forth, and how
-// full the model's context is; and, with a DeepSeek service, what is left on its account
-// (Balance.tsx). The pointer resting on one of them shows a word of what it is; a press opens its
-// card with the details, which stays until the next press. The card of the context is also where
-// the conversation is compacted by hand.
-// What the numbers mean and how they are added up is in shared/stats.ts.
+// full the model's context is; how many lines of files came and went, once there are any; and,
+// with a DeepSeek service, what is left on its account (Balance.tsx). The pointer resting on one
+// of them shows a word of what it is; a press opens its card with the details, which stays until
+// the next press. The card of the context is also where the conversation is compacted by hand.
+// What the numbers mean and how they are added up is in shared/stats.ts, for the lines of files in
+// shared/changed-lines.ts.
 
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
+import { changeTotals, fileTotals } from '../../shared/changed-lines.ts'
+import type { Changes } from '../../shared/changed-lines.ts'
 import { compactFrom } from '../../shared/compaction.ts'
 import type { CompactionSettings } from '../../shared/compaction.ts'
 import {
@@ -27,11 +30,12 @@ import type { SessionStats, ShownPart } from '../../shared/stats.ts'
 import type { ModelInfo } from '../../shared/types.ts'
 import { ui } from '../../shared/ui-text.ts'
 import { useBalanceView } from './Balance.tsx'
-import { ClockIcon, StackIcon } from './icons.tsx'
+import { Added, FileName, Removed, inOrder } from './ChangedFiles.tsx'
+import { ChangesIcon, ClockIcon, StackIcon } from './icons.tsx'
 import { uiNodes } from './ui-nodes.tsx'
 import { errorText, useOutsidePress } from './util.ts'
 
-type Which = 'stats' | 'tokens' | 'context' | 'balance'
+type Which = 'stats' | 'tokens' | 'context' | 'changes' | 'balance'
 
 /** What stands where a service told nothing. Not a nought: nothing is known. */
 const UNKNOWN = '—'
@@ -162,6 +166,8 @@ function ContextCard({
   // Thinking is a part of its own only where the service has counted any in this conversation.
   const view = context ? contextView(context, room, Boolean(stats.usage.reasoning)) : null
   const thinking = view?.parts.some(({ part }) => part === 'thinking')
+  /** What a part is called: the thinking is shown together with what searches found, where they found something. */
+  const nameOf = (part: ShownPart): string => (part === 'thinking' && context?.found ? ui('思考和搜索内容') : PART_NAMES[part])
 
   const save = (value: number | null): void => {
     setProblem('')
@@ -209,7 +215,7 @@ function ContextCard({
                     </button>
                   </span>
                 ) : (
-                  <span className="status-part-name">{PART_NAMES[part]}</span>
+                  <span className="status-part-name">{nameOf(part)}</span>
                 )}
                 <span className="status-value">{formatTokens(weight)}</span>
                 <span className="status-share">{formatShareFine(share)}</span>
@@ -226,7 +232,10 @@ function ContextCard({
           </div>
           <p className="status-note">
             {view.exact ? ui('各部分按文字长度估算，合计与模型服务报告的用量一致。') : ui('模型服务没有报告用量，全部按文字长度估算。')}
-            {thinking && ui(' “思考”是报告的用量里超出文字的部分：随回复一起带回去的思考。')}
+            {thinking &&
+              (context?.found
+                ? ui(' “思考和搜索内容”是报告的用量里超出文字的部分：随回复一起带回去的思考，和联网搜索找到的内容。')
+                : ui(' “思考”是报告的用量里超出文字的部分：随回复一起带回去的思考。'))}
             {view.share === undefined && ui(' 百分比是各部分占已用的比例。')}
           </p>
         </>
@@ -291,6 +300,35 @@ function ContextCard({
           {ui('立即压缩')}
         </button>
       </div>
+    </>
+  )
+}
+
+/** The files whose lines the row counts, each with its own numbers. A press on one shows its lines. */
+function ChangesCard({ changes, workspace, onOpen }: { changes: Changes; workspace: string; onOpen: (file: string) => void }) {
+  const all = changeTotals(changes)
+  return (
+    <>
+      <div className="status-head">
+        <span>{ui('{0} 个文件有改动', changes.files.length)}</span>
+        <span className="lines-both">
+          <Added lines={all.added} />
+          <Removed lines={all.removed} />
+        </span>
+      </div>
+      <div className="lines-files">
+        {inOrder(changes, workspace).map(({ name, change }) => (
+          <button key={change.file} type="button" className="lines-file" onClick={() => onOpen(change.file)}>
+            <FileName name={name} />
+            <Added lines={fileTotals(change).added} />
+            <Removed lines={fileTotals(change).removed} />
+          </button>
+        ))}
+      </div>
+      <p className="status-note">
+        {ui('只算模型写入和编辑的文件，不含命令、插件和 MCP 改的。')}
+        {changes.partial && ui(' 这个对话更早的改动没有算进来。')}
+      </p>
     </>
   )
 }
@@ -366,17 +404,24 @@ function Widget({
 
 export function StatusRow({
   stats,
+  changes,
+  workspace,
   modelInfo,
   local,
   compaction,
   busy,
   onSetWindow,
   onCompact,
+  onOpenChanges,
   onOpenMemory,
   balance,
   onOpenUsage
 }: {
   stats: SessionStats
+  /** The files the conversation changed, with their lines. */
+  changes: Changes | null
+  /** The folder of the conversation: those files go by their names in it. */
+  workspace: string
   /** What is known of the model in use, the size of its context among it. */
   modelInfo: ModelInfo | null
   /** The model runs on a server of the person's own, where the size of the context is set. */
@@ -389,6 +434,8 @@ export function StatusRow({
   onSetWindow: (tokens: number | null) => Promise<void>
   /** Has the conversation compacted now. */
   onCompact: () => void
+  /** Shows which lines of a file came and went, from the card that counts them. */
+  onOpenChanges: (file: string) => void
   /** Opens the memory's page, from the memory's part of the context. */
   onOpenMemory?: () => void
   /** The service in use, where it tells what is left on its account (DeepSeek): its balance stands in the row. */
@@ -418,6 +465,7 @@ export function StatusRow({
   const rate = cacheHitRate(stats.usage)
   const view = stats.context ? contextView(stats.context, modelInfo?.contextWindow) : null
   const steps = ui('{0} 轮 {1} 步', stats.turns, stats.steps)
+  const lines = changeTotals(changes)
   const used = total === undefined ? `${UNKNOWN} tok` : `${formatTokens(total)} tok`
   const full = !view ? UNKNOWN : view.share !== undefined ? formatShare(view.share) : `${view.exact ? '' : ui('约 ')}${formatTokens(view.tokens)}`
 
@@ -473,6 +521,22 @@ export function StatusRow({
           {...(onOpenMemory ? { onOpenMemory: () => (close(), onOpenMemory()) } : {})}
         />
       </Widget>
+      {changes && lines.added + lines.removed > 0 && (
+        <Widget
+          {...widget('changes')}
+          tip={ui('改动的行数')}
+          label={ui('改动的行数：增加 {0}，删除 {1}', formatCount(lines.added), formatCount(lines.removed))}
+          chip={
+            <>
+              <ChangesIcon />
+              <Added lines={lines.added} />
+              <Removed lines={lines.removed} />
+            </>
+          }
+        >
+          <ChangesCard changes={changes} workspace={workspace} onOpen={(file) => (close(), onOpenChanges(file))} />
+        </Widget>
+      )}
       {balanceView && (
         <Widget {...widget('balance')} tip={balanceView.tip} label={balanceView.label} chip={balanceView.chip} {...(balanceView.tone ? { tone: balanceView.tone } : {})}>
           {balanceView.card}

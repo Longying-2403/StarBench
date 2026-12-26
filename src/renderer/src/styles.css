@@ -2464,6 +2464,61 @@ textarea.plugin-input {
   border-color: var(--accent);
   outline: none;
 }
+/* How many lines of files came and went, in the row and in its card. */
+.lines-added {
+  color: var(--ok);
+}
+.lines-removed {
+  color: var(--danger);
+}
+.lines-both {
+  display: inline-flex;
+  gap: 10px;
+}
+/* The card: a line for each file, its numbers under each other. A long list scrolls, with its bar in the edge of the card and clear of the numbers. */
+.lines-files {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: 3px 10px;
+  max-height: min(300px, 40vh);
+  margin-right: -8px;
+  padding-right: 8px;
+  overflow-y: auto;
+}
+.lines-file {
+  display: grid;
+  grid-template-columns: subgrid;
+  grid-column: 1 / -1;
+  margin-inline: -6px;
+  padding: 1px 6px;
+  border: 0;
+  border-radius: 5px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.lines-file:hover {
+  background: var(--raised);
+}
+.lines-file > :not(.lines-name) {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.lines-both > :not([class]),
+.lines-file > :not([class]) {
+  color: var(--muted);
+}
+.lines-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.lines-folder {
+  margin-left: 6px;
+  color: var(--muted);
+}
 /* The foot of the context's card: when the conversation is compacted by itself, and the button that does it now. */
 .status-compact {
   display: flex;
@@ -2782,6 +2837,110 @@ textarea.plugin-input {
 .web-sources .markdown ol {
   margin: 0;
   padding-left: 22px;
+}
+/*
+ * What an answer cites (Cited.tsx): a small number behind the words that rest on a page, and under
+ * the answer a line with how many pages those are, which opens to their list. A number is a
+ * button and no word of the answer, so it is not selected with the words around it.
+ */
+.cited-mark {
+  user-select: none;
+}
+.cited-number {
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  /* As small as it is, it is written stronger than a link, to stand out from its ground in both themes. */
+  color: color-mix(in srgb, var(--accent) 80%, var(--text));
+  font-size: calc(10.5px * var(--chat-scale, 1));
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+}
+.cited-mark .cited-number {
+  margin-left: 3px;
+  vertical-align: calc(2px * var(--chat-scale, 1));
+}
+/* Closer to the words before than to those behind. */
+.cited-mark[data-near] .cited-number {
+  margin-left: -2px;
+}
+.cited-mark[data-apart] {
+  margin-right: 4px;
+}
+.markdown .cited-number.web-link {
+  color: color-mix(in srgb, var(--accent) 80%, var(--text));
+  text-decoration: none;
+}
+.markdown .cited-number.web-link:hover,
+.markdown .cited-number.web-link:focus-visible {
+  background: color-mix(in srgb, var(--accent) 30%, transparent);
+  color: color-mix(in srgb, var(--accent) 60%, var(--text));
+}
+.cited {
+  margin-top: 8px;
+  color: var(--muted);
+  font-size: calc(13px * var(--chat-scale, 1));
+}
+.cited summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+.cited summary svg:first-child {
+  width: 14px;
+  height: 14px;
+}
+.cited summary svg:last-child {
+  transition: transform 120ms ease;
+}
+.cited[open] summary svg:last-child {
+  transform: rotate(90deg);
+}
+@media (prefers-reduced-motion: reduce) {
+  .cited summary svg:last-child {
+    transition: none;
+  }
+}
+/* The titles begin at one line, however many digits the numbers before them have. */
+.cited ol {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 4px 8px;
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.cited li {
+  display: grid;
+  grid-template-columns: subgrid;
+  grid-column: 1 / -1;
+  align-items: baseline;
+}
+/* The site behind the title, or, where it has no room there, whole on a line of its own. */
+.cited li > :last-child {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 8px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.cited li .cited-number {
+  position: relative;
+  top: -1px;
+  min-width: 18px;
+  text-align: center;
+}
+/* Signs piled up on a letter of a title do not reach into the lines above and below it. */
+.cited-title {
+  overflow: clip;
+  color: var(--text);
+}
+.cited-title.web-link {
+  color: var(--accent);
+  text-decoration: underline;
+  cursor: pointer;
 }
 /*
  * Google's Search Suggestions under a search of Gemini's: one row, drawn by Google's own HTML in
@@ -4651,6 +4810,9 @@ a.btn {
   position: fixed;
   z-index: 1000;
   max-width: min(340px, calc(100vw - 16px));
+  /* An address can be longer than the window is high. */
+  max-height: calc(100vh - 16px);
+  overflow: hidden;
   padding: 3px 10px;
   border: 1px solid var(--border);
   border-radius: 6px;

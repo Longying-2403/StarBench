@@ -1,0 +1,173 @@
+/* The page of what a conversation has changed (ChangesPage.tsx): wider than the others, for code. */
+.changes-body {
+  gap: 10px;
+  padding-inline: max(16px, calc((100% - 1100px) / 2));
+}
+.changes-body > .hint {
+  margin: 0 0 4px;
+}
+.page-head > .lines-both {
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.changes-file {
+  flex-shrink: 0;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+}
+/* The name of a file stays in view for as long as its lines are, at the very top: over the room the page leaves there. */
+.changes-head {
+  position: sticky;
+  top: -20px;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 38px;
+  padding-right: 12px;
+  border-radius: 8px;
+  background: var(--panel);
+  font-size: 13px;
+}
+.changes-head:hover {
+  background: var(--raised);
+}
+.changes-head:has(> [aria-expanded='true']) {
+  border-bottom: 1px solid var(--border);
+  border-radius: 8px 8px 0 0;
+}
+.changes-fold {
+  display: flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 8px 0 8px 8px;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+/* A press anywhere on the head folds the file, but for what lies above: the name, which says all of itself to the pointer, and the button that copies. */
+.changes-fold::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+}
+.changes-fold:focus-visible {
+  outline: none;
+}
+.changes-fold:focus-visible::after {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+  border-radius: 8px;
+}
+.changes-fold > svg {
+  flex-shrink: 0;
+  color: var(--muted);
+}
+.changes-fold > .lines-name,
+.changes-copy {
+  position: relative;
+  z-index: 1;
+}
+.changes-copy {
+  flex-shrink: 0;
+  margin-block: -4px;
+}
+.changes-copied {
+  color: var(--ok);
+}
+.changes-head > .badge {
+  flex-shrink: 0;
+}
+.changes-head > .lines-both {
+  flex-shrink: 0;
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+}
+.changes-none {
+  margin: 0;
+  padding: 10px 12px;
+}
+.changes-lines {
+  overflow-x: auto;
+  border-radius: 0 0 8px 8px;
+}
+.changes-lines table {
+  min-width: 100%;
+  border-spacing: 0;
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1.55;
+}
+.changes-lines td {
+  padding: 0;
+  vertical-align: top;
+}
+.changes-number,
+.changes-sign {
+  color: var(--muted);
+  user-select: none;
+}
+.changes-lines .changes-number {
+  min-width: 3.2em;
+  padding: 0 8px 0 10px;
+  text-align: right;
+  white-space: nowrap;
+}
+.changes-lines .changes-sign {
+  padding: 0 6px 0 4px;
+}
+.changes-lines .changes-text {
+  width: 100%;
+  padding-right: 12px;
+  white-space: pre;
+  tab-size: 4;
+}
+.changes-came {
+  background: color-mix(in srgb, var(--ok) 15%, transparent);
+}
+/* On the green and the red, numbers and signs are a little nearer to the colour of the text: as they are elsewhere they would be faint there. */
+.changes-came > .changes-number,
+.changes-gone > .changes-number {
+  color: color-mix(in srgb, var(--muted) 75%, var(--text));
+}
+.changes-came > .changes-sign {
+  color: color-mix(in srgb, var(--ok) 75%, var(--text));
+}
+.changes-gone {
+  background: color-mix(in srgb, var(--danger) 15%, transparent);
+}
+.changes-gone > .changes-sign {
+  color: color-mix(in srgb, var(--danger) 75%, var(--text));
+}
+/* What was left out between two places, and words on what follows: those stay in view when a long line is moved sideways. */
+.changes-lines .changes-between > td,
+.changes-lines .changes-words > td {
+  background: var(--raised);
+  color: var(--muted);
+  user-select: none;
+}
+.changes-lines .changes-between > td {
+  padding: 1px 12px;
+}
+.changes-lines .changes-words > td {
+  padding: 7px 12px;
+  font-family: var(--ui-font);
+}
+.changes-words > td > span {
+  position: sticky;
+  left: 12px;
+}
+.changes-cut {
+  color: var(--muted);
+  user-select: none;
+}
+.changes-more {
+  margin: 8px 12px;
+}

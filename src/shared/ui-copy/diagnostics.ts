@@ -71,12 +71,24 @@ export const diagnostics = [
   ["A reminder line is an amount above nought.", "提醒金額必須大於零。", "A reminder line is an amount above nought."],
   ["ui/index.js has to export a setup(api) function, by default or under that name", "ui/index.js 必須以預設匯出或具名匯出方式提供 setup(api) 函式", "ui/index.js has to export a setup(api) function, by default or under that name"],
   ["It did not finish loading within {0} seconds", "未在 {0} 秒內完成載入", "It did not finish loading within {0} seconds"],
+  [
+    '“{0}”（{1}）重复了 {2} 次，每次结果都一样，已停止。可以告诉模型换个做法，或者让它继续。',
+    '「{0}」（{1}）重複了 {2} 次，每次結果都一樣，已停止。可以告訴模型換個做法，或者讓它繼續。',
+    'Stopped: “{0}” ({1}) was repeated {2} times with the same result each time. You can tell the model to try something else, or let it go on.'
+  ],
+  [
+    '“{0}”重复了 {1} 次，每次结果都一样，已停止。可以告诉模型换个做法，或者让它继续。',
+    '「{0}」重複了 {1} 次，每次結果都一樣，已停止。可以告訴模型換個做法，或者讓它繼續。',
+    'Stopped: “{0}” was repeated {1} times with the same result each time. You can tell the model to try something else, or let it go on.'
+  ],
+  ['最后的错误：{0}', '最後的錯誤：{0}', 'Last error: {0}'],
   ["Stopped after {0} steps without finishing.", "執行了 {0} 個步驟仍未完成，已停止。", "Stopped after {0} steps without finishing."],
   ["The model declined this request.", "模型拒絕了這項請求。", "The model declined this request."],
   ["The model declined this request ({0}).", "模型拒絕了這項請求（{0}）。", "The model declined this request ({0})."],
   ["The conversation no longer fits in the model's context window.", "這段對話已超出模型的上下文視窗。", "The conversation no longer fits in the model's context window."],
   ["The model ran out of output space in the middle of a tool call, so the call was not run.", "模型在產生工具呼叫的途中用盡了輸出空間，因此沒有執行該呼叫。", "The model ran out of output space in the middle of a tool call, so the call was not run."],
   ["The model ran out of output space before it finished.", "模型尚未答完就已用盡輸出空間。", "The model ran out of output space before it finished."],
+  ["模型搜索网页太久，回答还没有写完，先停在这里。发送“继续”，它会接着写。", "模型搜尋網頁太久，回答還沒有寫完，先停在這裡。傳送「繼續」，它會接著寫。", "The model searched the web for too long, so the reply stops here, unfinished. Send \"continue\" and the model will go on with it."],
   ["The service declined this request ({0}).", "服務拒絕了這項請求（{0}）。", "The service declined this request ({0})."],
   ["The service ended the reply early ({0}).", "服務提前結束了回覆（{0}）。", "The service ended the reply early ({0})."],
   ["The service ended the reply early ({0}: {1}).", "服務提前結束了回覆（{0}：{1}）。", "The service ended the reply early ({0}: {1})."],

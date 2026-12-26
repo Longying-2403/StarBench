@@ -4,6 +4,8 @@
 // `deepseek_web_search`, xAI's Responses API with `web_search`, and Claude's `web_search_20250305`
 // and `web_fetch_20250910`. OpenAI's Responses API documents the same items as xAI's.
 
+import { citedPage, citing } from '../../shared/cited.ts'
+import type { Cited, CitedPage } from '../../shared/cited.ts'
 import type { ChatMessage, WebActivity } from '../../shared/types.ts'
 import type { AssistantMessage } from './types.ts'
 
@@ -49,6 +51,8 @@ export class WebLog {
   constructor(message: AssistantMessage, tell?: (activity: WebActivity) => void) {
     this.message = message
     this.tell = tell
+    // A reply that goes on after the service paused it keeps the searches it had.
+    for (const activity of message.web ?? []) this.byId.set(activity.id, activity)
   }
 
   /**
@@ -168,8 +172,53 @@ export function claudeResult(block: unknown): WebActivity | null {
   return known({ id, kind: block.type === 'web_fetch_tool_result' ? 'open' : 'search', status: 'failed', error: code ?? 'unknown_error' })
 }
 
-/** The blocks of Claude's own search: left out of a reply that goes back to a request without the search tools. */
-export const CLAUDE_SEARCH_BLOCKS: ReadonlySet<string> = new Set(['server_tool_use', 'web_search_tool_result', 'web_fetch_tool_result'])
+/**
+ * The page of Claude's search that a citation in its reply names. Null for a citation of anything
+ * else: a passage of a document, for one, which says nothing of where the document came from.
+ */
+export function claudeCitation(citation: unknown): CitedPage | null {
+  return isBag(citation) && citation.type === 'web_search_result_location' ? citedPage(citation.url, citation.title) : null
+}
+
+/**
+ * Collects what a reply of Claude's cites, kept on the message (`cited`) and told on as it grows.
+ * Claude writes the words that rest on a page as a block of text of their own, and names the page
+ * for the block, before its words or after them: the number goes to the end of the block.
+ */
+export class CitedLog {
+  /** The blocks of text being written, by their index: where in the reply each begins, and the pages named for it so far. */
+  private readonly writing = new Map<number, { from: number; pages: CitedPage[] }>()
+  private readonly message: AssistantMessage
+  private readonly tell?: (cited: Cited) => void
+
+  constructor(message: AssistantMessage, tell?: (cited: Cited) => void) {
+    this.message = message
+    this.tell = tell
+  }
+
+  /** A block of text begins; the service may name pages for it right there. */
+  begin(block: number, citations: unknown): void {
+    this.writing.set(block, { from: this.message.content.length, pages: [] })
+    for (const citation of Array.isArray(citations) ? citations : []) this.name(block, citation)
+  }
+
+  name(block: number, citation: unknown): void {
+    const page = claudeCitation(citation)
+    if (page) this.writing.get(block)?.pages.push(page)
+  }
+
+  /** A block is written, or, with none named, the reply was cut off: what was being written then rests on what was named for it. */
+  end(block?: number): void {
+    for (const [index, { from, pages }] of this.writing) {
+      if (block !== undefined && index !== block) continue
+      this.writing.delete(index)
+      const cited = citing(this.message.cited, this.message.content, from, pages)
+      if (!cited || cited === this.message.cited) continue
+      this.message.cited = cited
+      this.tell?.(cited)
+    }
+  }
+}
 
 // Gemini's own search (`googleSearch`) and page reading (`urlContext`), on its own API
 // (gemini.ts). The shapes are those of Google's documentation of generateContent, read on

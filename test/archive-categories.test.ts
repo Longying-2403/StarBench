@@ -21,7 +21,7 @@ const base = tempFolderSync('starbench-cat-')
 let userData = base
 Object.assign(globalThis, { archiveCategoriesTest: () => userData })
 const electron = `
-export const app = { getPath: () => globalThis.archiveCategoriesTest() }
+export const app = { getPath: () => globalThis.archiveCategoriesTest(), getPreferredSystemLanguages: () => ['zh-Hans-CN'] }
 export const safeStorage = {
   isAsyncEncryptionAvailable: async () => true,
   encryptStringAsync: async (text) => Buffer.from(text),

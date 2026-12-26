@@ -2,6 +2,7 @@
 // feed the results back, repeat until it answers without tool calls.
 // Nothing in this file depends on Electron.
 
+import type { Written } from '../shared/changed-lines.ts'
 import { COMPACTION_DEFAULTS, compactFrom } from '../shared/compaction.ts'
 import type { CompactionSettings } from '../shared/compaction.ts'
 import { LOOK_NOT_DONE, looksFirst } from '../shared/connector-writes.ts'
@@ -12,21 +13,22 @@ import type { PermissionMode, Ruling } from '../shared/permissions.ts'
 import type { AgentEvent, CompactionMark, CompactionReport, CustomPrompt, PermissionDecision, SessionMove, StoredMessage, ToolCall } from '../shared/types.ts'
 import { isLocalAddress } from '../shared/types.ts'
 import { ui } from '../shared/ui-text.ts'
-import { STEP_SHARE, TARGET_SHARE, carriedTokens, compact, fitTokens, saysTooLong, sendable, storedWeight, windowSaid } from './compaction.ts'
+import { KEPT_PICTURES, STEP_SHARE, TARGET_SHARE, carriedTokens, compact, dropThinkingOnDocuments, fitTokens, leavePictures, saysTooLong, sendable, storedWeight, windowSaid } from './compaction.ts'
 import { forInterface, InterfaceError } from './interface-language.ts'
 import { languageOf } from './language.ts'
 import { movedSummaryNote, withMoveNotes } from './moves.ts'
 import { plainMessages, plainReply, plainWeight } from './plain.ts'
-import { DocumentsRefused, ImagesRefused, carriesDocuments, pdfWithheld } from './providers/attachments.ts'
+import { DocumentsRefused, ImagesRefused, RequestTooLarge, carriesDocuments, pdfWithheld } from './providers/attachments.ts'
 import { SEARCH_TOOLS_OF_DEEPSEEK, addsSearchTools } from './providers/chat.ts'
 import { adapterFor } from './providers/index.ts'
 import type { Connection, ModelReply, ModelRequest, ProviderAdapter } from './providers/index.ts'
 import { NoReply, ProviderFailure, ServiceError, ToolsRefused } from './providers/types.ts'
+import { Repeats, TOLD_FROM, repeatedNote, stuckText, withNote } from './repeats.ts'
 import { targetOf } from './sampling.ts'
 import type { SamplingRegistry } from './sampling.ts'
 import { WRITE_NOT_ALLOWED } from './tools.ts'
 import type { CallContext, ToolRegistry } from './tools.ts'
-import { expected, fitParts, fitTo, halves, partsTotal, sentTokens } from '../shared/stats.ts'
+import { estimateTokens, expected, fitParts, fitTo, halves, partsTotal, sentTokens } from '../shared/stats.ts'
 import type { CompactionDone, ContextParts, Fit, StepMeasure } from '../shared/stats.ts'
 import { whole, wholeText } from '../shared/well-formed.ts'
 import { meterStep, weigh } from './meter.ts'
@@ -193,9 +195,9 @@ export interface TurnOptions {
    * cost: each request as its reply ends, and the time each tool took to run. With it, every
    * request is measured and the service is asked what the reply cost. `compacted` is told when
    * the conversation was compacted: what the next request is expected to weigh, and what the
-   * summary cost.
+   * summary cost. `wrote` is told of each file the app's own tools wrote.
    */
-  stats?: { step(measure: StepMeasure): void; tool(ms: number): void; compacted?(done: CompactionDone): void }
+  stats?: { step(measure: StepMeasure): void; tool(ms: number): void; compacted?(done: CompactionDone): void; wrote?(write: Written): void }
   /**
    * With it, the conversation is kept within the model's context: tool results are cut to fit
    * as they come, and the conversation is compacted when it has grown to the line drawn here, or
@@ -354,9 +356,11 @@ export function builtinPrompt(): string {
 /** Result texts the UI recognises to label a call as cancelled or refused. */
 const CANCELLED = 'Cancelled by user'
 const DENIED = 'The user denied this tool call.'
+/** The results of calls that were not run. The page knows them by being exactly this, so nothing is added to them. */
+const NOT_RUN: ReadonlySet<string> = new Set([CANCELLED, DENIED, VIEW_ONLY_RESULT])
 
-/** Produces the result of one tool call. Always resolves: every call needs a result, or the next request is rejected. */
-async function runToolCall(call: ToolCall, opts: TurnOptions, resultTokens: number | undefined, writes: { asked: number }): Promise<string> {
+/** Produces the result of one tool call. Always resolves: every call needs a result, or the next request is rejected. `nowSays` is told what the file says that the call wrote. */
+async function runToolCall(call: ToolCall, opts: TurnOptions, resultTokens: number | undefined, writes: { asked: number }, nowSays: (text: string) => void): Promise<string> {
   // Nor is anything begun, or asked about, once the app is about to quit.
   if (opts.signal.aborted || opts.quitting?.()) return CANCELLED
   // What the conversation is set to says whether the call is run, asked about, or not run at all.
@@ -420,8 +424,9 @@ async function runToolCall(call: ToolCall, opts: TurnOptions, resultTokens: numb
   const started = performance.now()
   let waitingForConfirmation = 0
   try {
-    const context: CallContext = { ...folder, signal: opts.signal, ...(allowedWrite ? { allowedWrite } : {}), ...(allowedWrite && shown ? { shown } : {}) }
+    const context: CallContext = { ...folder, signal: opts.signal, ...(opts.stats?.wrote ? { wrote: opts.stats.wrote } : {}), ...(allowedWrite ? { allowedWrite } : {}), ...(allowedWrite && shown ? { shown } : {}) }
     if (call.name === 'read_file' && resultTokens !== undefined) context.resultTokens = resultTokens
+    if (call.name === 'write_file' || call.name === 'edit_file') context.nowSays = nowSays
     // What read_file says of a file that is no text suggests a command only where one can run.
     if (call.name === 'read_file') context.commandsRun = rulingFor(opts.permissionMode?.() ?? DEFAULT_PERMISSION_MODE, 'other') !== 'refuse'
     if (call.name === 'remember' || call.name === 'forget') {
@@ -573,10 +578,25 @@ interface Talk {
    * turn, and by the person cutting this one request short (`TurnOptions.asking`).
    */
   asking?: AbortSignal
+  /**
+   * While a request is tried with fewer pictures than the conversation has (`tryFewer`): the
+   * messages as they go then, which are copies, and what makes the conversation itself like that.
+   * It is called at the first sign that the service took the request. Until then nothing is
+   * changed, saved or shown, so that no picture is given up for a request that failed all the same.
+   */
+  trying?: { messages: StoredMessage[]; taken(): void }
+  /** What the turn has asked for and been told, for noticing a model that goes round (repeats.ts). */
+  repeats?: Repeats
 }
 
-function historyOf(talk: Talk): StoredMessage[] {
+/** The part of the conversation that is available to this model, as it is kept. */
+function keptOf(talk: Talk): StoredMessage[] {
   return talk.contextStart ? talk.opts.messages.slice(talk.contextStart) : talk.opts.messages
+}
+
+/** The same as requests are made from it: as it is kept, or as it is being tried. */
+function historyOf(talk: Talk): StoredMessage[] {
+  return talk.trying?.messages ?? keptOf(talk)
 }
 
 function talkOf(opts: TurnOptions, start: number): Talk {
@@ -651,6 +671,11 @@ function requestOf(talk: Talk): ModelRequest {
   const kept = sendable(plain ? context : withMoveNotes(context, opts.moves))
   // Asked for once: the instructions say whether tools of connected services are among them.
   const tools = plain ? [] : opts.tools.specs()
+  /** Tells the page of something of the reply. The first of it says that the service took the request. */
+  const tell = (event: AgentEvent): void => {
+    talk.trying?.taken()
+    opts.emit(event)
+  }
   return {
     connection,
     // In a plain chat the person's own instructions, as they wrote them, or none.
@@ -672,10 +697,11 @@ function requestOf(talk: Talk): ModelRequest {
     sampling: samplingOf(opts, connection),
     ...(opts.conversation ? { conversation: opts.conversation } : {}),
     signal: talk.asking ?? opts.signal,
-    onText: (text) => opts.emit({ type: 'text_delta', text }),
-    onReasoning: (text) => opts.emit({ type: 'reasoning_delta', text }),
-    onRewrite: (shown) => opts.emit({ type: 'assistant_rewrite', ...shown }),
-    onWebActivity: (activity) => opts.emit({ type: 'web_activity', activity }),
+    onText: (text) => tell({ type: 'text_delta', text }),
+    onReasoning: (text) => tell({ type: 'reasoning_delta', text }),
+    onRewrite: (shown) => tell({ type: 'assistant_rewrite', ...shown }),
+    onWebActivity: (activity) => tell({ type: 'web_activity', activity }),
+    onCited: (cited) => tell({ type: 'cited', cited }),
     onFastRefused: () => {
       // Not asked again for the rest of the turn: it would be refused at every step.
       talk.connection = { ...talk.connection, fast: false }
@@ -756,9 +782,89 @@ function weigher(talk: Talk, parts: ContextParts, weight: { tokens: number; scal
 
 /**
  * Why room is made: the conversation has grown `full` to the line drawn for it, the person
- * `asked` for it, or the service `refused` a request as too long.
+ * `asked` for it, or the service `refused` a request as too long, or as too `large` in bytes
+ * with no picture in it that could be left out. The last says nothing of how many tokens the
+ * model takes, or of how the app's guesses compare with what the service counts.
  */
-type Why = 'full' | 'asked' | 'refused'
+type Why = 'full' | 'asked' | 'refused' | 'large'
+
+/**
+ * What follows once room was made in the conversation (`mark` says how): the numbers of the
+ * conversation are brought up to date, it is saved, and the page is told. `cost` is what the
+ * request for a summary took, where one was made; `follows` says that a request comes at once.
+ */
+function roomMade(talk: Talk, mark: CompactionMark, follows: boolean, cost?: StepMeasure): void {
+  const { opts } = talk
+  // The answers of this turn that are not sent any more: the model may well ask for those again.
+  talk.repeats?.keepSent(new Set(sendable(keptOf(talk))))
+  // The next request is not the last one grown: what it weighs says nothing of what was added since.
+  if (talk.fit?.last) {
+    const { last: _gone, ...kept } = talk.fit
+    talk.fit = kept
+  }
+  // What the next request is expected to weigh, part by part. The parts are text; what the mark
+  // says beyond their sum is the thinking kept with the replies that are still sent, and goes to the messages.
+  const left = fitParts(weigh(requestOf(talk), hintsOf(talk)), talk.fit)
+  const beyond = mark.after - partsTotal(left)
+  if (beyond > 0) left.messages = (left.messages ?? 0) + beyond
+  opts.stats?.compacted?.({
+    parts: left,
+    provider: talk.connection.provider,
+    model: talk.connection.model,
+    ...(talk.fit ? { fit: talk.fit } : {}),
+    ...(cost ? { cost } : {}),
+    ...(mark.pictures ? { pictures: true } : {})
+  })
+  talk.uncounted = follows ? mark : undefined
+  // After the numbers were brought up to date: they are saved with the conversation.
+  opts.checkpoint()
+  // All of it, and not what changed: the page rebuilds what it shows, with the mark in its place.
+  opts.emit({ type: 'compacted', messages: opts.messages.map(forPage) })
+}
+
+/** A message of its own as far as `leavePictures` changes one; the pictures themselves are not copied. */
+function copyOf(message: StoredMessage): StoredMessage {
+  if (message.role === 'user' && message.attachments) return { ...message, attachments: message.attachments.map((file) => ({ ...file })) }
+  if (message.role === 'assistant' && message.origin) return { ...message, origin: { ...message.origin } }
+  return message
+}
+
+/**
+ * Has the next request made with the older pictures of the conversation left out, but for `share`
+ * of them (`leavePictures` in compaction.ts). Once the service has taken it, the same is done to
+ * the conversation, and the page and its numbers are told (`Talk.trying`). Returns how many are left out.
+ */
+function tryFewer(talk: Talk, share: number): number {
+  const weighed = (): ContextParts => weigh(requestOf(talk), hintsOf(talk))
+  const parts = weighed()
+  const { tokens, scale } = expected(parts, talk.fit)
+  const at = Date.now()
+  const kept = keptOf(talk)
+  const messages = kept.map(copyOf)
+  const pictures = leavePictures(messages, share, at)
+  const taken = (): void => {
+    talk.trying = undefined
+    // The model turned out to take no pictures at all: it is told of every one of them now, and none is given up.
+    if (talk.connection.noImages) return
+    leavePictures(kept, share, at)
+    // Above the message that is being answered, where nothing of an answer is there yet: sent
+    // again, it finds the mark still there, and nothing is turned down for its size once more.
+    const { messages: stored } = talk.opts
+    stored.splice(stored.at(-1)?.role === 'user' ? stored.length - 1 : stored.length, 0, mark)
+    roomMade(talk, mark, true)
+  }
+  talk.trying = { messages, taken }
+  const mark: CompactionMark = {
+    role: 'compaction',
+    at,
+    before: tokens,
+    after: Math.max(0, tokens - Math.round(scale * (partsTotal(parts) - partsTotal(weighed())))),
+    ...(talk.window !== undefined ? { window: talk.window } : {}),
+    rough: true,
+    pictures
+  }
+  return pictures
+}
 
 /**
  * Compacts the conversation where that is called for (compaction.ts), and tells the page and the
@@ -783,7 +889,7 @@ async function makeRoom(talk: Talk, why: Why, refusal?: unknown): Promise<Compac
     limit = Math.floor(Math.min(from === undefined ? Infinity : from * TARGET_SHARE, weight.tokens * 0.8))
   } else {
     // The service counts more than was guessed here: the guess is brought up to what it must be at the least.
-    if (talk.window !== undefined && weight.tokens > 0 && weight.tokens < talk.window) {
+    if (why === 'refused' && talk.window !== undefined && weight.tokens > 0 && weight.tokens < talk.window) {
       const more = Math.min(4, (talk.window * 1.05) / weight.tokens)
       talk.fit = { base: (talk.fit?.base ?? 1) * more, said: (talk.fit?.said ?? 1) * more }
       weight = expected(parts, talk.fit)
@@ -845,29 +951,8 @@ async function makeRoom(talk: Talk, why: Why, refusal?: unknown): Promise<Compac
   if (result.mark) {
     // The slice shares its message objects (including cleared results). Only the mark is new.
     if (talk.contextStart) opts.messages.splice(talk.contextStart + history.indexOf(result.mark), 0, result.mark)
-    // The next request is not the last one grown: what it weighs says nothing of what was added since.
-    if (talk.fit?.last) {
-      const { last: _gone, ...kept } = talk.fit
-      talk.fit = kept
-    }
-    // What the next request is expected to weigh, part by part. The parts are text; what the mark
-    // says beyond their sum is the thinking kept with the replies that are still sent, and goes to the messages.
-    const left = fitParts(weigh(requestOf(talk), hintsOf(talk)), talk.fit)
-    const beyond = result.mark.after - partsTotal(left)
-    if (beyond > 0) left.messages = (left.messages ?? 0) + beyond
-    opts.stats?.compacted?.({
-      parts: left,
-      provider: talk.connection.provider,
-      model: talk.connection.model,
-      ...(talk.fit ? { fit: talk.fit } : {}),
-      ...(cost ? { cost } : {})
-    })
     // A request follows at once, unless the person asked for this between two turns.
-    talk.uncounted = why === 'asked' ? undefined : result.mark
-    // After the numbers were brought up to date: they are saved with the conversation.
-    opts.checkpoint()
-    // All of it, and not what changed: the page rebuilds what it shows, with the mark in its place.
-    opts.emit({ type: 'compacted', messages: opts.messages.map(forPage) })
+    roomMade(talk, result.mark, why !== 'asked', cost)
   }
   // Said after the page was told of what was done, so that it stands below it. A person who asked is answered instead.
   if (result.problem) talk.summaryFailed = true
@@ -970,6 +1055,7 @@ export async function runTurn(asked: TurnOptions): Promise<void> {
    * and the person is told why, with the service's own words for looking it up.
    */
   const dropDocuments = (detail: string): void => {
+    for (const messages of [keptOf(talk), historyOf(talk)]) dropThinkingOnDocuments(messages, talk.connection)
     talk.connection = { ...talk.connection, noDocuments: true }
     opts.emit({
       type: 'notice',
@@ -1041,23 +1127,36 @@ export async function runTurn(asked: TurnOptions): Promise<void> {
         throw err
       })
     if (watch) opts.trace?.record(watch.done(reply))
+    // Taken as well where nothing of the reply was shown, as with a call alone; not where a stop ended it before anything came.
+    if (!(talk.asking ?? opts.signal).aborted) talk.trying?.taken()
     const settled = talk.uncounted
     talk.uncounted = undefined
     if (meter) {
+      const asItCame = opts.plain !== true && reply.message.origin?.replay !== undefined
       // With a guess at what the reply weighs once it is part of the conversation: the next request carries it.
-      const measure: StepMeasure = { ...meter.done(), reply: storedWeight(reply.message) }
+      const { carried, held, ...measured } = meter.done(asItCame && Boolean(reply.message.web?.length))
+      const measure: StepMeasure = { ...measured, reply: storedWeight(reply.message) }
+      // A service may tell what the context held in the end, and not what the request weighed when
+      // it was made: that is taken to be what it was expected to, and the rest came with the reply.
+      let came = carried
+      if (held !== undefined) {
+        measure.sent = Math.min(held, expected(measure.parts, talk.fit).tokens)
+        measure.expected = true
+        came = held - measure.sent
+      }
       // And with how much of what the service counted for the reply comes back with it, where
-      // that is not all of it: thinking that stays behind fills no later request.
-      const counted = measure.usage?.output
+      // that is not all of it: thinking that stays behind fills no later request. What the service
+      // found on the web comes back only with a reply that goes back as it came.
+      const counted = (asItCame ? came : undefined) ?? measure.usage?.output
       const output = counted === undefined ? undefined : carriedTokens(reply.message, counted)
-      if (output !== undefined && output < counted!) measure.carried = output
+      if (output !== undefined && output !== measure.usage?.output) measure.carried = output
       opts.stats?.step(measure)
-      const sent = sentTokens(measure.usage)
+      const sent = measure.sent ?? sentTokens(measure.usage)
       // Kept with the reply: it is what the reply may take of the context when it is sent back (see `weigher`).
       if (reply.message.origin && output !== undefined) reply.message.origin.tokens = output
       // What the service counted of this request says how far the guesses are off, for the next one.
-      talk.fit = fitTo(talk.fit, { sent, output }, measure.parts, measure.reply, measure.fresh)
-      if (settled && sent !== undefined) {
+      talk.fit = fitTo(talk.fit, { ...measure, sent, output }, measure.parts, measure.reply, measure.fresh)
+      if (settled && sent !== undefined && !measure.expected) {
         settled.after = sent
         delete settled.rough
         opts.emit({ type: 'compaction_counted', at: settled.at, after: sent })
@@ -1065,6 +1164,37 @@ export async function runTurn(asked: TurnOptions): Promise<void> {
     }
     return reply
   }
+
+  /**
+   * A request that was more than the service takes in one piece, too large in bytes or with too many
+   * pictures in it (`RequestTooLarge`). As a rule that comes of the pictures, which every request of
+   * the conversation brings again: it is made once more with the older half of them left out, and
+   * where that is still too much, with fewer (`KEPT_PICTURES`), at last with those of the person's
+   * last message alone. Any other error, and one that is left after that, goes on to the caller, with
+   * the conversation as it was. So does one that says the conversation is too long for the model,
+   * whatever its status: a compaction is what helps there.
+   */
+  const withFewerPictures = async (refused: unknown): Promise<ModelReply> => {
+    let err = refused
+    let left = 0
+    for (const share of KEPT_PICTURES) {
+      if (opts.signal.aborted || !(err instanceof RequestTooLarge) || !err.pictures || saysTooLong(err)) break
+      try {
+        const pictures = tryFewer(talk, share)
+        // As many as before is the same request again.
+        if (pictures <= left) continue
+        left = pictures
+        return await exchange()
+      } catch (again) {
+        err = again
+      } finally {
+        talk.trying = undefined
+      }
+    }
+    throw err
+  }
+  /** Makes the request of a step: as the conversation stands, and with fewer pictures where the service takes no more of them. */
+  const send = (): Promise<ModelReply> => exchange().catch(withFewerPictures)
 
   /**
    * A request still too long for the model after the conversation was compacted, or one that could
@@ -1075,11 +1205,12 @@ export async function runTurn(asked: TurnOptions): Promise<void> {
   const tooLongWithDocuments = (err: unknown): Promise<ModelReply> => {
     if (opts.signal.aborted || !saysTooLong(err) || talk.connection.noDocuments || !carriesDocuments(requestOf(talk))) throw err
     dropDocuments(err instanceof Error ? err.message : String(err))
-    return exchange()
+    return send()
   }
 
   // How many questions about a write through a connector this turn has asked: each is told its number (`runToolCall`).
   const writes = { asked: 0 }
+  const repeats = (talk.repeats = new Repeats())
   try {
     for (let step = 0; step < MAX_STEPS; step++) {
       // Before the request: the conversation is compacted once it has grown to the line drawn for it.
@@ -1112,23 +1243,27 @@ export async function runTurn(asked: TurnOptions): Promise<void> {
       offer()
       let reply: ModelReply
       try {
-        reply = await exchange().catch(async (err: unknown) => {
+        reply = await send().catch(async (err: unknown) => {
           // The service says the conversation is too long. Compacted, it is sent once more; and where
           // that cannot be done, or it is still too long, once more with its PDFs told of by where
           // they lie, since one PDF can be more than a model takes (`tooLongWithDocuments`).
-          if (opts.signal.aborted || !saysTooLong(err)) throw err
+          // Too large in bytes without a picture in it, that is the words, which a summary makes
+          // fewer. With one it is the pictures of the last message, which a summary leaves as they are.
+          const tooLong = saysTooLong(err)
+          const tooLarge = err instanceof RequestTooLarge && !err.pictures
+          if (opts.signal.aborted || !(tooLong || tooLarge)) throw err
           withdraw()
-          const room = await makeRoom(talk, 'refused', err)
+          const room = await makeRoom(talk, tooLong ? 'refused' : 'large', err)
           offer()
           if (!room.done) return tooLongWithDocuments(err)
-          return exchange().catch(tooLongWithDocuments)
+          return send().catch(tooLongWithDocuments)
         })
         // The same, found out while the reply was being written: what came of it is dropped, and the page shows the conversation anew.
         if (reply.tooLong && !opts.signal.aborted) {
           withdraw()
           const room = await makeRoom(talk, 'refused')
           offer()
-          if (room.done) reply = await exchange()
+          if (room.done) reply = await send()
         }
       } finally {
         // Over, however it ended: there is nothing to cut short until the next request.
@@ -1176,6 +1311,7 @@ export async function runTurn(asked: TurnOptions): Promise<void> {
         if (!said) return
         opts.emit({ type: 'interjected', message: said })
         tellLongPdfs(said)
+        repeats.clear()
         opts.checkpoint()
         // A stop that came while the words were taken up: they stand in the conversation, and the
         // model is asked nothing more. No room is made for a request that is not to come.
@@ -1189,10 +1325,19 @@ export async function runTurn(asked: TurnOptions): Promise<void> {
       const each = resultBudget(talk, assistant.tool_calls.length)
       for (const call of assistant.tool_calls) {
         opts.emit({ type: 'tool_start', call })
-        const result = await runToolCall(call, opts, each, writes)
-        const output = each === undefined ? result : fitTokens(result, each)
-        stored.push({ role: 'tool', tool_call_id: call.id, content: output })
-        opts.emit({ type: 'tool_result', id: call.id, output })
+        let now: string | undefined
+        const result = await runToolCall(call, opts, each, writes, (text) => (now = text))
+        const answer = { role: 'tool' as const, tool_call_id: call.id, content: result }
+        // What was asked and answered before in this turn says so, for the model to do something else. Gone by is the
+        // answer as the tool gave it: how much of it fits is not the same at every step.
+        const { times, anew } = repeats.add(step, call, result, answer, now)
+        // Not the answer to a write through a connector: the card of the next one goes by its very words (`unknownBefore`).
+        const note = times >= TOLD_FROM && !NOT_RUN.has(result) && !opts.tools.writesOf?.(call.name) ? repeatedNote(call, result, times, anew) : undefined
+        // The note takes its room from the answer, which was given before (RESULT_MIN leaves enough for both).
+        if (each !== undefined) answer.content = fitTokens(result, note ? each - estimateTokens(note) : each)
+        if (note) answer.content = withNote(answer.content, note)
+        stored.push(answer)
+        opts.emit({ type: 'tool_result', id: call.id, output: answer.content })
       }
       opts.checkpoint()
       // After a stop the model is asked nothing more, and neither once the app is about to quit:
@@ -1205,10 +1350,17 @@ export async function runTurn(asked: TurnOptions): Promise<void> {
       if (said) {
         opts.emit({ type: 'interjected', message: said })
         tellLongPdfs(said)
+        repeats.clear()
         opts.checkpoint()
       }
       // A stop, or the app about to quit, that came while they were taken up: as after the step itself.
       if (opts.signal.aborted || opts.quitting?.()) return
+      // The model goes round and was told so more than once: it is asked nothing more until the person has said how to go on.
+      const stuck = repeats.stuck()
+      if (stuck) {
+        opts.emit({ type: 'error', message: forInterface(() => stuckText(stuck)) })
+        return
+      }
     }
     opts.emit({ type: 'error', message: forInterface(() => ui('Stopped after {0} steps without finishing.', MAX_STEPS)) })
   } catch (err) {

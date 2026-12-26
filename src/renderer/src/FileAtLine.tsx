@@ -11,7 +11,7 @@ import { hiddenInAnswer } from '../../shared/hidden-chars.ts'
 import { ui } from '../../shared/ui-text.ts'
 
 /** The text with each character that would not show in a frame of its own, the character kept (`.hidden-char` in styles.css). */
-function marked(text: string): ReactNode[] {
+export function marked(text: string): ReactNode[] {
   const out: ReactNode[] = []
   let from = 0
   for (const { at, char, label } of hiddenInAnswer(text)) {

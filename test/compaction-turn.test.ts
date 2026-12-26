@@ -129,7 +129,8 @@ test('a small model receives complete file lines and the next offset on its very
 })
 
 test('tool results are cut to fit the context as they come, and the old ones are cleared in one go when it fills up', async () => {
-  const model = await fakeModel([[call('c1', 'big')], [call('c2', 'big')], [call('c3', 'big')], [call('c4', 'big')], [chunk({ content: 'done' })]])
+  // Another one each time: the same one over and over is told so in its answer (repeats.ts).
+  const model = await fakeModel([[call('c1', 'big', { nth: 1 })], [call('c2', 'big', { nth: 2 })], [call('c3', 'big', { nth: 3 })], [call('c4', 'big', { nth: 4 })], [chunk({ content: 'done' })]])
   const messages: StoredMessage[] = [{ role: 'user', content: 'go' }]
   const events: AgentEvent[] = []
   await runTurn(await options(model.baseURL, messages, events))

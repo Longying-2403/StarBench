@@ -704,7 +704,7 @@ function GeneralTab({ settings, onChanged }: { settings: Settings; onChanged: (s
       <label className="setting-row" htmlFor={ids.stats}>
         <span className="setting-words">
           <span className="setting-name">{ui('统计用量和上下文')}</span>
-          <FoldHint shown={ui('在输入框下方显示请求次数、耗时、token 用量和上下文占用。')} more={ui('统计随对话保存，也会按天汇总到「用量」页。')} />
+          <FoldHint shown={ui('在输入框下方显示请求次数、耗时、token 用量、上下文占用和改动的行数。')} more={ui('统计随对话保存，也会按天汇总到「用量」页。改动的内容也存在对话里，包括被盖掉的旧内容：关掉统计、修改或重新发送消息时仍会留着，删掉对话才没有。')} />
         </span>
         <input id={ids.stats} type="checkbox" role="switch" className="switch" checked={settings.stats} onChange={(e) => count(e.target.checked)} />
       </label>

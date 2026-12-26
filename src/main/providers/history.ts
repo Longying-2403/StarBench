@@ -1,6 +1,6 @@
 // Reading the stored conversation, shared by every provider's request builder.
 
-import { fileBlock, fileNote, goneImageNote, imageNote, pdfNote } from '../../shared/attachments.ts'
+import { fileBlock, fileNote, goneImageNote, imageNote, leftImageNote, pdfNote } from '../../shared/attachments.ts'
 import { pdfWithheld } from './attachments.ts'
 import type { PdfReach } from './attachments.ts'
 import { VIEW_ONLY_RESULT } from '../../shared/permissions.ts'
@@ -47,6 +47,7 @@ export function searchNote(activity: WebActivity): string {
   // read is not here, and the note says so (tried with Claude, 2026-11-23).
   if (activity.kind === 'open') {
     const page = noteUrl(activity.url ?? '')
+    if (activity.status === 'running') return `[Earlier you began to read ${page ? `the page ${page}` : 'a page'}; nothing of it had come when this message ended.]`
     return activity.status === 'failed'
       ? `[Earlier you tried to read the page ${page}, and it failed.]`
       : `[Earlier you read the page ${page}; its content is not repeated here.]`
@@ -54,6 +55,8 @@ export function searchNote(activity: WebActivity): string {
   const asked = (activity.queries ?? []).map((q) => `"${noteText(q, NOTE_TITLE_MAX)}"`).join(', ')
   const what = `Earlier you searched the web${asked ? ` for ${asked}` : ''}`
   if (activity.status === 'failed') return `[${what}, and the search failed.]`
+  // The reply was cut off, or its results came with the next one, which tells of them then.
+  if (activity.status === 'running') return `[${what}; no results had come when this message ended.]`
   const found = (activity.sources ?? [])
     .slice(0, NOTE_SOURCES)
     .map((s) => {
@@ -95,11 +98,13 @@ export function userText(message: Extract<ChatMessage, { role: 'user' }>, connec
         ? [fileNote(file)]
         : file.kind === 'pdf'
           ? pdfTold(file)
-          : file.data === ''
-            ? [goneImageNote(file)]
-            : connection?.noImages
-              ? [imageNote(file)]
-              : []
+          : file.left !== undefined
+            ? [leftImageNote(file)]
+            : file.data === ''
+              ? [goneImageNote(file)]
+              : connection?.noImages
+                ? [imageNote(file)]
+                : []
   )
   if (files.length === 0) return typed
   return typed ? `${files.join('\n\n')}\n\n${typed}` : files.join('\n\n')

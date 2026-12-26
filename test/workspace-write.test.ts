@@ -60,6 +60,29 @@ test('new files in a linked folder use the checked location, and an intervening 
   assert.deepEqual(await fs.readdir(store.folder), [])
 })
 
+test('a write hands back what it wrote over, as it was at that moment', async t => {
+  const { file, folder, store } = await fixture(t)
+  const over = async (name: string, text: string, most?: number, first = async (): Promise<void> => {}): Promise<string | null | undefined> => {
+    let checks = 0
+    const bytes = await store.write(name, text, async () => {
+      if (++checks === 1) await first()
+      return name
+    }, undefined, most)
+    assert.equal(await fs.readFile(name, 'utf8'), text)
+    return bytes && bytes.toString('utf8')
+  }
+  assert.equal(await over(file, 'second', 100), 'old contents')
+  // Changed after whoever writes had looked at it, and before it is written over: what is gone is what was there last.
+  assert.equal(await over(file, 'third', 100, async () => fs.writeFile(file, 'by somebody else')), 'by somebody else')
+  // Nothing of a file that was not there, and nothing where it was not asked for, or is more than was asked for.
+  assert.equal(await over(path.join(folder, 'new.txt'), 'new', 100), null)
+  assert.equal(await over(file, 'fourth'), undefined)
+  assert.equal(await over(file, 'fifth', 5), undefined)
+  assert.equal(await over(file, '', 5), 'fifth')
+  assert.equal(await over(file, 'x', 0), '')
+  assert.deepEqual(await fs.readdir(store.folder), [])
+})
+
 test('read-only and exclusively held files keep their contents', { skip: process.platform !== 'win32' }, async t => {
   const { file, call } = await fixture(t)
   await fs.chmod(file, 0o444)

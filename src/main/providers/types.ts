@@ -1,5 +1,6 @@
 // What the agent loop needs from a model service, whatever format the service speaks.
 
+import type { Cited } from '../../shared/cited.ts'
 import type { ChatMessage, CustomPrompt, ErrorHint, ModelChoice, ModelInfo, ProviderKind, ReasoningEffort, WebActivity } from '../../shared/types.ts'
 import { ui } from '../../shared/ui-text.ts'
 import type { UiKey } from '../../shared/ui-text.ts'
@@ -165,6 +166,8 @@ export interface ModelRequest {
    * and again as more of it is known, under the same id. The reply's `web` holds the last word on each.
    */
   onWebActivity?(activity: WebActivity): void
+  /** Called when the reply has named another page as its source, with all it names by now. The reply's `cited` holds the same. */
+  onCited?(cited: Cited): void
   /**
    * Called when the service turned down the faster answers `connection.fast` asked for (not
    * every model or account has them) and the request went out again without.

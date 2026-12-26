@@ -424,7 +424,14 @@ test('the real Anthropic API gets the newer request fields, and only the models 
     onReasoning: () => {}
   })
   const opus = anthropicParams(request('claude-opus-5-5', 'max'), null)
-  assert.deepEqual([opus.fallbacks, opus.betas], ['default', ['server-side-fallback-2026-07-01', 'thinking-binding-controls-2026-08-01']])
+  // Where one of these declines a request, the service may have another model answer it.
+  for (const model of ['claude-fable-5-2', 'claude-fable-5-1', 'claude-opus-5-6', 'claude-opus-5-5', 'claude-opus-5', 'claude-sonnet-5-6', 'claude-sonnet-5-5']) {
+    const { fallbacks, betas } = anthropicParams(request(model), null)
+    assert.deepEqual([fallbacks, betas], ['default', ['server-side-fallback-2026-07-01', 'thinking-binding-controls-2026-08-01']], model)
+    // A gateway may know neither.
+    const elsewhere = anthropicParams({ ...request(model), connection: connection('anthropic', 'https://gateway.example', { model }) }, null)
+    assert.deepEqual([elsewhere.fallbacks, elsewhere.betas], [undefined, undefined], model)
+  }
   // A thinking block whose conversation changed since is left out instead of failing the request.
   assert.deepEqual(opus.thinking, { type: 'adaptive', display: 'summarized', block_binding: { prefix_mismatch_behavior: 'drop_block' } })
   assert.deepEqual(opus.output_config, { effort: 'max' })
@@ -460,14 +467,15 @@ test('a conversation written by one provider can be continued by another', () =>
       role: 'assistant',
       content: 'Done.',
       reasoning_content: 'claude thinking',
-      origin: { provider: 'claude', kind: 'anthropic', model: 'claude-opus-5-5', replay: [{ type: 'thinking', thinking: 'claude thinking', signature: 'S' }, { type: 'fallback', from: {}, to: {} }, { type: 'text', text: 'Done.' }] }
+      origin: { provider: 'claude', kind: 'anthropic', model: 'claude-opus-5-5', replay: [{ type: 'thinking', thinking: 'of the one before', signature: 'S0' }, { type: 'fallback', from: {}, to: {} }, { type: 'thinking', thinking: 'claude thinking', signature: 'S' }, { type: 'text', text: 'Done.' }] }
     },
     { role: 'user', content: 'and now?' }
   ]
   const base = { messages, system: 's', tools: [], signal: new AbortController().signal, onText: () => {}, onReasoning: () => {} }
 
   // Claude: the other service's call is rebuilt (ids made acceptable, results grouped and failures
-  // marked); its own message is replayed, without the hand-over marker this model does not use.
+  // marked); its own message is replayed, without the hand-over marker this model does not use, and
+  // without what the model before it had thought: next to each other, the two would be refused.
   const claude = anthropicParams({ ...base, connection: connection('anthropic', 'https://api.anthropic.com', { provider: 'claude', model: 'claude-haiku-5-5' }) }, null)
   assert.deepEqual(claude.messages, [
     { role: 'user', content: 'go' },

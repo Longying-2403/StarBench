@@ -12,7 +12,7 @@ import OpenAI from 'openai'
 import { compactConversation, runTurn } from '../src/main/agent.ts'
 import type { TurnOptions } from '../src/main/agent.ts'
 import { installInterfaceLanguage, setInterfaceLanguage } from '../src/main/interface-language.ts'
-import { DocumentsRefused, ImagesRefused } from '../src/main/providers/attachments.ts'
+import { DocumentsRefused, ImagesRefused, RequestTooLarge } from '../src/main/providers/attachments.ts'
 import { GeminiError } from '../src/main/providers/gemini.ts'
 import { adapterFor } from '../src/main/providers/index.ts'
 import type { Connection, ModelRequest } from '../src/main/providers/index.ts'
@@ -645,7 +645,8 @@ test('what a service said is told without the key in notices too, and what is do
   for (const [kind, message, refused, more] of [
     ['openai-chat', 'no tools: tools are not supported', ToolsRefused, { tools: [{ name: 'look', description: '', parameters: {} }] }],
     ['anthropic', 'image is not supported', ImagesRefused, withFile(image)],
-    ['gemini', 'Unsupported MIME type: application/pdf', DocumentsRefused, withFile(pdf)]
+    ['gemini', 'Unsupported MIME type: application/pdf', DocumentsRefused, withFile(pdf)],
+    ...(['openai-chat', 'openai-responses', 'anthropic', 'gemini'] as const).map((kind) => [kind, 'Request exceeds the maximum size', RequestTooLarge, withFile(image)])
   ] as [ProviderKind, string, typeof ToolsRefused, Partial<ModelRequest>][]) {
     const model = await service((res) => refuse(res, 400, refusalOf(kind, `${message} (${KEY})`)))
     await assert.rejects(adapterFor(kind).complete({ ...requestTo(connectionTo(kind, model.baseURL, { pdfs: true })), ...more }), (err) => err instanceof refused && !holds(err, KEY))

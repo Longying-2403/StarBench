@@ -18,7 +18,7 @@ import { ui } from '../../shared/ui-text.ts'
 import type { UiKey } from '../../shared/ui-text.ts'
 import { forInterface, forModel, InterfaceError } from '../interface-language.ts'
 import { fetchModelInfo, fetchPlanModelInfo, listModels, listPlanModels } from '../models.ts'
-import { DocumentsRefused, ImagesRefused, carriesDocuments, carriesImages, imageUrl, pdfUrl, refusesDocuments, refusesImages, userDocuments, userImages } from './attachments.ts'
+import { DocumentsRefused, ImagesRefused, RequestTooLarge, carriesDocuments, carriesImages, imageUrl, pdfUrl, refusesDocuments, refusesImages, saysTooLarge, userDocuments, userImages } from './attachments.ts'
 import { refusesEffort } from './effort.ts'
 import { newReply, replayOf, userText, withSearchNote, withToolResults } from './history.ts'
 import { openaiClient } from './sdk-clients.ts'
@@ -322,6 +322,8 @@ async function run(request: ModelRequest, withSummary: boolean, levelRefused?: s
     }
     // The PDFs were what the service turned down: the caller can send the message again with those told of by where they lie.
     if (!streamed && carriesDocuments(request) && refusesDocuments(err)) throw new DocumentsRefused((err as Error).message)
+    // The request was more than the service takes at once. The caller knows whether less can go.
+    if (!streamed && saysTooLarge(err)) throw new RequestTooLarge(err, request)
     // The pictures were what the service turned down: the caller can send the message again with those told in words.
     if (!streamed && carriesImages(request) && refusesImages(err)) throw new ImagesRefused((err as Error).message)
     if (connection.plan && err instanceof OpenAI.APIError && !(err.status !== undefined && err.status >= 300 && err.status < 400)) {

@@ -30,12 +30,12 @@ import type {
   WaitingMessage,
   WorkspaceRemoval
 } from '../../shared/types.ts'
-import { DEFAULT_UI_LANGUAGE } from '../../shared/ui-language.ts'
 import { selectUiLanguage, ui } from '../../shared/ui-text.ts'
 import { AnswerText, problemWith } from './AnswerText.tsx'
 import { AttachmentRow } from './Attachments.tsx'
 import { AttachmentViewer } from './AttachmentViewer.tsx'
 import { backWhy } from './box-back.ts'
+import { CitedList } from './Cited.tsx'
 import { Composer } from './Composer.tsx'
 import type { Returned } from './Composer.tsx'
 import { FolderMenu } from './FolderMenu.tsx'
@@ -48,6 +48,7 @@ import type { Item } from './items.ts'
 import { leftGoes, saidTogether } from '../../shared/interject.ts'
 import { LongMessage } from './LongMessage.tsx'
 import { AskAgain, EditMessage, ReplyActions, SentActions } from './MessageActions.tsx'
+import { ChangesPage } from './ChangesPage.tsx'
 import { ChatTitle } from './ChatTitle.tsx'
 import { MEMORY_DENIED_LABEL, MEMORY_TOOL_LABELS, MemoryNotice, MemorySensitiveBar, isSensitiveMemoryCall, memoryCallSummary } from './MemoryNotice.tsx'
 import { MemoryPage } from './MemoryPage.tsx'
@@ -390,12 +391,14 @@ function SearchSuggestions({ html, faded }: { html: string; faded: boolean }) {
 /**
  * A web search or page read that the model's service did by itself. Nothing ran on this
  * computer and nothing was asked: it says what the service told, and links the pages it found.
+ * Its turn over (not `live`), one that never came to its end was cut off.
  */
-function WebCard({ item, faded, workspace }: { item: Extract<Item, { kind: 'web' }>; faded: boolean; workspace: string }) {
+function WebCard({ item, live, faded, workspace }: { item: Extract<Item, { kind: 'web' }>; live: boolean; faded: boolean; workspace: string }) {
   const { activity } = item
   const reading = activity.kind === 'open'
   const sources = activity.sources ?? []
-  const status = activity.status === 'running' ? (reading ? ui('读取中…') : ui('搜索中…')) : activity.status === 'failed' ? ui('失败') : ui('完成')
+  const underWay = reading ? ui('读取中…') : ui('搜索中…')
+  const status = activity.status === 'running' ? (live ? underWay : ui('已中断')) : activity.status === 'failed' ? ui('失败') : ui('完成')
   const summary = reading ? (activity.url ?? activity.queries?.join(' · ') ?? '') : (activity.queries?.join(' · ') ?? '')
   return (
     <>
@@ -436,22 +439,29 @@ function WebCard({ item, faded, workspace }: { item: Extract<Item, { kind: 'web'
 const inShares = (mark: CompactionMark): boolean => mark.window !== undefined && mark.before / mark.window >= 0.1
 
 /**
- * A place where the conversation was compacted: a line across it that says what was done and
- * what it saved. Where a summary was put in the place of what stands above, the summary can be read.
+ * A place where the conversation was compacted, or older pictures of it left out of what is sent:
+ * a line across it that says what was done, and what a compaction saved. Where a summary was put
+ * in the place of what stands above, the summary can be read.
  */
 function MarkLine({ mark, workspace, faded }: { mark: CompactionMark; workspace: string; faded: boolean }) {
   const [open, setOpen] = useState(false)
   const { summary } = mark
-  const what = summary ? ui('以上 {0} 条消息已压缩为摘要', summary.covers) : ui('已清理 {0} 个较早的工具结果', mark.cleared ?? 0)
+  const what = summary
+    ? ui('以上 {0} 条消息已压缩为摘要', summary.covers)
+    : mark.pictures
+      ? ui('图片太多，较早的 {0} 张不再发给模型', mark.pictures)
+      : ui('已清理 {0} 个较早的工具结果', mark.cleared ?? 0)
   const full = (tokens: number): string => (inShares(mark) && mark.window ? formatShare(Math.min(1, tokens / mark.window)) : formatTokens(tokens))
-  // What is left is the app's guess until the service has counted it.
-  const saved = `${full(mark.before)} → ${mark.rough ? ui('约 ') : ''}${full(mark.after)}${inShares(mark) ? '' : ui(' token')}`
+  // What is left is the app's guess until the service has counted it. Pictures are left out for what
+  // one request may carry, not for room in the context, and what they weighed there is a poor guess: no numbers.
+  const saved = mark.pictures ? undefined : `${full(mark.before)} → ${mark.rough ? ui('约 ') : ''}${full(mark.after)}${inShares(mark) ? '' : ui(' token')}`
   return (
     <div className={`compact${faded ? ' faded' : ''}`}>
-      <div className="compact-line" role="separator" aria-label={ui('{0}，上下文占用 {1}', what, saved)}>
+      <div className="compact-line" role="separator" aria-label={saved ? ui('{0}，上下文占用 {1}', what, saved) : what}>
         <span className="compact-text">
+          {what}
           {/* The numbers stay together where the line has to break. */}
-          {what} · <span className="compact-saved">{saved}</span>
+          {saved && <> · <span className="compact-saved">{saved}</span></>}
         </span>
         {summary && (
           <button type="button" className="status-link" aria-expanded={open} onClick={() => setOpen((now) => !now)}>
@@ -704,12 +714,14 @@ function Transcript({
       return (
         <div className={`msg msg-assistant${pale}`}>
           {item.reasoning && <Reasoning item={item} />}
-          {item.text && <AnswerText text={item.text} workspace={workspace} />}
+          {item.text && <AnswerText text={item.text} workspace={workspace} cited={item.cited} />}
+          {/* Once it is written: under words that still come it would move with every line. */}
+          {item.cited && !item.open && <CitedList cited={item.cited} />}
         </div>
       )
     }
     if (item.kind === 'tool') return <ToolCard item={item} faded={faded} />
-    if (item.kind === 'web') return <WebCard item={item} faded={faded} workspace={workspace} />
+    if (item.kind === 'web') return <WebCard item={item} live={running && turnOf[index] === turns} faded={faded} workspace={workspace} />
     // What a plugin wrote (GitHub issue #3): under its name and the plugin's, never in the person's place.
     if (item.kind === 'plugin') {
       return (
@@ -898,7 +910,7 @@ function PromptButton({ settings, onOpen }: { settings: Settings | null; onOpen:
 
 export function App() {
   const [settings, setSettings] = useState<Settings | null>(null)
-  const uiLanguage = settings?.uiLanguage ?? DEFAULT_UI_LANGUAGE
+  const uiLanguage = settings?.uiLanguage ?? api.openedIn
   useUiLanguage()
   useLayoutEffect(() => {
     selectUiLanguage(uiLanguage)
@@ -911,8 +923,10 @@ export function App() {
   const [modelInfo, setModelInfo] = useState<ModelInfo | null>(null)
   /** Counts saves made on the settings page. */
   const [saves, setSaves] = useState(0)
-  /** What the main part of the window shows: the conversation, or a page lying over it: the plugins, the settings, or the memory. */
-  const [page, setPage] = useState<'chat' | 'plugins' | 'settings' | 'memory'>('chat')
+  /** What the main part of the window shows: the conversation, or a page lying over it: the plugins, the settings, the memory, or what the conversation has changed. */
+  const [page, setPage] = useState<'chat' | 'plugins' | 'settings' | 'memory' | 'changes'>('chat')
+  /** The file whose lines were asked for, on the page of the changes. */
+  const [changesFocus, setChangesFocus] = useState<string | null>(null)
   /** The note the memory's page shows first: the one a notice above the message box was about. */
   const [memoryFocus, setMemoryFocus] = useState<{ id: string; scope: MemoryScope; workspace?: string } | null>(null)
   /** The person's own prompt for the provider in use is being edited. */
@@ -991,7 +1005,7 @@ export function App() {
   const drafts = useRef(0)
   /** Which view is on show: that of the session on the page, or of the chat that has no id yet. */
   const pageKey = sessionId ?? draft
-  const { items, running, compacting, betweenTurns, stats, waiting, canSayNow, saidLater, left } = views[pageKey] ?? EMPTY_VIEW
+  const { items, running, compacting, betweenTurns, stats, changes, waiting, canSayNow, saidLater, left } = views[pageKey] ?? EMPTY_VIEW
   /** Both again for what runs later than this drawing of the page: an answer of the main process, an event. */
   const pageKeyRef = useRef(pageKey)
   pageKeyRef.current = pageKey
@@ -1175,7 +1189,7 @@ export function App() {
           api.loadSession(id).then(
             (session) => {
               if (!session || sessionRef.current !== id || viewsRef.current[id]?.running) return
-              dispatchViews({ type: 'opened', id, items: itemsFromSession(session), stats: session.stats ?? null, running: false })
+              dispatchViews({ type: 'opened', id, items: itemsFromSession(session), stats: session.stats ?? null, changes: session.changes, running: false })
             },
             // It shows as it was followed, then.
             () => {}
@@ -1336,7 +1350,7 @@ export function App() {
     if (held && !held.partial && (held.running || held.unseen)) dispatchViews({ type: 'seen', key: id })
     else {
       const atWork = held?.running ?? sessions.find((s) => s.id === id)?.running === true
-      dispatchViews({ type: 'opened', id, items: itemsFromSession(session), stats: session.stats ?? null, running: atWork })
+      dispatchViews({ type: 'opened', id, items: itemsFromSession(session), stats: session.stats ?? null, changes: session.changes, running: atWork })
       // What the person sent into it meanwhile and still waits (插话) is in no file: the main process
       // says, and whether another model was picked for it than the one at work.
       if (atWork) {
@@ -1837,7 +1851,7 @@ export function App() {
    */
   const showAsKept = async (id: string, working = false): Promise<void> => {
     const kept = await api.loadSession(id).catch(() => null)
-    if (kept) dispatchViews({ type: 'opened', id, items: itemsFromSession(kept), stats: kept.stats ?? null, running: working })
+    if (kept) dispatchViews({ type: 'opened', id, items: itemsFromSession(kept), stats: kept.stats ?? null, changes: kept.changes, running: working })
   }
 
   /**
@@ -2264,8 +2278,8 @@ export function App() {
         uiLanguage={uiLanguage}
         names={settings?.workspaceNames}
         listed={settings?.listedWorkspaces}
-        // While another page lies over the conversation, the list points at none of them.
-        activeId={page === 'chat' ? sessionId : null}
+        // While another page lies over the conversation, the list points at none of them. The page of what it has changed is its own.
+        activeId={page === 'chat' || page === 'changes' ? sessionId : null}
         // The conversations the page knows to be at work: its own at once, and those it has heard of. Of the rest the list says so.
         workingIds={workingIds(views)}
         // Those in which a turn ended while another conversation was on show.
@@ -2504,12 +2518,18 @@ export function App() {
               <div className="dock-row">
                 <StatusRow
                   stats={stats}
+                  changes={changes}
+                  workspace={workspace}
                   modelInfo={modelInfo}
                   local={Boolean(active && isLocalAddress(active.baseURL))}
                   compaction={settings.compaction}
                   busy={running}
                   onSetWindow={setContextWindow}
                   onCompact={() => void compactNow()}
+                  onOpenChanges={(file) => {
+                    setChangesFocus(file)
+                    setPage('changes')
+                  }}
                   onOpenMemory={() => {
                     setMemoryFocus(null)
                     setPage('memory')
@@ -2549,6 +2569,11 @@ export function App() {
               }}
               onWelcome={() => setWelcome(true)}
             />
+          </section>
+        )}
+        {page === 'changes' && (
+          <section className="page" aria-labelledby="changes-title">
+            <ChangesPage changes={changes} workspace={workspace} focus={changesFocus} uiLanguage={uiLanguage} onBack={() => setPage('chat')} />
           </section>
         )}
         {page === 'memory' && (

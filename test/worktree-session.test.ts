@@ -22,7 +22,7 @@ import { groupByWorkspace } from '../src/shared/folders.ts'
 import { ToastStore } from '../src/shared/toasts.ts'
 import { rulingFor } from '../src/shared/permissions.ts'
 import type { PermissionMode } from '../src/shared/permissions.ts'
-import type { AgentEvent, SessionSummary } from '../src/shared/types.ts'
+import type { AgentEvent, SessionSummary, StoredMessage } from '../src/shared/types.ts'
 import { MERGES_KEPT, MERGE_FILES_KEPT, mergeRecord, notAllowedText, readMerges, readWorktree } from '../src/shared/worktree.ts'
 import type { ChangedFile, ClashHistory, GoneFolder, MergeOutcome, Merged, RemoveOutcome, ResolveOutcome, Unchecked, UndoOutcome, UpdateOutcome, WorktreeInfo, WorktreeState } from '../src/shared/worktree.ts'
 
@@ -203,6 +203,19 @@ test('a turn that ended in an error keeps saying so when the conversation is ope
   assert.deepEqual(shown(live), ['user:first', 'error:400 "Bad Request"', 'user:second'])
   const compacted = itemsReducer(live, { type: 'event', event: { type: 'compacted', messages: [{ role: 'user', content: 'first' }, { role: 'compaction', at: 1, before: 9, after: 3 }, { role: 'user', content: 'second' }] } })
   assert.deepEqual(shown(compacted), ['user:first', 'mark', 'error:400 "Bad Request"', 'user:second'])
+
+  // A line drawn since, as when older pictures were left out for the next message, stands below the error: it says nothing
+  // of the turn before. One drawn in the turn that then failed stands above it. So it is on the page that watched, too.
+  const drawn = (at: number): StoredMessage[] => [{ role: 'user', content: 'first' }, { role: 'compaction', at, before: 9, after: 3, pictures: 2 }, { role: 'user', content: 'second' }]
+  const failed = [failureOf({ message: 'too large' }, 1, 1000)]
+  const watched = itemsReducer(itemsReducer([{ kind: 'user', text: 'first' }], { type: 'event', event: { type: 'error', message: 'too large', at: 1000 } }), { type: 'user', text: 'second' })
+  for (const [at, rows] of [[2000, ['error:too large', 'mark']], [500, ['mark', 'error:too large']]] as const) {
+    assert.deepEqual(shown(itemsFromSession({ messages: drawn(at), failures: failed })), ['user:first', ...rows, 'user:second'])
+    assert.deepEqual(shown(itemsReducer(watched, { type: 'event', event: { type: 'compacted', messages: drawn(at) } })), ['user:first', ...rows, 'user:second'])
+  }
+  // And a merge of the turn before, between the two.
+  const between = { ...mergeRecord(MERGED, 'm', 1500, 1) }
+  assert.deepEqual(shown(itemsFromSession({ messages: drawn(2000), failures: failed, merges: [between] })), ['user:first', 'error:too large', 'merge:m', 'mark', 'user:second'])
 })
 
 test('what is written down of a failed turn is the reason and where it is from, and it is read back only as it was written', () => {
@@ -252,17 +265,20 @@ test('the page follows a merge as it is told of it: made, taken back, and kept t
   assert.deepEqual(kinds(event(items, { type: 'merge_undone', id: 'never', at: 3000 })), kinds(items))
 
   // A compaction hands the page the messages anew; the merges are kept beside them and stay where they were.
-  const compacted = event(items, {
-    type: 'compacted',
-    messages: [
-      { role: 'user', content: 'one' },
-      { role: 'assistant', content: 'done' },
-      { role: 'compaction', at: 4000, before: 100, after: 10 },
-      { role: 'user', content: 'two' },
-      { role: 'assistant', content: 'merged it' }
-    ]
-  })
-  assert.deepEqual(kinds(compacted), ['user', 'assistant', 'mark', 'merge:a:undone', 'user', 'assistant', 'merge:b'])
+  // Its line stands below the merge of the turn before, which was made earlier, and above one made since.
+  const compactedAt = (at: number): Item[] =>
+    event(items, {
+      type: 'compacted',
+      messages: [
+        { role: 'user', content: 'one' },
+        { role: 'assistant', content: 'done' },
+        { role: 'compaction', at, before: 100, after: 10 },
+        { role: 'user', content: 'two' },
+        { role: 'assistant', content: 'merged it' }
+      ]
+    })
+  assert.deepEqual(kinds(compactedAt(4000)), ['user', 'assistant', 'merge:a:undone', 'mark', 'user', 'assistant', 'merge:b'])
+  assert.deepEqual(kinds(compactedAt(900)), ['user', 'assistant', 'mark', 'merge:a:undone', 'user', 'assistant', 'merge:b'])
 })
 
 test('a notice in the corner can offer something to do about what it says', () => {

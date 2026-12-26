@@ -39,3 +39,12 @@ test('a page read is named by its address alone, escaped as an address is', () =
   )
   assert.equal(searchNote({ id: 'u2', kind: 'open', status: 'failed', url: 'https://x' }), '[Earlier you tried to read the page https://x, and it failed.]')
 })
+
+test('a search or a page read that never came to its end is told of as that', () => {
+  const search = { id: 's', kind: 'search', status: 'running' } as const
+  assert.equal(searchNote({ ...search, queries: ['x'] }), '[Earlier you searched the web for "x"; no results had come when this message ended.]')
+  assert.equal(searchNote(search), '[Earlier you searched the web; no results had come when this message ended.]')
+  const page = { id: 'p', kind: 'open', status: 'running' } as const
+  assert.equal(searchNote({ ...page, url: 'https://a.example/b c' }), '[Earlier you began to read the page https://a.example/b%20c; nothing of it had come when this message ended.]')
+  assert.equal(searchNote(page), '[Earlier you began to read a page; nothing of it had come when this message ended.]')
+})

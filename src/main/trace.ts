@@ -21,8 +21,13 @@ export interface WireProbe {
    * request may be sent again another way.
    */
   sent(body: unknown, headers?: Readonly<Record<string, string>>): void
-  /** What the service says the reply cost, in its own shape. */
-  usage(usage: unknown): void
+  /**
+   * What the service says the reply cost, in its own shape. Where the service read the
+   * conversation several times on the way to the reply, that is the sum of it, and `rounds` is
+   * what each time cost, as far as the adapter knows (`roundsOf` in shared/stats.ts): it is for
+   * the app's own count, and not among what the service said.
+   */
+  usage(usage: unknown, rounds?: readonly unknown[]): void
   /** Why the service says the reply ended, in its own word. */
   finished(reason: string): void
   /**
