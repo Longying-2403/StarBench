@@ -397,6 +397,13 @@ export const settings = [
     'After the first turn, StarBench sends one extra request to the current model to generate a title from your first message and the start of the reply.'
   ],
   ['手动改过的标题会保留。', '手動改過的標題會保留。', 'Titles you edit are kept.'],
+  ['压缩模式', '壓縮模式', 'Compaction mode'],
+  ['沿用启动设置', '沿用啟動設定', 'Use launch settings'],
+  ['决策保真', '決策保真', 'Preserve decisions'],
+  ['传统压缩', '傳統壓縮', 'Classic compaction'],
+  ['无效的压缩模式。', '無效的壓縮模式。', 'Invalid compaction mode.'],
+  ['决策保真会在摘要中保留决策来源和适用条件。选择传统压缩可停用增强功能。', '決策保真會在摘要中保留決策來源和適用條件。選擇傳統壓縮可停用增強功能。', 'Preserve decisions keeps sources and conditions in summaries. Choose Classic compaction to disable enhancements.'],
+  ['适用于随后开始的对话轮次和手动压缩，不会重写已有摘要。沿用启动设置时，默认使用传统压缩，环境变量可覆盖。', '適用於隨後開始的對話輪次和手動壓縮，不會重寫已有摘要。沿用啟動設定時，預設使用傳統壓縮，環境變數可覆寫。', 'Applies to subsequent turns and manual compactions. Existing summaries stay unchanged. Launch settings use classic compaction unless overridden by the environment.'],
   ['自动压缩上下文', '自動壓縮上下文', 'Automatically compact context'],
   [
     '上下文快满时，先清理发给模型的旧工具结果，必要时再把较早的对话压成摘要。',

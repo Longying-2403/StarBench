@@ -54,3 +54,34 @@ export function compactFrom(settings: CompactionSettings, window: number | undef
   if (byShare === undefined) return cap
   return cap === undefined ? byShare : Math.min(byShare, cap)
 }
+
+export interface ContextLimits {
+  input?: number
+  reserve?: number
+  tier?: number
+  buffer?: number
+}
+
+/** Explicit limits belong to one endpoint and model. An unknown tier never consumes space. */
+export function contextBudget(settings: CompactionSettings, window?: number, limits: ContextLimits = {}) {
+  const positive = (n?: number): n is number => n !== undefined && Number.isSafeInteger(n) && n > 0
+  const reserve = positive(limits.reserve) ? limits.reserve : 0
+  const hard = Math.min(positive(limits.input) ? limits.input : Infinity, positive(window) ? Math.max(0, window - reserve) : Infinity)
+  const buffer = limits.buffer ?? 10000
+  const validTier = positive(limits.tier) && Number.isSafeInteger(buffer) && buffer >= 0 && buffer < limits.tier
+  const candidates: [string, number][] = [
+    ['window', positive(window) ? Math.floor(window * settings.share) : Infinity],
+    ['cap', settings.cap ?? Infinity],
+    ['tier', validTier ? limits.tier! - buffer : Infinity],
+    ['hard', hard]
+  ]
+  const [reason, value] = candidates.reduce((a, b) => (a[1] <= b[1] ? a : b))
+  const threshold = settings.auto && Number.isFinite(value) ? value : undefined
+  return {
+    threshold,
+    target: threshold === undefined ? undefined : Math.floor(threshold * 0.75),
+    hard: Number.isFinite(hard) ? hard : undefined,
+    reason: threshold === undefined ? undefined : reason,
+    invalidTier: limits.tier !== undefined && !validTier
+  }
+}

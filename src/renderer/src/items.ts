@@ -23,7 +23,7 @@ export type Item =
    * `cleared`: the result is no longer sent to the model, to make room in its context. It is still shown.
    * `at` is when the model had finished the reply the call was made in: a reply that is calls and no words leaves no other trace of it.
    */
-  | { kind: 'tool'; call: ToolCall; output?: string; cleared?: boolean; at?: number }
+  | { kind: 'tool'; call: ToolCall; output?: string; cleared?: boolean; at?: number; viewV1?: import('../../shared/tool-view.ts').ToolView }
   /** A web search or page read that the model's service did by itself, with its own search tool. */
   | { kind: 'web'; activity: WebActivity }
   /** `hint` marks errors that are shown with a way out instead of as plain text; `provider` is whose request it was, for those. */
@@ -112,7 +112,7 @@ export function itemsFromMessages(messages: readonly StoredMessage[]): Item[] {
     } else {
       const index = items.findLastIndex((i) => i.kind === 'tool' && i.call.id === message.tool_call_id)
       const item = items[index]
-      if (item?.kind === 'tool') items[index] = { ...item, output: message.content, ...(message.cleared !== undefined ? { cleared: true } : {}) }
+      if (item?.kind === 'tool') items[index] = { ...item, output: message.content, ...(message.viewV1 ? {viewV1:message.viewV1}:{}), ...(message.cleared !== undefined ? { cleared: true } : {}) }
     }
   }
   return items
@@ -322,7 +322,7 @@ export function itemsReducer(items: Item[], action: ItemsAction): Item[] {
     case 'tool_start':
       return [...items, { kind: 'tool', call: event.call, ...timed(action.at) }]
     case 'tool_result':
-      return items.map((i) => (i.kind === 'tool' && i.call.id === event.id ? { ...i, output: event.output } : i))
+      return items.map((i) => (i.kind === 'tool' && i.call.id === event.id ? { ...i, output: event.output, ...(event.viewV1 ? {viewV1:event.viewV1}:{}) } : i))
     case 'web_activity': {
       const item: Item = { kind: 'web', activity: event.activity }
       // Told again as it goes on, in this step or a later one of the turn: the row it has already is brought up to date.

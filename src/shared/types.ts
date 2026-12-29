@@ -3,7 +3,7 @@
 import type { Attachment, AttachmentsRead } from './attachments.ts'
 import type { Changes } from './changed-lines.ts'
 import type { Cited } from './cited.ts'
-import type { CompactionChange, CompactionSettings } from './compaction.ts'
+import type { CompressionChange, CompressionPreferences } from './compression-profile.ts'
 import type { WriteMark } from './connector-writes.ts'
 import type { ConnectorId, ConnectorsState } from './connectors.ts'
 import type { TurnFailure } from './failures.ts'
@@ -160,6 +160,7 @@ export type ChatMessage =
         kind: ProviderKind
         model: string
         replay?: unknown
+        omitThinking?: boolean
         /**
          * What the service counted for writing this reply, thinking among it, where it said. A
          * service may keep the thinking with the reply and count it again every time the reply
@@ -179,6 +180,8 @@ export type ChatMessage =
        * every time. `content` stays as it was, for the person to read.
        */
       cleared?: string
+      repeatNote?: string
+      viewV1?: import('./tool-view.ts').ToolView
     }
 
 /**
@@ -187,6 +190,8 @@ export type ChatMessage =
  * among the messages where that was done, is shown there as a line, and is never sent itself.
  */
 export interface CompactionMark {
+  trigger?: 'auto' | 'manual' | 'retry'
+  aboveTarget?: boolean
   role: 'compaction'
   /** When it was done, in milliseconds since 1970. */
   at: number
@@ -206,6 +211,13 @@ export interface CompactionMark {
   pictures?: number
   /** Present when everything before the mark is no longer sent, and this is sent in its place. */
   summary?: {
+    card?: import('./tool-view.ts').StateCard
+    memorySources?: import('./tool-view.ts').MemorySources
+    /** Source pointers only. Previous decision text stays in the original history. */
+    scopedDecisions?: boolean
+    actionView?: 'mark' | 'only' | 'route' | 'split' | 'lean'
+    currentSources?: { topic: string; at: {source:number;line:number}; previous?: {source:number;line:number} }[]
+    decisionHistory?: import('./decision-history.ts').DecisionHistory
     /** What the model wrote of the conversation up to here. Shown to the person. */
     text: string
     /**
@@ -625,7 +637,7 @@ export interface Settings {
   /** Whether the app keeps count of what conversations cost: requests, time, tokens, and how full the context is. */
   stats: boolean
   /** Whether, and from where on, a conversation is compacted as it fills the model's context. */
-  compaction: CompactionSettings
+  compaction: CompressionPreferences
   /**
    * The names the person gave workspaces, by the key of the folder (`folderKey` in
    * shared/folders.ts). A workspace that is not in here goes by the name of its folder.
@@ -1054,7 +1066,7 @@ export type AgentEvent =
   /** The model finished one assistant message (text and/or tool calls). */
   | { type: 'assistant_done' }
   | { type: 'tool_start'; call: ToolCall }
-  | { type: 'tool_result'; id: string; output: string }
+  | { type: 'tool_result'; id: string; output: string; viewV1?: import('./tool-view.ts').ToolView }
   /** The service searched the web, or read a page, with its own search tool. Told again under the same id as it goes on. */
   | { type: 'web_activity'; activity: WebActivity }
   /** What the message being written cites by now, all of it: told again whenever it names another source. */
@@ -1263,7 +1275,7 @@ export interface HarnessApi {
   /** Has the Enter key in the message box send the message, or make a new line. */
   setEnterKey(key: EnterKey): Promise<Settings>
   /** Changes whether, and from where on, conversations are compacted by themselves. What is left out stays as it is. */
-  setCompaction(change: CompactionChange): Promise<Settings>
+  setCompaction(change: CompressionChange): Promise<Settings>
   /** The instructions the app itself gives every model, for showing them next to the person's own. */
   builtinPrompt(): Promise<string>
   /**
@@ -1486,6 +1498,7 @@ export interface HarnessApi {
    * worth compacting; `problem` says why no summary could be had.
    */
   compactSession(sessionId: string): Promise<CompactionReport>
+  resultPage(sessionId: string, id: string, offset: number, column: number): Promise<import('./tool-view.ts').ResultPage | null>
   stop(sessionId: string): Promise<void>
   /**
    * Sends a message into a conversation that is at work (插话): it waits there, and the model is

@@ -244,6 +244,40 @@ function toolStatus(output: string | undefined): { label: string; how: 'fine' | 
   return { label: ui('完成'), how: 'fine' }
 }
 
+function OriginalOutput({ view }: { view: import('../../shared/tool-view.ts').ToolView }) {
+  const [page, setPage] = useState<import('../../shared/tool-view.ts').ResultPage | null>()
+  const [busy, setBusy] = useState(false)
+  const load = async () => {
+    setBusy(true)
+    try {
+      setPage(await api.resultPage(view.sessionId, view.resultId, page?.next?.offset ?? 1, page?.next?.charOffset ?? 0))
+    } catch {
+      setPage(null)
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <>
+      <div className="hint">
+        {view.kind} · {view.bytes.toLocaleString()} B {!view.complete && ui('原文未完整保存')} {view.reason}
+      </div>
+      {view.digest && (!page || page.next) && (
+        <button type="button" className="status-link" disabled={busy} onClick={load}>
+          {page ? ui('继续查看原文') : ui('工具原文')}
+        </button>
+      )}
+      {page && (
+        <button type="button" disabled={busy} className="status-link" onClick={() => setPage(undefined)}>
+          {ui('收起原文')}
+        </button>
+      )}
+      {page === null && <div className="hint">{ui('无法读取已保存的原文')}</div>}
+      {page && <pre className="code">{page.text}</pre>}
+    </>
+  )
+}
+
 function ToolCard({ item, faded }: { item: Extract<Item, { kind: 'tool' }>; faded: boolean }) {
   const told = toolStatus(item.output)
   const { how } = told
@@ -269,7 +303,11 @@ function ToolCard({ item, faded }: { item: Extract<Item, { kind: 'tool' }>; fade
           <div className="arg-name">{ui('结果')}</div>
           {/* What came of a write through a connector can say back what a model wrote and what a
               server answered: shown with every character that would not show marked where it is. */}
-          <pre className="code">{isReservedToolName(item.call.name) ? <Shown text={item.output} /> : item.output}</pre>
+          {item.viewV1?.kind!=='summary' && <pre className="code">{isReservedToolName(item.call.name) ? <Shown text={item.output} /> : item.output}</pre>}
+          {item.viewV1 && <>
+            {item.viewV1.text!==item.output && <details open={item.viewV1.kind==='summary'}><summary>{ui('模型输入内容')}</summary><pre className="code">{item.viewV1.text}</pre></details>}
+            <OriginalOutput key={item.viewV1.resultId} view={item.viewV1}/>
+          </>}
           {item.cleared && <div className="hint">{ui('为了给上下文腾出空间，这个结果已经不再发给模型；模型需要时会重新读取或执行。')}</div>}
         </div>
       )}
@@ -446,6 +484,10 @@ const inShares = (mark: CompactionMark): boolean => mark.window !== undefined &&
 function MarkLine({ mark, workspace, faded }: { mark: CompactionMark; workspace: string; faded: boolean }) {
   const [open, setOpen] = useState(false)
   const { summary } = mark
+  const history = summary?.decisionHistory
+  const decisionStatus = (status?:string) => status==='withdrawn' ? ui('决定已撤销') :
+    status==='pending' ? ui('待确认') : status==='confirmed' ? ui('已确认') :
+    status==='historical' ? ui('历史版本') : ''
   const what = summary
     ? ui('以上 {0} 条消息已压缩为摘要', summary.covers)
     : mark.pictures
@@ -462,6 +504,8 @@ function MarkLine({ mark, workspace, faded }: { mark: CompactionMark; workspace:
           {what}
           {/* The numbers stay together where the line has to break. */}
           {saved && <> · <span className="compact-saved">{saved}</span></>}
+          {mark.trigger && ' · ' + ({ auto: ui('自动压缩触发'), manual: ui('手动压缩触发'), retry: ui('超长重试触发') })[mark.trigger]}
+          {mark.aboveTarget && ' · ' + ui('未达到压缩目标')}
         </span>
         {summary && (
           <button type="button" className="status-link" aria-expanded={open} onClick={() => setOpen((now) => !now)}>
@@ -471,7 +515,31 @@ function MarkLine({ mark, workspace, faded }: { mark: CompactionMark; workspace:
       </div>
       {summary && open && (
         <div className="compact-summary">
-          <AnswerText text={summary.text} workspace={workspace} />
+          {summary.card ? <pre className="code">{JSON.stringify(summary.card,null,2)}</pre> : <AnswerText text={summary.text} workspace={workspace} />}
+          {history && (
+            <details className="decision-history">
+              <summary>{ui('决策历史')} · {history.fields.length}</summary>
+              <p className="hint">{ui('未解析 {0} · 省略字段 {1} · 交接约 {2} token', history.unresolved, history.omittedFields, history.tokens)}</p>
+              {history.fields.map(field => (
+                <details key={field.key}>
+                  <summary>
+                    {field.key} = {field.versions.at(-1)?.value ?? (decisionStatus(field.versions.at(-1)?.status) || ui('未解析'))}
+                    {!field.sent && ' · '+ui('仅本机')}
+                    {!!field.omitted && ' · '+ui('省略 {0} 版', field.omitted)}
+                  </summary>
+                  {field.versions.map(v => (
+                    <pre key={v.version} className="code">
+                      {v.previous && 'v'+v.previous+' → '}v{v.version} = {v.value ?? ui('未解析')}
+                      {v.kind==='cancel' && ' · '+ui('已取消')}
+                      {v.status && ' · '+decisionStatus(v.status)}
+                      {v.from && ' · '+ui('引用 v{0}',v.from)}
+                      {' · m'+v.source+'.'+v.line+'\n'+v.quote}
+                    </pre>
+                  ))}
+                </details>
+              ))}
+            </details>
+          )}
           <p className="hint">
             {uiNodes('这是模型现在看到的摘要，代替上面的消息。{0}{1}{2}{3}{4}', summary.said > 0 && ui('摘要后面还附有你说过的 {0} 条原话', summary.said), summary.said > 0 && summary.files > 0 && ui('，以及'), summary.said === 0 && summary.files > 0 && ui('摘要后面还附有'), summary.files > 0 && ui('读过、改过的 {0} 个文件的清单', summary.files), (summary.said > 0 || summary.files > 0) && ui('。'))}
           </p>

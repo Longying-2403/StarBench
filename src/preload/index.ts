@@ -141,6 +141,7 @@ const api: HarnessApi = {
   },
   setPermissionMode: (sessionId, mode) => ipcRenderer.invoke('permission:setMode', sessionId, mode),
   compactSession: (sessionId) => ipcRenderer.invoke('sessions:compact', sessionId),
+  resultPage: (sessionId, result, offset, column) => ipcRenderer.invoke('sessions:resultPage',sessionId,result,offset,column),
   stop: (sessionId) => ipcRenderer.invoke('agent:stop', sessionId),
   interject: (sessionId, text, extras) => ipcRenderer.invoke('agent:interject', sessionId, text, extras),
   withdraw: (sessionId, id) => ipcRenderer.invoke('agent:withdraw', sessionId, id),

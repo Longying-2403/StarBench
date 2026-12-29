@@ -3,7 +3,14 @@
 // Nothing in this file depends on Electron.
 
 import type { Written } from '../shared/changed-lines.ts'
-import { COMPACTION_DEFAULTS, compactFrom } from '../shared/compaction.ts'
+import { COMPACTION_DEFAULTS, compactFrom, contextBudget } from '../shared/compaction.ts'
+import { continueResult, continueTool, makeView, searchTool } from './active-context.ts'
+import type { ActiveContext, Capture } from './active-context.ts'
+import { ContextCost } from './context-cost.ts'
+import { decisionView } from './decision-view.ts'
+import { focusQuestion } from './decision-focus.ts'
+import { forResult, loadOf } from './context-adaptive.ts'
+import { digest } from './result-store.ts'
 import type { CompactionSettings } from '../shared/compaction.ts'
 import { LOOK_NOT_DONE, looksFirst } from '../shared/connector-writes.ts'
 import type { MergeLook } from '../shared/connector-writes.ts'
@@ -13,7 +20,8 @@ import type { PermissionMode, Ruling } from '../shared/permissions.ts'
 import type { AgentEvent, CompactionMark, CompactionReport, CustomPrompt, PermissionDecision, SessionMove, StoredMessage, ToolCall } from '../shared/types.ts'
 import { isLocalAddress } from '../shared/types.ts'
 import { ui } from '../shared/ui-text.ts'
-import { KEPT_PICTURES, STEP_SHARE, TARGET_SHARE, carriedTokens, compact, dropThinkingOnDocuments, fitTokens, leavePictures, saysTooLong, sendable, storedWeight, windowSaid } from './compaction.ts'
+import { KEPT_PICTURES, STEP_SHARE, TARGET_SHARE, carriedTokens, dropThinkingOnDocuments, fitTokens, lastSummary, leavePictures, saysTooLong, sendable, storedWeight, windowSaid } from './compaction.ts'
+import { compactWithSchemaRetry } from './schema-retry.ts'
 import { forInterface, InterfaceError } from './interface-language.ts'
 import { languageOf } from './language.ts'
 import { movedSummaryNote, withMoveNotes } from './moves.ts'
@@ -22,8 +30,10 @@ import { DocumentsRefused, ImagesRefused, RequestTooLarge, carriesDocuments, pdf
 import { SEARCH_TOOLS_OF_DEEPSEEK, addsSearchTools } from './providers/chat.ts'
 import { adapterFor } from './providers/index.ts'
 import type { Connection, ModelReply, ModelRequest, ProviderAdapter } from './providers/index.ts'
-import { NoReply, ProviderFailure, ServiceError, ToolsRefused } from './providers/types.ts'
+import { NoReply, ProviderFailure, ServiceError, ToolsRefused, stopReason } from './providers/types.ts'
 import { Repeats, TOLD_FROM, repeatedNote, stuckText, withNote } from './repeats.ts'
+import { SummaryError, type SummaryFailure } from './summary-recovery.ts'
+import type { CapacityPlan, EvidenceMeter } from './summary-capacity.ts'
 import { targetOf } from './sampling.ts'
 import type { SamplingRegistry } from './sampling.ts'
 import { WRITE_NOT_ALLOWED } from './tools.ts'
@@ -46,6 +56,7 @@ const RESULT_MIN = 200
 
 /** What a turn is told about keeping the conversation within the model's context (compaction.ts). */
 export interface RoomOptions {
+  limits?: import('../shared/compaction.ts').ContextLimits
   /** How many tokens the context of the model holds, where that is known. */
   window?: number
   /** What the person set: whether the conversation is compacted unasked, and from where on. */
@@ -55,6 +66,7 @@ export interface RoomOptions {
 }
 
 export interface TurnOptions {
+  activeContext?: ActiveContext
   /** The provider and model this turn talks to. */
   connection: Connection
   workspace: string
@@ -197,7 +209,10 @@ export interface TurnOptions {
    * the conversation was compacted: what the next request is expected to weigh, and what the
    * summary cost. `wrote` is told of each file the app's own tools wrote.
    */
-  stats?: { step(measure: StepMeasure): void; tool(ms: number): void; compacted?(done: CompactionDone): void; wrote?(write: Written): void }
+  onSummaryFailure?(reason: SummaryFailure): void
+  onCapacityPlan?(plan: CapacityPlan): void
+  onEvidenceCost?: EvidenceMeter
+  stats?: { step(measure: StepMeasure): void; tool(ms: number): void; compacted?(done: CompactionDone): void; attempt?(cost: StepMeasure): void; wrote?(write: Written): void }
   /**
    * With it, the conversation is kept within the model's context: tool results are cut to fit
    * as they come, and the conversation is compacted when it has grown to the line drawn here, or
@@ -360,7 +375,7 @@ const DENIED = 'The user denied this tool call.'
 const NOT_RUN: ReadonlySet<string> = new Set([CANCELLED, DENIED, VIEW_ONLY_RESULT])
 
 /** Produces the result of one tool call. Always resolves: every call needs a result, or the next request is rejected. `nowSays` is told what the file says that the call wrote. */
-async function runToolCall(call: ToolCall, opts: TurnOptions, resultTokens: number | undefined, writes: { asked: number }, nowSays: (text: string) => void): Promise<string> {
+async function runToolCall(call: ToolCall, opts: TurnOptions, resultTokens: number | undefined, writes: { asked: number }, nowSays: (text: string) => void, capture?: CallContext['capture']): Promise<string> {
   // Nor is anything begun, or asked about, once the app is about to quit.
   if (opts.signal.aborted || opts.quitting?.()) return CANCELLED
   // What the conversation is set to says whether the call is run, asked about, or not run at all.
@@ -425,6 +440,7 @@ async function runToolCall(call: ToolCall, opts: TurnOptions, resultTokens: numb
   let waitingForConfirmation = 0
   try {
     const context: CallContext = { ...folder, signal: opts.signal, ...(opts.stats?.wrote ? { wrote: opts.stats.wrote } : {}), ...(allowedWrite ? { allowedWrite } : {}), ...(allowedWrite && shown ? { shown } : {}) }
+    if (capture) context.capture = capture
     if (call.name === 'read_file' && resultTokens !== undefined) context.resultTokens = resultTokens
     if (call.name === 'write_file' || call.name === 'edit_file') context.nowSays = nowSays
     // What read_file says of a file that is no text suggests a command only where one can run.
@@ -550,6 +566,9 @@ export async function askAside(job: {
 
 /** What a turn, or a compaction asked for by hand, knows of the conversation it works on, as it goes. */
 interface Talk {
+  /** Estimated on the outgoing request, replaced by reported input when available. */
+  loadTokens?: number
+  cost?: ContextCost
   opts: TurnOptions
   /** The first transcript entry available to this model for this turn or manual compaction. */
   contextStart: number
@@ -601,6 +620,7 @@ function historyOf(talk: Talk): StoredMessage[] {
 
 function talkOf(opts: TurnOptions, start: number): Talk {
   return {
+    cost: opts.activeContext?.economy ? new ContextCost(opts.activeContext.rates) : undefined,
     opts,
     contextStart: start,
     adapter: adapterFor(opts.connection.kind),
@@ -668,9 +688,56 @@ function requestOf(talk: Talk): ModelRequest {
   // the app in front of the first message after each move (main/moves.ts), put in before what was
   // compacted is taken away; a plain chat has nothing of the app's.
   const context = historyOf(talk)
-  const kept = sendable(plain ? context : withMoveNotes(context, opts.moves))
+  let view: readonly StoredMessage[] = context
+  if (!plain && !opts.moves?.length) {
+    if (opts.activeContext?.decisionRead)
+      view = decisionView(context, lastSummary(context), opts.activeContext.decisionRead)
+    else if (opts.activeContext?.decisionFocus)
+      view = focusQuestion(context, lastSummary(context))
+  }
+  const kept = sendable(plain ? context : withMoveNotes(view, opts.moves))
   // Asked for once: the instructions say whether tools of connected services are among them.
-  const tools = plain ? [] : opts.tools.specs()
+  const tools = plain ? [] : [...opts.tools.specs()]
+  const active = opts.activeContext
+  if (
+    active?.filter &&
+    !plain &&
+    ((!active.adaptive && talk.connection.kind === 'anthropic') ||
+      context
+        .slice(lastSummary(context) + 1)
+        .some(
+          (m) => m.role === 'tool' && m.cleared === undefined && m.viewV1?.scope === active.scope &&
+            m.viewV1.sessionId === active.sessionId && m.viewV1.text.includes('read_tool_result ' + m.viewV1.resultId)
+        )) &&
+    !tools.some((t) => t.name === continueTool.name)
+  ) {
+    tools.push(active.adaptive ? { ...continueTool, description: 'Read saved result lines from 1-based offset. charOffset counts code points.' } : continueTool)
+    if (active.index && !tools.some(t => t.name === searchTool.name))
+      tools.push(active.adaptive ? { ...searchTool, description: 'Find literal case-sensitive text in saved output. Returns numbered snippets.' } : searchTool)
+  }
+  if (
+    active?.dedupe && !active.adaptive &&
+    (active.verify || talk.connection.kind === 'anthropic' ||
+      context.slice(lastSummary(context) + 1).some((m) => m.role === 'tool' && m.viewV1?.range && m.cleared === undefined))
+  ) {
+    const i = tools.findIndex((t) => t.name === 'read_file')
+    if (i >= 0) {
+      const params = tools[i].parameters
+      tools[i] = {
+        ...tools[i],
+        parameters: {
+          ...params,
+          properties: {
+            ...(params.properties as object),
+            ...(active.verify
+              ? { mode: { type: 'string', enum: ['auto', 'verify', 'full'],
+                  description: 'All modes read current disk contents. Default auto. Use verify after edits (diff or unchanged is verified). Only use full if you need the entire page again.' } }
+              : { force: { type: 'boolean', description: 'Repeat full page even if unchanged' } })
+          }
+        }
+      }
+    }
+  }
   /** Tells the page of something of the reply. The first of it says that the service took the request. */
   const tell = (event: AgentEvent): void => {
     talk.trying?.taken()
@@ -796,7 +863,9 @@ type Why = 'full' | 'asked' | 'refused' | 'large'
 function roomMade(talk: Talk, mark: CompactionMark, follows: boolean, cost?: StepMeasure): void {
   const { opts } = talk
   // The answers of this turn that are not sent any more: the model may well ask for those again.
-  talk.repeats?.keepSent(new Set(sendable(keptOf(talk))))
+  // sendable projects tool messages into fresh objects. Keep the original identities for repeat tracking.
+  const kept = keptOf(talk)
+  talk.repeats?.keepSent(new Set(kept.slice(lastSummary(kept) + 1).filter(m => m.role === 'tool' && m.cleared === undefined)))
   // The next request is not the last one grown: what it weighs says nothing of what was added since.
   if (talk.fit?.last) {
     const { last: _gone, ...kept } = talk.fit
@@ -876,10 +945,15 @@ async function makeRoom(talk: Talk, why: Why, refusal?: unknown): Promise<Compac
   const history = historyOf(talk)
   if (!history.length) return { done: false }
   // An error that says how much the model takes is the best word there is on it.
-  if (why === 'refused') talk.window ??= windowSaid(refusal)
+  if (why === 'refused') {
+    const reported = windowSaid(refusal)
+    if (reported && (opts.activeContext?.budget || !talk.window)) talk.window = Math.min(talk.window ?? Infinity, reported)
+  }
   const parts = weigh(requestOf(talk), hintsOf(talk))
   let weight = expected(parts, talk.fit)
-  const from = compactFrom(opts.room.settings, talk.window)
+  const from = opts.activeContext?.budget
+    ? contextBudget(opts.room.settings, talk.window, opts.room.limits).threshold
+    : compactFrom(opts.room.settings, talk.window)
   let limit: number
   if (why === 'full') {
     if (from === undefined || weight.tokens < from) return { done: false }
@@ -900,12 +974,17 @@ async function makeRoom(talk: Talk, why: Why, refusal?: unknown): Promise<Compac
   let cost: StepMeasure | undefined
   let summarizing = false
   const weights = weigher(talk, parts, weight)
-  const result = await compact({
+  const result = await compactWithSchemaRetry({
+    active: opts.activeContext,
+    onSummaryFailure: opts.onSummaryFailure,
+    onCapacityPlan: opts.onCapacityPlan,
+    onEvidenceCost: opts.onEvidenceCost,
+    trigger: why === 'full' ? 'auto' : why === 'asked' ? 'manual' : 'retry',
     messages: history,
     base: weights.base,
     scale: weight.scale,
     weigh: weights.weigh,
-    window: talk.window,
+    window: opts.activeContext?.budget ? contextBudget(opts.room.settings, talk.window, opts.room.limits).hard : talk.window,
     limit,
     language: talk.language,
     signal: opts.signal,
@@ -913,7 +992,14 @@ async function makeRoom(talk: Talk, why: Why, refusal?: unknown): Promise<Compac
       summarizing = true
       opts.emit({ type: 'compacting', on: true })
     },
-    summarize: async (system, record) => {
+    summarize: async (system, record, maxOutput) => {
+      // Retrying replaces the last measure. Account for the rejected request
+      // before starting a new meter, even if the next input fails preflight.
+      if (cost && opts.stats?.attempt) {
+        opts.stats.attempt(cost)
+        opts.checkpoint()
+      }
+      cost = undefined
       // Not at the price of faster answers: nobody is waiting to read these words as they come.
       // Nor with a search: the summary is of what was said, and nothing on the web belongs in it.
       const connection: Connection = { ...talk.connection, fast: false, webSearch: false }
@@ -923,12 +1009,19 @@ async function makeRoom(talk: Talk, why: Why, refusal?: unknown): Promise<Compac
       // nothing a server has kept of the conversation is at the start of this one.
       // A conversation moved from folder to folder says so: the summary must not give a file of an earlier folder as one of the folder it works in now.
       const moved = movedSummaryNote(opts.moves)
+      const sampling = samplingOf(opts,connection)
+      const capped = maxOutput && connection.kind === 'openai-chat' &&
+        /^https:\/\/api\.deepseek\.com(\/v1)?\/?$/i.test(connection.baseURL) &&
+        sampling?.max_completion_tokens === undefined
       const bare: ModelRequest = {
         connection,
         system: moved ? `${system}\n\n${moved}` : system,
         messages: [{ role: 'user', content: record }],
         tools: [],
-        sampling: samplingOf(opts, connection),
+        sampling: capped ? { ...sampling,
+          ...(opts.activeContext?.capacityJson && sampling?.response_format === undefined ? {response_format:{type:'json_object'}} : {}),
+          max_tokens: Math.min(maxOutput,
+          typeof sampling?.max_tokens === 'number' ? sampling.max_tokens : maxOutput) } : sampling,
         // What comes back is put in the place of the conversation as it stands: half a summary,
         // or the thinking before one, must not be taken for it.
         unattended: true,
@@ -936,18 +1029,33 @@ async function makeRoom(talk: Talk, why: Why, refusal?: unknown): Promise<Compac
         onText: () => {},
         onReasoning: () => {}
       }
+      if (opts.activeContext?.budget && opts.room) {
+        const { hard } = contextBudget(opts.room.settings, talk.window, opts.room.limits)
+        if (hard !== undefined && partsTotal(weigh(bare)) + (maxOutput ?? 0) > hard)
+          throw new SummaryError('input', 'Summary request exceeds input budget.')
+      }
       const watched = watch ? watch.over(bare) : bare
       const reply = await ask(talk.adapter, meter ? meter.over(watched) : watched).catch((err: unknown) => {
+        cost = meter?.done()
         if (watch) opts.trace?.record(watch.failed(err))
+        if (err instanceof NoReply && !err.said) throw new SummaryError('empty', err.message)
         throw err
       })
       if (watch) opts.trace?.record(watch.done(reply))
       cost = meter?.done()
-      if (reply.stopped) throw new Error(reply.pageReason ?? reply.stopped)
+      if (reply.stopped || reply.tooLong) {
+        const truncated = reply.stopped === stopReason('The model ran out of output space before it finished.').stopped
+        throw new SummaryError(reply.tooLong ? 'input' : truncated ? 'incomplete' : 'service',
+          reply.pageReason ?? reply.stopped ?? 'Incomplete summary.')
+      }
       return reply.message.content
     }
   })
   if (summarizing) opts.emit({ type: 'compacting', on: false })
+  if (!result.mark && cost && opts.stats?.attempt) {
+    opts.stats.attempt(cost)
+    opts.checkpoint()
+  }
   if (result.mark) {
     // The slice shares its message objects (including cleared results). Only the mark is new.
     if (talk.contextStart) opts.messages.splice(talk.contextStart + history.indexOf(result.mark), 0, result.mark)
@@ -976,9 +1084,13 @@ function resultBudget(talk: Talk, calls: number): number | undefined {
   const room = talk.opts.room
   if (!room) return undefined
   // With compacting switched off, the line it would be drawn at as the app comes still says what fits.
-  const from = compactFrom(room.settings, talk.window) ?? (talk.window !== undefined ? talk.window * COMPACTION_DEFAULTS.share : undefined)
+  const threshold = talk.opts.activeContext?.budget
+    ? contextBudget(room.settings, talk.window, room.limits).threshold
+    : compactFrom(room.settings, talk.window)
+  const from = threshold ?? (talk.window !== undefined ? talk.window * COMPACTION_DEFAULTS.share : undefined)
   if (from === undefined) return undefined
-  return Math.max(RESULT_MIN, Math.floor((from * STEP_SHARE) / (talk.fit?.said ?? 1) / Math.max(1, calls)))
+  const each = Math.floor((from * STEP_SHARE) / (talk.fit?.said ?? 1) / Math.max(1, calls))
+  return talk.opts.activeContext?.budget ? Math.max(1, each - 12) : Math.max(RESULT_MIN, each)
 }
 
 /**
@@ -1002,7 +1114,7 @@ function wordsFor(err: unknown): string {
 
 export async function runTurn(asked: TurnOptions): Promise<void> {
   // A plain chat has no tools from here on, whatever the caller handed over: none to offer, none to run.
-  const opts = asked.plain === true ? plainTurn(asked) : asked
+  const opts = asked.plain === true ? plainTurn(asked) : asked.activeContext ? { ...asked } : asked
   const current = opts.messages.at(-1)
   const setting = opts.memoryHistory ?? 'allowed'
   const local = isLocalAddress(opts.connection.baseURL)
@@ -1034,7 +1146,14 @@ export async function runTurn(asked: TurnOptions): Promise<void> {
       }
     }
   }
+  if (opts.activeContext) {
+    const scope = digest(JSON.stringify([opts.activeContext.scope, opts.place ?? opts.workspace, start]))
+    opts.activeContext = { ...opts.activeContext, scope }
+  }
   const talk = fitPdfs(talkOf(opts, start))
+  if (opts.activeContext?.budget && opts.room && contextBudget(opts.room.settings, talk.window, opts.room.limits).invalidTier) {
+    opts.emit({ type: 'notice', code: 'compaction-failed', message: 'Invalid pricing tier or buffer. Using the normal context limit.' })
+  }
   const stored = opts.messages
   // A PDF of a message of the person's that is longer than the model's context holds goes as a
   // note from the start (`pdfWithheld`), instead of after a compaction that could not make room
@@ -1071,9 +1190,20 @@ export async function runTurn(asked: TurnOptions): Promise<void> {
     // While someone watches, this request and its reply are written down, however it ends.
     const watch = opts.trace?.active ? watchExchange(talk.connection) : undefined
     // While the app keeps count, the request is measured as well, which costs next to nothing.
-    const meter = opts.stats ? meterStep(talk.connection, hintsOf(talk)) : undefined
+    const meter = opts.stats || talk.cost ? meterStep(talk.connection, hintsOf(talk)) : undefined
     const next = (): ModelRequest => {
-      const watched = watch ? watch.over(requestOf(talk)) : requestOf(talk)
+      const request = requestOf(talk)
+      if (opts.activeContext?.budget && (opts.room || opts.activeContext.adaptive)) {
+        const hard = opts.room && contextBudget(opts.room.settings, talk.window, opts.room.limits).hard
+        const parts = weigh(request, hintsOf(talk))
+        const expectedInput = expected(parts, talk.fit).tokens
+        if (opts.activeContext.adaptive) talk.loadTokens = expectedInput
+        if (hard !== undefined && expectedInput > hard) {
+          const largest = Object.entries(parts).sort((a, b) => b[1] - a[1])[0]?.[0] ?? 'messages'
+          throw new Error(`Input exceeds the configured budget (${hard}, largest component: ${largest}). Reduce attachments or start a new conversation.`)
+        }
+      }
+      const watched = watch ? watch.over(request) : request
       return meter ? meter.over(watched) : watched
     }
     /**
@@ -1124,6 +1254,11 @@ export async function runTurn(asked: TurnOptions): Promise<void> {
       })
       .catch((err: unknown) => {
         if (watch) opts.trace?.record(watch.failed(err))
+        const attempt = meter?.done()
+        if (attempt?.usage && opts.stats?.attempt) {
+          opts.stats.attempt(attempt)
+          opts.checkpoint()
+        }
         throw err
       })
     if (watch) opts.trace?.record(watch.done(reply))
@@ -1151,7 +1286,9 @@ export async function runTurn(asked: TurnOptions): Promise<void> {
       const output = counted === undefined ? undefined : carriedTokens(reply.message, counted)
       if (output !== undefined && output !== measure.usage?.output) measure.carried = output
       opts.stats?.step(measure)
+      talk.cost?.observe(measure.usage)
       const sent = measure.sent ?? sentTokens(measure.usage)
+      if (opts.activeContext?.adaptive && sent !== undefined) talk.loadTokens = sent
       // Kept with the reply: it is what the reply may take of the context when it is sent back (see `weigher`).
       if (reply.message.origin && output !== undefined) reply.message.origin.tokens = output
       // What the service counted of this request says how far the guesses are off, for the next one.
@@ -1242,6 +1379,7 @@ export async function runTurn(asked: TurnOptions): Promise<void> {
       talk.asking = asking.signal
       offer()
       let reply: ModelReply
+      let retried = false
       try {
         reply = await send().catch(async (err: unknown) => {
           // The service says the conversation is too long. Compacted, it is sent once more; and where
@@ -1251,19 +1389,26 @@ export async function runTurn(asked: TurnOptions): Promise<void> {
           // fewer. With one it is the pictures of the last message, which a summary leaves as they are.
           const tooLong = saysTooLong(err)
           const tooLarge = err instanceof RequestTooLarge && !err.pictures
-          if (opts.signal.aborted || !(tooLong || tooLarge)) throw err
+          if (opts.signal.aborted || !(tooLong || tooLarge) || (err instanceof ServiceError && [401, 403, 429].includes(err.status ?? 0))) throw err
+          retried = true
           withdraw()
           const room = await makeRoom(talk, tooLong ? 'refused' : 'large', err)
           offer()
           if (!room.done) return tooLongWithDocuments(err)
-          return send().catch(tooLongWithDocuments)
+          if (!opts.activeContext?.budget) return send().catch(tooLongWithDocuments)
+          return send().catch((again: unknown) => {
+            if (saysTooLong(again)) throw new Error('Request still too long. Reduce attachments or start a new conversation.')
+            throw again
+          })
         })
         // The same, found out while the reply was being written: what came of it is dropped, and the page shows the conversation anew.
         if (reply.tooLong && !opts.signal.aborted) {
+          if (retried && opts.activeContext?.budget) throw new Error('Request still too long. Reduce attachments or start a new conversation.')
           withdraw()
           const room = await makeRoom(talk, 'refused')
           offer()
           if (room.done) reply = await send()
+          if (reply.tooLong && opts.activeContext?.budget) throw new Error('Request still too long. Reduce attachments or start a new conversation.')
         }
       } finally {
         // Over, however it ended: there is nothing to cut short until the next request.
@@ -1275,6 +1420,8 @@ export async function runTurn(asked: TurnOptions): Promise<void> {
       // A reply the person cut short runs none of its calls, which came before what they have to
       // say, also where it was whole by the time the cut reached it. Without its calls it goes
       // back to its service as its words alone, the way a reply of another service does.
+      // An interrupted trial step must not leave a tool request without a result on disk.
+      if (opts.activeContext && assistant.tool_calls && (opts.signal.aborted || stopped)) cut = true
       if (cut && assistant.tool_calls) {
         delete assistant.tool_calls
         if (assistant.origin) delete assistant.origin.replay
@@ -1323,21 +1470,65 @@ export async function runTurn(asked: TurnOptions): Promise<void> {
 
       // Cut to fit before they are ever sent: nothing that the service has read is changed by that.
       const each = resultBudget(talk, assistant.tool_calls.length)
+      const limits = opts.activeContext?.adaptive && opts.room
+        ? contextBudget(opts.room.settings, talk.window, opts.room.limits) : undefined
+      const load = opts.activeContext?.adaptive
+        ? loadOf(historyOf(talk), (talk.loadTokens ?? 0) + storedWeight(assistant, talk.connection), limits?.threshold ?? limits?.hard)
+        : undefined
       for (const call of assistant.tool_calls) {
         opts.emit({ type: 'tool_start', call })
         let now: string | undefined
-        const result = await runToolCall(call, opts, each, writes, (text) => (now = text))
-        const answer = { role: 'tool' as const, tool_call_id: call.id, content: result }
+        const active = opts.activeContext
+        const history = historyOf(talk)
+        let captured: Capture | undefined
+        const continuation = active?.filter && (call.name === continueTool.name || (active.index && call.name === searchTool.name)) &&
+          !opts.tools.specs().some((t) => t.name === call.name)
+        const result =
+          continuation && !opts.signal.aborted && !opts.quitting?.()
+            ? await continueResult(active, history.slice(lastSummary(history) + 1), call, each)
+            : await runToolCall(
+                call,
+                opts,
+                each,
+                writes,
+                (text) => (now = text),
+                active?.capture
+                  ? (value) => {
+                      captured = value
+                    }
+                  : undefined
+              )
+        const answer: Extract<StoredMessage, { role: 'tool' }> = { role: 'tool' as const, tool_call_id: call.id, content: result }
         // What was asked and answered before in this turn says so, for the model to do something else. Gone by is the
         // answer as the tool gave it: how much of it fits is not the same at every step.
         const { times, anew } = repeats.add(step, call, result, answer, now)
         // Not the answer to a write through a connector: the card of the next one goes by its very words (`unknownBefore`).
         const note = times >= TOLD_FROM && !NOT_RUN.has(result) && !opts.tools.writesOf?.(call.name) ? repeatedNote(call, result, times, anew) : undefined
-        // The note takes its room from the answer, which was given before (RESULT_MIN leaves enough for both).
-        if (each !== undefined) answer.content = fitTokens(result, note ? each - estimateTokens(note) : each)
-        if (note) answer.content = withNote(answer.content, note)
+        // Keep the repeat hint inside the active step's token budget.
+        const exhausted = active?.budget && each !== undefined && each < 64
+        const includeNote = note && (each === undefined || !active?.budget || each > estimateTokens(note) + 32)
+        // A page must stay parseable as numbered rows plus a footer. Send its hint separately.
+        const pageNote = includeNote && captured?.kind === 'page' ? note : undefined
+        if (exhausted) answer.content = '[Step budget exhausted. Request fewer tools.]'
+        else {
+          if (each !== undefined) answer.content = fitTokens(result, includeNote ? each - estimateTokens(note) : each)
+          if (pageNote) answer.repeatNote = pageNote
+          else if (includeNote) answer.content = withNote(answer.content, note)
+        }
+        const output = answer.content
+        let selected = active && captured && load ? forResult(active, load, captured, output) : active
+        // A plugin owning either name must not be given an internal result identifier to resolve.
+        if (selected?.adaptive && captured && captured.kind !== 'page' &&
+            opts.tools.specs().some(t => t.name === continueTool.name || t.name === searchTool.name)) selected = undefined
+        const view = selected && captured ? await makeView(selected, captured, call, output, history, each, talk.cost) : undefined
+        if (view) answer.viewV1 = view
+        else if (answer.repeatNote) {
+          answer.content = withNote(answer.content, answer.repeatNote)
+          delete answer.repeatNote
+        }
+        if (load) load.used += storedWeight(answer)
         stored.push(answer)
-        opts.emit({ type: 'tool_result', id: call.id, output: answer.content })
+        opts.emit({ type: 'tool_result', id: call.id, output: answer.content, ...(view ? { viewV1: view } : {}) })
       }
       opts.checkpoint()
       // After a stop the model is asked nothing more, and neither once the app is about to quit:

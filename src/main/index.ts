@@ -4,6 +4,9 @@ import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, net, protocol, 
 import { randomUUID } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
+import { policy } from './active-context.ts'
+import { compressionFlags } from '../shared/compression-profile.ts'
+import { pruneResults, readResult } from './result-store.ts'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import type {
   AskFirst,
@@ -38,7 +41,7 @@ import { knownContextWindow } from '../shared/context-windows.ts'
 import { DEFAULT_PERMISSION_MODE, isPermissionMode } from '../shared/permissions.ts'
 import type { PermissionMode } from '../shared/permissions.ts'
 import { countWrite } from '../shared/changed-lines.ts'
-import { addCompaction, addStep, addToolTime, addTurn, emptyStats } from '../shared/stats.ts'
+import { addAttemptCost, addCompaction, addStep, addToolTime, addTurn, emptyStats } from '../shared/stats.ts'
 import type { StepMeasure } from '../shared/stats.ts'
 import { ABOUT } from '../shared/about.ts'
 import { buildOf } from '../shared/update.ts'
@@ -1199,12 +1202,44 @@ function registerIpc(): void {
    * last time the service counted. The service has been asked about the model by the time a
    * message is sent, as a rule; where it has not answered yet, the message is not held up for it.
    */
+  const activeFor = (session: Session, connection: Connection, settings: Settings['compaction']) =>
+    policy(
+      compressionFlags(settings, process.env.STARBENCH_CONTEXT),
+      app.getPath('userData'),
+      session.id,
+      JSON.stringify([
+        session.workspace,
+        session.moves?.length,
+        connection.provider,
+        connection.kind,
+        connection.model,
+        connection.baseURL
+      ]),
+      process.env.STARBENCH_CONTEXT_TARGET === connection.provider + '/' + connection.model
+        ? {
+            hit: Number(process.env.STARBENCH_CONTEXT_HIT_RATE || NaN),
+            miss: Number(process.env.STARBENCH_CONTEXT_MISS_RATE || NaN),
+            output: Number(process.env.STARBENCH_CONTEXT_OUTPUT_RATE || NaN)
+          }
+        : undefined
+    )
   const roomFor = async (session: Session, connection: Connection): Promise<RoomOptions> => {
     const told = await Promise.race([toldOf(connection), new Promise<null>((resolve) => setTimeout(resolve, 1500, null))])
     const window = (await roomOf(connection, told))?.contextWindow
     const context = session.stats?.context
-    const fit = context && context.provider === connection.provider && context.model === connection.model ? context.fit : undefined
-    return { settings: await store.compactionSettings(), ...(window ? { window } : {}), ...(fit ? { fit } : {}) }
+    const settings = await store.compactionSettings()
+    const trial = activeFor(session, connection, settings)?.budget
+    const fit = !trial && context && context.provider === connection.provider && context.model === connection.model ? context.fit : undefined
+    const limits =
+      trial && process.env.STARBENCH_CONTEXT_TARGET === connection.provider + '/' + connection.model
+        ? {
+            input: Number(process.env.STARBENCH_CONTEXT_INPUT),
+            reserve: Number(process.env.STARBENCH_CONTEXT_RESERVE),
+            tier: process.env.STARBENCH_CONTEXT_TIER ? Number(process.env.STARBENCH_CONTEXT_TIER) : undefined,
+            buffer: Number(process.env.STARBENCH_CONTEXT_BUFFER ?? 10000)
+          }
+        : undefined
+    return { settings, ...(limits ? { limits } : {}), ...(window ? { window } : {}), ...(fit ? { fit } : {}) }
   }
 
   /** The conversation and the model a turn is for, as the memory needs to know them (memory.ts). */
@@ -2048,7 +2083,15 @@ function registerIpc(): void {
       /** Set when the turn ended in an error: the plugins that listen are told so (plugin-chat.ts). */
       let failed = false
 
+      const activeContext = plain ? undefined : activeFor(current, connection, room.settings)
+      if (activeContext?.capture || again) {
+        await saves.saved().catch(() => {})
+        // Only reclaim files after the new transcript is durable. Never use an older queued save.
+        const kept = await store.peekSession(current.id, (s) => s.messages).catch(() => null)
+        if (kept) await pruneResults(app.getPath('userData'), current.id, kept).catch(() => {})
+      }
       void runTurn({
+        activeContext,
         connection: asLearned(current.id, connection),
         workspace: current.workspace,
         place,
@@ -2140,6 +2183,11 @@ function registerIpc(): void {
                 current.stats = addToolTime(current.stats ?? emptyStats(), ms)
                 send({ sessionId: current.id, event: { type: 'stats', stats: current.stats } })
               },
+              attempt: (cost) => {
+                current.stats = addAttemptCost(current.stats ?? emptyStats(), cost)
+                send({ sessionId: current.id, event: { type: 'stats', stats: current.stats } })
+                usage.record(cost, connection.providerName)
+              },
               compacted: (done) => {
                 current.stats = addCompaction(current.stats ?? emptyStats(), done)
                 send({ sessionId: current.id, event: { type: 'stats', stats: current.stats } })
@@ -2183,6 +2231,9 @@ function registerIpc(): void {
             checkpoint()
           }
           activeRuns.delete(current.id)
+          if (activeContext?.capture && store.isDeleted(current.id)) {
+            void pruneResults(app.getPath('userData'), current.id, []).catch(() => {})
+          }
           liveSessions.delete(current.id)
           keepMode(current.id, run, current.permissionMode, saves.saved())
           // The plugins that listen hear that the turn is over, and then of the messages written after it.
@@ -2288,6 +2339,7 @@ function registerIpc(): void {
         const remembered = await memory.forRequest(memoryTurnOf(session, connection, room), tools)
         const tree = worktreeParts(session, remembered.tools)
         const report = await compactConversation({
+          activeContext: activeFor(session, connection, room.settings),
           connection: asLearned(id, connection),
           workspace: session.workspace,
           // The model that writes the summary is told where the conversation was moved (agent.ts).
@@ -2316,6 +2368,11 @@ function registerIpc(): void {
             ? {
                 step: () => {},
                 tool: () => {},
+                attempt: (cost) => {
+                  session.stats = addAttemptCost(session.stats ?? emptyStats(true), cost)
+                  send({ sessionId: id, event: { type: 'stats', stats: session.stats } })
+                  usage.record(cost, connection.providerName)
+                },
                 compacted: (done) => {
                   session.stats = addCompaction(session.stats ?? emptyStats(session.messages.length > 0), done)
                   send({ sessionId: id, event: { type: 'stats', stats: session.stats } })
@@ -2352,6 +2409,16 @@ function registerIpc(): void {
       }
     })
   }
+  pageIpc.handle('sessions:resultPage', async (_e, sessionId: unknown, result: unknown, offset: unknown, column: unknown) => {
+    if (typeof sessionId !== 'string' || typeof result !== 'string' || typeof offset !== 'number' || typeof column !== 'number') return null
+    try {
+      const messages = liveSessions.get(sessionId)?.session.messages ?? (await store.peekSession(sessionId, (s) => s.messages))
+      if (!messages || store.isDeleted(sessionId)) return null
+      return await readResult(app.getPath('userData'), sessionId, messages, result, offset, 200, column)
+    } catch {
+      return null
+    }
+  })
   pageIpc.handle('sessions:compact', async (_e, sessionId: unknown): Promise<CompactionReport> => {
     const id = String(sessionId ?? '')
     if (activeRuns.has(id) || opening.has(id)) throw new Error(ui('This session is running. Try again when it has finished.'))

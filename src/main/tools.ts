@@ -7,6 +7,7 @@ import { randomUUID } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { Worker } from 'node:worker_threads'
+import { RESULT_BYTES } from './result-store.ts'
 import { TOOL_REGISTRATION_CHANGED, runsOnItsOwnPart } from '../shared/permissions.ts'
 import { isConnectorMergeName, isReservedToolName } from '../shared/connectors.ts'
 import { MERGE_CHANGED, MERGE_NOT_OFFERED, looksFirst, sameLook, showsLook, unseenEscaped } from '../shared/connector-writes.ts'
@@ -66,6 +67,7 @@ export interface HeldFolder {
  * than a `ToolContext`. Where `place` is left out, the folder is to lead to its own path.
  */
 export type CallContext = ToolContext & Partial<Pick<HeldFolder, 'place'>> & {
+  capture?: (result: import('./active-context.ts').Capture) => void
   /** Estimated tokens available for this result, so a file read can keep its continuation note. */
   resultTokens?: number
   /**
@@ -567,7 +569,8 @@ export function searchInWorker(job: SearchJob, signal: AbortSignal, timeoutMs = 
   })
 }
 
-function runCommand(command: string, ctx: ToolContext): Promise<string> {
+function runCommand(command: string, ctx: CallContext): Promise<string> {
+  const started = performance.now()
   return new Promise((resolve) => {
     // A stop can have come while the workspace was looked at. It stops nothing that is started after it.
     if (ctx.signal.aborted) return resolve('Cancelled by user')
@@ -587,10 +590,13 @@ function runCommand(command: string, ctx: ToolContext): Promise<string> {
 
     // Kept as bytes until the end: decoding chunk by chunk would break characters split across chunks.
     const chunks: Buffer[] = []
+    const raw: Buffer[] = []
+    const cap = RESULT_BYTES
     let bytes = 0
     let note = ''
     const collect = (chunk: Buffer): void => {
       if (bytes < MAX_OUTPUT_BYTES) chunks.push(chunk)
+      if (ctx.capture && bytes < cap) raw.push(chunk.subarray(0, cap - bytes))
       bytes += chunk.length
     }
     child.stdout.on('data', collect)
@@ -624,15 +630,29 @@ function runCommand(command: string, ctx: ToolContext): Promise<string> {
     const onAbort = (): void => kill('Cancelled by user')
     ctx.signal.addEventListener('abort', onAbort, { once: true })
 
-    const finish = (tail: string): void => {
+    let finished = false
+    const finish = (tail: string, code?: number | null): void => {
+      if (finished) return
+      finished = true
       clearTimeout(timer)
       ctx.signal.removeEventListener('abort', onAbort)
       // Some programs ignore the console code page, so the decoder still falls back to it.
       const output = decodeOutput(Buffer.concat(chunks))
+      if (ctx.capture) {
+        const text = decodeOutput(Buffer.concat(raw))
+        ctx.capture({
+          kind: 'log',
+          raw: text,
+          command,
+          exitCode: code ?? undefined,
+          ms: Math.round(performance.now() - started),
+          reason: note || (bytes > cap ? 'quota' : code == null ? 'interrupted' : undefined)
+        })
+      }
       resolve(truncate(`${output}${output && !output.endsWith('\n') ? '\n' : ''}${tail}`))
     }
     child.on('error', (err) => finish(`Failed to start command: ${err.message}`))
-    child.on('close', (code) => finish(note ? `[${note}]` : `[exit code ${code}]`))
+    child.on('close', (code) => finish(note ? `[${note}]` : `[exit code ${code}]`, note ? null : code))
   })
 }
 
@@ -680,7 +700,33 @@ const BUILTIN_TOOLS: Record<string, Omit<ToolSpec, 'name'>> = {
       const { text, utf8, utf16 } = await readTextFile(full)
       const offset = Math.max(1, Math.trunc(Number(args.offset) || 1))
       const limit = Math.max(1, Math.trunc(Number(args.limit) || 2000))
-      return readFilePage(text, utf16 ? 'utf-16' : utf8, offset, limit, MAX_OUTPUT_CHARS, ctx.resultTokens)
+      const page = readFilePage(text, utf16 ? 'utf-16' : utf8, offset, limit, MAX_OUTPUT_CHARS, ctx.resultTokens)
+      if (ctx.capture) {
+        const lines = text.split(/\r?\n/)
+        if (lines.at(-1) === '') lines.pop()
+        const end = Math.min(lines.length, offset + limit - 1)
+        const startAt = (line: number) => {
+          let at = 0
+          for (let n = 1; n < line; n++) {
+            const newline = text.indexOf('\n', at)
+            if (newline < 0) return text.length
+            at = newline + 1
+          }
+          return at
+        }
+        const raw = text.slice(startAt(offset), startAt(end + 1))
+        ctx.capture({
+          kind: 'page',
+          raw,
+          source: text,
+          path: full,
+          range: [offset, end],
+          force: args.force === true,
+          whole: offset === 1 && end === lines.length,
+          encoding: utf16 ? 'utf16' : utf8 ? 'utf8' : 'other'
+        })
+      }
+      return page
     }
   },
 
@@ -799,6 +845,7 @@ const BUILTIN_TOOLS: Record<string, Omit<ToolSpec, 'name'>> = {
       const stat = await fs.stat(start)
       const found = await searchInWorker({ start, directory: stat.isDirectory(), named, pattern, flags }, ctx.signal)
       if (found === 'cancelled') return 'Cancelled by user'
+      ctx.capture?.({ kind: 'search', raw: found.hits.join('\n') || 'No matches', reason: found.stopped ? 'search limit' : undefined })
       if (found.stopped) return truncate(`${found.hits.join('\n')}\n… [stopped at ${MAX_SEARCH_HITS} matches]`)
       return found.hits.length ? truncate(found.hits.join('\n')) : 'No matches'
     }

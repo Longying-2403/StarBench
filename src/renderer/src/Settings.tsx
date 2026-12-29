@@ -9,7 +9,7 @@ import { knownModels, newModels, showing } from '../../shared/model-picks.ts'
 import { newsOf } from '../../shared/news.ts'
 import { providerLabel } from '../../shared/provider-choices.ts'
 import { CAP_MIN, SHARE_MAX, SHARE_MIN, isCap } from '../../shared/compaction.ts'
-import type { CompactionChange } from '../../shared/compaction.ts'
+import { isCompressionProfile, type CompressionChange } from '../../shared/compression-profile.ts'
 import { SEND_KEYS, keysInText } from '../../shared/shortcuts.ts'
 import type { EnterKey } from '../../shared/shortcuts.ts'
 import { formatTokens, readWindow } from '../../shared/stats.ts'
@@ -644,7 +644,7 @@ function GeneralTab({ settings, onChanged }: { settings: Settings; onChanged: (s
   const [error, setError] = useState('')
   // The switches a row is the label of, named: a row's 详细 is a button, which would be the control a
   // label without `htmlFor` stands for, being the first in it. Pressed, it does not reach the switch.
-  const ids = { stats: useId(), titles: useId(), compact: useId() }
+  const ids = { stats: useId(), titles: useId(), profile: useId(), compact: useId() }
   const text = SETTINGS_TEXT[settings.uiLanguage]
   const showTranslationNote = settings.uiLanguage !== 'zh-CN'
   const count = (on: boolean): void => {
@@ -652,7 +652,7 @@ function GeneralTab({ settings, onChanged }: { settings: Settings; onChanged: (s
     api.setStats(on).then(onChanged, (err) => sayFailure(err, setError))
   }
   const { compaction } = settings
-  const compact = (change: CompactionChange): Promise<void> => {
+  const compact = (change: CompressionChange): Promise<void> => {
     setError('')
     return api.setCompaction(change).then(onChanged)
   }
@@ -726,6 +726,29 @@ function GeneralTab({ settings, onChanged }: { settings: Settings; onChanged: (s
           }}
         />
       </label>
+      <div className="setting-row">
+        <span className="setting-words">
+          <label className="setting-name" htmlFor={ids.profile}>{ui('压缩模式')}</label>
+          <FoldHint
+            shown={ui('决策保真会在摘要中保留决策来源和适用条件。选择传统压缩可停用增强功能。')}
+            more={ui('适用于随后开始的对话轮次和手动压缩，不会重写已有摘要。沿用启动设置时，默认使用传统压缩，环境变量可覆盖。')}
+          />
+        </span>
+        <span className="setting-field">
+          <select
+            id={ids.profile}
+            value={compaction.profile ?? ''}
+            onChange={(e) => {
+              const value = e.target.value
+              void compact({ profile: isCompressionProfile(value) ? value : null }).catch((err) => sayFailure(err, setError))
+            }}
+          >
+            <option value="">{ui('沿用启动设置')}</option>
+            <option value="verified">{ui('决策保真')}</option>
+            <option value="classic">{ui('传统压缩')}</option>
+          </select>
+        </span>
+      </div>
       <label className="setting-row" htmlFor={ids.compact}>
         <span className="setting-words">
           <span className="setting-name">{ui('自动压缩上下文')}</span>

@@ -8,6 +8,7 @@ import type { AddressInfo } from 'node:net'
 import path from 'node:path'
 import { after, test } from 'node:test'
 import { compactConversation, runTurn } from '../src/main/agent.ts'
+import { policy } from '../src/main/active-context.ts'
 import type { TurnOptions } from '../src/main/agent.ts'
 import { sendable } from '../src/main/compaction.ts'
 import type { Connection } from '../src/main/providers/index.ts'
@@ -237,6 +238,36 @@ test('a request the service turns down as too long is compacted and sent once mo
   assert.equal(short.requests.length, 1)
   assert.match(told.find((e) => e.type === 'error')?.type === 'error' ? (told.find((e) => e.type === 'error') as { message: string }).message : '', /maximum context length is 3000 tokens/)
   assert.deepEqual(hello, [{ role: 'user', content: 'hi' }])
+})
+
+test('A16 active budget tightens a known limit, retries once and accounts for a rejected summary', async (t) => {
+  const refusal = { status: 400, message: "This model's maximum context length is 3000 tokens." }
+  const model = await fakeModel([refusal, [chunk({ content: 'Summary.' })], refusal])
+  t.after(() => model.close())
+  const events: AgentEvent[] = []
+  const messages: StoredMessage[] = [...talk(), { role: 'user', content: 'continue' }]
+  const activeContext = policy('budget', await tempFolder('starbench-context-', t), 'session', 'local')
+  await runTurn(await options(model.baseURL, messages, events, { activeContext, room: { settings: COMPACTION_DEFAULTS, window: 16000 } }))
+  assert.equal(model.requests.length, 3)
+  assert.equal(marksIn(messages)[0]?.window, 3000)
+  assert.equal(marksIn(messages)[0]?.trigger, 'retry')
+  assert.ok(events.some((e) => e.type === 'error'))
+  const failed = await fakeModel([[chunk({ content: 'invalid JSON' }), cost(1000, 80)]])
+  t.after(() => failed.close())
+  const attempts: StepMeasure[] = []
+  const kept = talk()
+  const report = await compactConversation(
+    await options(failed.baseURL, kept, [], {
+      activeContext: policy('cards', await tempFolder('starbench-context-', t), 'session', 'local'),
+      room: { settings: COMPACTION_DEFAULTS, window: 16000 },
+      stats: { step: () => {}, tool: () => {}, attempt: (cost) => attempts.push(cost) }
+    })
+  )
+  assert.equal(report.done, false)
+  assert.equal(attempts.length, 1)
+  assert.equal(attempts[0].usage?.input, 1000)
+  assert.equal(attempts[0].usage?.output, 80)
+  assert.equal(marksIn(kept).length, 0)
 })
 
 test('what the service counts decides when the context is full, not what the app guesses', async () => {

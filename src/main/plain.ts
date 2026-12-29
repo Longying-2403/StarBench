@@ -152,7 +152,7 @@ export function plainReply(reply: Assistant): string[] {
  */
 export function plainWeight(message: StoredMessage, connection?: PdfReach): number {
   if (message.role === 'compaction') return 0
-  if (message.role === 'tool') return estimateTokens(resultBlock('tool', message.cleared ?? message.content))
+  if (message.role === 'tool') return estimateTokens(resultBlock('tool', message.cleared ?? message.viewV1?.text ?? message.content))
   if (message.role === 'assistant') return estimateTokens(replyText(message))
   return storedWeight(message, connection)
 }

@@ -2,7 +2,7 @@
 // settings page can make. Nothing in this file depends on Electron or touches the disk.
 
 import { COMPACTION_DEFAULTS, CAP_MAX, CAP_MIN, isCap, readShare } from '../shared/compaction.ts'
-import type { CompactionSettings } from '../shared/compaction.ts'
+import { isCompressionProfile, type CompressionPreferences, type CompressionProfile } from '../shared/compression-profile.ts'
 import { startingEffort } from '../shared/effort-defaults.ts'
 import { cleanWorkspaceName, folderKey, folderName } from '../shared/folders.ts'
 import { sendsKeySafely } from '../shared/key-address.ts'
@@ -94,7 +94,7 @@ export interface StoredSettings {
   /** Set, to false, when the counting of what conversations cost was switched off. Absent, the app counts. */
   stats?: false
   /** What the person changed about compacting conversations. What is not here is as the app comes (`COMPACTION_DEFAULTS`). */
-  compaction?: { auto?: false; share?: number; cap?: number }
+  compaction?: { profile?: CompressionProfile; auto?: false; share?: number; cap?: number }
   /** The look the person chose, where it is not the one the app comes with (`DEFAULT_THEME`). Absent, the app goes by the system. */
   theme?: Exclude<Theme, typeof DEFAULT_THEME>
   /** The interface language, where it is not 简体中文. Absent, it is, as in settings from before there was a choice. A first start has that of the system (`firstSettings`). */
@@ -474,6 +474,7 @@ export function notePlace(settings: StoredSettings, folder: string, place: strin
 function keptCompaction(raw: Record<string, unknown>): StoredSettings['compaction'] {
   const share = typeof raw.share === 'number' ? readShare(raw.share) : COMPACTION_DEFAULTS.share
   const kept: NonNullable<StoredSettings['compaction']> = {
+    ...(isCompressionProfile(raw.profile) ? { profile: raw.profile } : {}),
     ...(raw.auto === false ? { auto: false as const } : {}),
     ...(share !== COMPACTION_DEFAULTS.share ? { share } : {}),
     ...(isCap(raw.cap) ? { cap: raw.cap } : {})
@@ -482,13 +483,13 @@ function keptCompaction(raw: Record<string, unknown>): StoredSettings['compactio
 }
 
 /** Whether, and from where on, conversations are compacted by themselves. */
-export function compactionOf(settings: StoredSettings): CompactionSettings {
+export function compactionOf(settings: StoredSettings): CompressionPreferences {
   const kept = settings.compaction ?? {}
-  return { auto: kept.auto !== false, share: kept.share ?? COMPACTION_DEFAULTS.share, cap: kept.cap ?? null }
+  return { ...(kept.profile ? { profile: kept.profile } : {}), auto: kept.auto !== false, share: kept.share ?? COMPACTION_DEFAULTS.share, cap: kept.cap ?? null }
 }
 
 /**
- * Changes the settings of compaction. `change` arrives from the page: of the three settings it
+ * Changes the settings of compaction. `change` arrives from the page: of the settings it
  * names those that change, and what it does not name stays. A share out of range is brought to
  * the nearest one that can be set; a cap that cannot be one is refused, so that a slip of the
  * hand does not compact every conversation at once.
@@ -497,6 +498,10 @@ export function setCompaction(settings: StoredSettings, change: unknown): Stored
   if (!isObject(change)) throw new Error(ui('Nothing to change was named.'))
   const now = compactionOf(settings)
   const next: Record<string, unknown> = { ...now }
+  if (change.profile !== undefined) {
+    if (change.profile !== null && !isCompressionProfile(change.profile)) throw new Error(ui('无效的压缩模式。'))
+    next.profile = change.profile
+  }
   if (typeof change.auto === 'boolean') next.auto = change.auto
   if (change.share !== undefined) {
     if (typeof change.share !== 'number' || !Number.isFinite(change.share)) throw new Error(ui('The share of the context must be a number.'))

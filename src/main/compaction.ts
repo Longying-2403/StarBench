@@ -16,6 +16,24 @@
 // handed the function that asks one.
 
 import { SUMMARY_CLOSE, SUMMARY_OPEN } from '../shared/compaction.ts'
+import { withNote } from './repeats.ts'
+import { visibleResults, toolText } from './active-context.ts'
+import { fileEvidence } from './decision-aliases.ts'
+import { reconcileFacts } from './summary-conflicts.ts'
+import { sourceGuide, sourceRetry } from './summary-sources.ts'
+import { briefPrompt } from './summary-clauses.ts'
+import { prepareRules, stableDraft, stablePrompt } from './summary-stability.ts'
+import { objectPrompt, expandObject } from './summary-capacity-json.ts'
+import { memoryPrior, evidenceCost, type EvidenceMeter, capacityPlan, capacityPrompt, expandCard, fixedCardCost, numberedUserBlock, type CapacityPlan } from './summary-capacity.ts'
+import { constraintRequest, replaceConstraints, repairInstructions, resolveLines, SummaryError, type SummaryFailure } from './summary-recovery.ts'
+import { actionView } from './context-action.ts'
+import { focusSubjects } from './context-scope.ts'
+import { currentEvidence } from './context-current.ts'
+import { narrativeEvidence } from './context-narrative.ts'
+import { compactCard, fidelityHandover, fidelityQuotes, recordBlock } from './context-fidelity.ts'
+import { decisionEvidence } from './context-decisions.ts'
+import { cardInstructions, continuingCard, continuityInstructions, paired, parseCard, previousSources, priorities } from './context-priority.ts'
+import type { MemorySources, StateCard } from '../shared/tool-view.ts'
 import { charsWithin, estimateTokens } from '../shared/stats.ts'
 import type { ChatMessage, CompactionMark, StoredMessage, WebActivity } from '../shared/types.ts'
 import { cutAt as cutText } from '../shared/well-formed.ts'
@@ -86,7 +104,19 @@ export function lastSummary(stored: readonly StoredMessage[]): number {
 export function sendable(stored: readonly StoredMessage[]): ChatMessage[] {
   const from = lastSummary(stored)
   const out: ChatMessage[] = []
-  let lead = from >= 0 ? (stored[from] as CompactionMark).summary?.sent : undefined
+  const visible = visibleResults(stored, from + 1)
+  const saved = from >= 0 ? (stored[from] as CompactionMark).summary : undefined
+  let lead = saved?.sent
+  if (lead && saved?.scopedDecisions) {
+    for (let i = stored.length - 1; i > from; i--) {
+      const request = stored[i]
+      if (request.role === 'user') {
+        lead = focusSubjects(lead, request.content)
+        lead = actionView(lead, request.content, saved.actionView, saved.currentSources)
+        break
+      }
+    }
+  }
   for (let i = from + 1; i < stored.length; i++) {
     const message = stored[i]
     if (message.role === 'compaction') continue
@@ -108,11 +138,18 @@ export function sendable(stored: readonly StoredMessage[]): ChatMessage[] {
       }
       out.push({ role: 'user', content: `${summary}\n\n${CARRY_ON}` })
     }
-    if (message.role === 'tool' && message.cleared !== undefined) out.push({ role: 'tool', tool_call_id: message.tool_call_id, content: message.cleared })
-    else if (message.role === 'plugin') out.push({ role: 'user', content: pluginText(message) })
-    else if (message.role === 'assistant' && message.cited) {
+    if (message.role === 'tool') {
+      const text = visible.get(message) ?? message.content
+      const content = message.cleared === undefined && message.repeatNote ? withNote(text, message.repeatNote) : text
+      out.push({ role: 'tool', tool_call_id: message.tool_call_id, content })
+    } else if (message.role === 'plugin') out.push({ role: 'user', content: pluginText(message) })
+    else if (message.role === 'assistant' && (message.cited || message.origin?.omitThinking)) {
       const { cited: _shown, ...reply } = message
-      out.push(reply)
+      if (message.origin?.omitThinking) {
+        const copy = { ...reply, origin: { ...message.origin } }
+        dropThinking([copy], 0)
+        out.push(copy)
+      } else out.push(reply)
     } else out.push(message)
   }
   if (lead !== undefined) out.push({ role: 'user', content: `${lead}\n\n${CARRY_ON}` })
@@ -126,7 +163,10 @@ export function sendable(stored: readonly StoredMessage[]): ChatMessage[] {
 export function storedWeight(message: StoredMessage, connection?: PdfReach): number {
   if (message.role === 'compaction') return 0
   if (message.role === 'plugin') return estimateTokens(pluginText(message))
-  if (message.role === 'tool' && message.cleared !== undefined) return estimateTokens(message.cleared)
+  if (message.role === 'tool') {
+    const text = toolText(message)
+    return estimateTokens(message.cleared === undefined && message.repeatNote ? withNote(text, message.repeatNote) : text)
+  }
   const { said, summary, tools } = messageWeight(message, connection)
   return said + summary + tools
 }
@@ -204,7 +244,8 @@ function clearable(
   messages: readonly StoredMessage[],
   start: number,
   recent: number,
-  saved: (message: ToolResult, note: string) => number = (message, note) => estimateTokens(message.content) - estimateTokens(note)
+  saved: (message: ToolResult, note: string) => number = (message, note) => estimateTokens(toolText(message)) - estimateTokens(note),
+  retainStatus = false
 ): Clearable[] {
   const names = callNames(messages, recent)
   const found: Clearable[] = []
@@ -212,7 +253,10 @@ function clearable(
     const message = messages[i]
     if (message.role !== 'tool' || message.cleared !== undefined) continue
     if (NEVER_CLEARED.has(names.get(message.tool_call_id) ?? '')) continue
-    const note = clearedNote(message.content)
+    const exit = message.viewV1?.exitCode
+    const note = retainStatus && exit !== undefined
+      ? `[Command exited with code ${exit}. Earlier output cleared.]`
+      : clearedNote(toolText(message))
     const saves = saved(message, note)
     if (saves >= WORTH_CLEARING) found.push({ at: i, note, saves })
   }
@@ -379,7 +423,7 @@ function recordOf(messages: readonly StoredMessage[], from: number, to: number, 
       // Said by another participant, under its name: not the user, and not quoted as the user's words in the summary (`saidOf`).
       blocks.push(`[${message.name}, a message of the plugin "${message.plugin}", not the user's]\n${clip(message.content, clips.text)}`)
     } else {
-      blocks.push(`[result of ${names.get(message.tool_call_id) ?? 'a tool'}]\n${message.cleared ?? clip(message.content, clips.result)}`)
+      blocks.push(`[result of ${names.get(message.tool_call_id) ?? 'a tool'}]\n${message.cleared ?? clip(toolText(message), clips.result)}`)
     }
   }
   return blocks.join('\n\n')
@@ -422,16 +466,35 @@ function recordFor(messages: readonly StoredMessage[], start: number, cut: numbe
  * and as many of the latest as weigh `budget` tokens at most. A summary can lose an instruction;
  * this cannot.
  */
-function saidOf(messages: readonly StoredMessage[], upTo: number, budget: number): { lines: string[]; quoted: number } {
+function saidOf(messages: readonly StoredMessage[], upTo: number, budget: number, current?: StateCard): { lines: string[]; quoted: number } {
   const all: string[] = []
+  // Preserve the source of a corrected target across a later "continue" turn. Quote only user messages
+  // in this history, in chronological order, under the existing quotation budget.
+  const goals = new Set<number>()
+  const positions = new Map<number, number>()
   for (let i = 0; i < upTo; i++) {
     const message = messages[i]
+    if (current && message.role === 'compaction') {
+      for (const goal of message.summary?.card?.goal ?? []) goals.add(goal.source)
+    }
+    if (current && message.role === 'user' && message.content.trim()) positions.set(i+1, all.length)
     if (message.role === 'user' && message.content.trim()) all.push(clip(untagged(message.content.trim()), SAID_EACH))
   }
   if (all.length === 0) return { lines: [], quoted: 0 }
   const kept = new Set([0])
   let room = budget - estimateTokens(all[0])
+  for (const goal of current?.goal ?? []) goals.add(goal.source)
+  for (const source of [...goals].sort((a,b) => b-a).slice(0,3)) {
+    const index = positions.get(source)
+    if (index === undefined || kept.has(index)) continue
+    const cost = estimateTokens(all[index])
+    if (cost <= room) {
+      kept.add(index)
+      room -= cost
+    }
+  }
   for (let i = all.length - 1; i > 0; i--) {
+    if (kept.has(i)) continue
     const cost = estimateTokens(all[i])
     if (cost > room) break
     room -= cost
@@ -546,6 +609,11 @@ const clamp = (value: number, least: number, most: number): number => Math.min(m
 
 /** What a compaction is given to work with. */
 export interface CompactJob {
+  active?: {priority:boolean;cards:boolean;continuity?:boolean;fidelity?:boolean;decisions?:boolean;validity?:boolean;renewal?:boolean;recovery?:boolean;compactRepair?:boolean;fieldRepair?:boolean;capacity?:boolean;capacityJson?:boolean;memoryDedup?:boolean;stableSummary?:boolean;stableClauses?:boolean;stableBrief?:boolean;stableSources?:boolean;semanticDecisions?:boolean;semanticDelivery?:boolean;reconcile?:boolean;decisionAliases?:boolean;targetPriority?:boolean;signedValues?:boolean;distinctOrigins?:boolean;narrative?:boolean;currentDecisions?:boolean;scopedDecisions?:boolean;truthTables?:boolean;actionView?:import('./context-action.ts').ActionView}
+  onCapacityPlan?(plan:CapacityPlan):void
+  onEvidenceCost?: EvidenceMeter
+  onSummaryFailure?(reason: SummaryFailure): void
+  trigger?: 'auto'|'manual'|'retry'
   /** The conversation as it is kept. Changed in place, and only when something is done. */
   messages: StoredMessage[]
   /** What a request weighs without its messages: the instructions and the definitions of the tools, in tokens. */
@@ -570,7 +638,7 @@ export interface CompactJob {
    * Asks a model for the summary of a record, given what to tell it. Resolves with what it wrote;
    * rejects when none was to be had, with the reason.
    */
-  summarize(system: string, record: string): Promise<string>
+  summarize(system: string, record: string, maxOutput?:number): Promise<string>
   /** Called when the summary is about to be asked for: from here on it takes a while. */
   onSummarizing?(): void
   /** The time, for the mark. */
@@ -591,6 +659,51 @@ export interface CompactResult {
  * while the summary is written leaves everything as it was.
  */
 export async function compact(job: CompactJob): Promise<CompactResult> {
+  if (!job.active && !job.messages.some((m) => m.role === 'tool' && m.viewV1)) return compactCandidate(job)
+  const original = job.messages
+  if (job.signal.aborted || !paired(original)) return {}
+  const messages = original.map((m) => (m.role === 'assistant' && m.origin ? { ...m, origin: { ...m.origin } } : { ...m }))
+  // Materialise invalidated references only from historical text. Never read today's file here.
+  const restore = () => {
+    for (const [m, value] of visibleResults(messages, lastSummary(messages) + 1)) {
+      if (m.cleared === undefined && m.viewV1?.baseId && value === m.content) {
+        m.viewV1 = { ...m.viewV1, kind: 'page', baseId: undefined, text: m.content }
+      }
+    }
+  }
+  restore()
+  const result = await compactCandidate({ ...job, messages, active: job.active ?? { priority: false, cards: false } })
+  const mark = result.mark
+  if (job.active?.stableSummary && result.problem) return { problem: result.problem }
+  if (!mark || job.signal.aborted) return job.signal.aborted ? {} : result
+  restore()
+  const weigh = job.weigh ?? ((m: StoredMessage) => job.scale * storedWeight(m))
+  mark.after = Math.round(job.base + sendable(messages).reduce((sum, m) => sum + weigh(m), 0))
+  if (mark.after >= mark.before || !paired(messages) || (result.problem && mark.after > mark.before * (1 - WORTH_ALONE))) {
+    if (mark.summary) job.onSummaryFailure?.('no-gain')
+    return result.problem ? { problem: result.problem } : {}
+  }
+  mark.trigger = job.trigger
+  if (mark.after > job.limit) mark.aboveTarget = true
+  const index = messages.indexOf(mark)
+  messages.splice(index, 1)
+  for (let i = 0; i < original.length; i++) {
+    const m = original[i]
+    if (m.role === 'tool' || m.role === 'assistant') Object.assign(m, messages[i])
+  }
+  original.splice(index, 0, mark)
+  return result
+}
+
+function invalidate(messages: StoredMessage[], from: number, preserve: boolean) {
+  if (!preserve) return dropThinking(messages, from)
+  for (let i = from; i < messages.length; i++) {
+    const m = messages[i]
+    if (m.role === 'assistant' && m.origin?.kind === 'anthropic' && Array.isArray(m.origin.replay)) m.origin.omitThinking = true
+  }
+}
+
+async function compactCandidate(job: CompactJob): Promise<CompactResult> {
   const { messages, scale } = job
   const real = (guessed: number): number => Math.round(guessed * scale)
   const weigh = job.weigh ?? ((message: StoredMessage): number => scale * storedWeight(message))
@@ -612,7 +725,7 @@ export async function compact(job: CompactJob): Promise<CompactResult> {
   /** The size the conversation is kept to: what the summary and what goes with it are measured by. */
   const size = Math.min(room, used)
   /** What of the latest part stays as it is, in tokens. */
-  const keep = used * KEPT_SHARE
+  const keep = used * (job.active && job.trigger === 'retry' ? KEPT_SHARE / 2 : KEPT_SHARE)
   const recent = recentFrom(weights, start, keep)
   const marked = (rest: Pick<CompactionMark, 'after' | 'cleared' | 'summary'>): CompactionMark => ({
     role: 'compaction',
@@ -628,12 +741,32 @@ export async function compact(job: CompactJob): Promise<CompactResult> {
   // the weights everything else here goes by: whoever sends the results another way than as they
   // are kept (cut short, in a plain chat) frees less by clearing them, and has said so in `weigh`.
   const given = job.weigh
-  const saved = given ? (message: ToolResult, note: string): number => Math.round((given(message) - given({ ...message, cleared: note })) / scale) : undefined
-  const old = clearable(messages, start, recent, saved)
+  const saved = given
+    ? (message: ToolResult, note: string): number => Math.round((given(message) - given({ ...message, cleared: note })) / scale)
+    : undefined
+  const ranking = job.active?.priority ? priorities(messages, start) : undefined
+  const pinned = new Set<string>()
+  for (const m of messages.slice(start)) if (m.role === 'tool' && m.cleared === undefined && m.viewV1?.baseId) pinned.add(m.viewV1.baseId)
+  const old = clearable(messages, start, recent, saved, !!ranking).filter(
+    (e) => !ranking?.protectedAt.has(e.at) && !pinned.has((messages[e.at] as ToolResult).viewV1?.resultId ?? '')
+  )
+  if (ranking) {
+    old.sort((a, b) => Number(ranking.ordinary.has(a.at)) - Number(ranking.ordinary.has(b.at)) || a.at - b.at)
+    let left = used
+    for (let i = 0; i < old.length; i++) {
+      left -= real(old[i].saves)
+      // Small windows need the whole reclaimable block to avoid paying for it again next step.
+      if (room >= 16000 && left <= job.limit) {
+        old.length = i + 1
+        break
+      }
+    }
+    old.sort((a, b) => a.at - b.at)
+  }
   const freed = real(old.reduce((sum, entry) => sum + entry.saves, 0))
   const clear = (problem?: string): CompactResult => {
     for (const { at: index, note } of old) (messages[index] as ToolResult).cleared = note
-    dropThinking(messages, old[0].at)
+    invalidate(messages, old[0].at, !!job.active)
     const mark = marked({ after: Math.max(0, used - freed), cleared: old.length })
     messages.push(mark)
     return { mark, ...(problem ? { problem } : {}) }
@@ -643,36 +776,188 @@ export async function compact(job: CompactJob): Promise<CompactResult> {
   const without = (problem?: string): CompactResult => (old.length > 0 && freed >= used * WORTH_ALONE ? clear(problem) : problem ? { problem } : {})
 
   // Then: a summary in the place of everything before the latest part.
-  const cut = cutAt(messages, weights, start, recent)
+  let cut = cutAt(messages, weights, start, recent)
+  if (ranking) {
+    for (const index of ranking.protectedAt) if (index < cut) cut = index
+    while (cut > start && messages[cut]?.role === 'tool') cut--
+  }
   const longest = clamp(Math.round(size * SUMMARY_SHARE), SUMMARY_MIN, SUMMARY_MAX)
   // A summary that would not be much shorter than what it stands for is not worth asking for.
   if (cut <= start || weightOf(start, cut) < longest * 1.5) return without()
-  const record = recordFor(messages, start, cut, inForce?.text, Math.floor((room * RECORD_SHARE - longest) / scale))
-  if (record === undefined) return without('The conversation is too long for this model to summarize.')
-
-  job.onSummarizing?.()
-  let text: string
-  try {
-    text = untagged(await job.summarize(summaryPrompt(longest, job.language), `<record>\n${record}\n</record>\n\nWrite the summary of this record now.`)).trim()
-  } catch (err) {
-    if (job.signal.aborted) return {}
-    return without(err instanceof Error ? err.message : String(err))
+  const budget = Math.floor((room * RECORD_SHARE - longest) / scale)
+  const stable=job.active?.stableSummary
+  const memory:MemorySources|undefined=job.active?.memoryDedup?{constraints:[],checks:[]}:undefined
+  let prior=inForce?.card
+  if(memory) {
+    try {
+      prior=memoryPrior(prior,inForce?.memorySources)
+      if(stable&&prior?.constraints!==undefined&&(!Array.isArray(prior.constraints)||prior.constraints.some(c=>!c))) {
+        throw new SummaryError('rule-format','Invalid prior constraints')
+      }
+    }
+    catch {
+      job.onSummaryFailure?.(stable?'rule-format':'constraint')
+      return without('Invalid prior constraint references.')
+    }
   }
-  if (job.signal.aborted) return {}
-  if (!text) return without('The model returned no summary.')
+  const sources = previousSources(prior)
+  const guided = stable && job.active?.stableSources
+  let guide = ''
+  if (guided) {
+    for (const id of sources) {
+      if (!Number.isSafeInteger(id) || id < 1 || id > cut || messages[id - 1]?.role === 'compaction') {
+        job.onSummaryFailure?.('source')
+        return without('Invalid prior summary source.')
+      }
+    }
+  }
+  const userLines = new Map<number, string>()
+  let record: string | undefined
+  if (job.active?.cards) {
+    const names = callNames(messages, cut)
+    for (const clips of CLIPS) {
+      const seen = new Map<string, number>()
+      const earlier = job.active.fidelity && inForce?.card ? untagged(compactCard(inForce.card)) : inForce?.text
+      const blocks = earlier ? ['Previous state: ' + earlier] : []
+      userLines.clear()
+      for (let i = start; i < cut; i++) {
+        const line = recordOf(messages, i, i + 1, clips, names)
+        if (line) {
+          const block = job.active.fidelity ? recordBlock(seen, messages[i], i + 1, line, clips.text) : line
+          sources.add(i + 1)
+          const message = messages[i]
+          let rendered = block
+          if (job.active.continuity && message.role === 'user') {
+            const visible = clip(message.content, clips.text)
+            userLines.set(i + 1, visible)
+            if (job.active.capacity && !guided) rendered = numberedUserBlock(block, visible)
+          }
+          blocks.push('[m' + (i + 1) + '] ' + rendered)
+        }
+      }
+      const value = blocks.join('\n')
+      if (guided) {
+        const allowed = sourceGuide(sources)
+        if (!allowed) break
+        guide = '\n' + allowed
+      }
+      if (estimateTokens(value) + (guide ? estimateTokens(guide) + 48 : 0) <= budget) {
+        record = value
+        break
+      }
+    }
+  } else record = recordFor(messages, start, cut, inForce?.text, budget)
+  if (record === undefined) {
+    job.onSummaryFailure?.('input')
+    return without('The conversation is too long for this model to summarize.')
+  }
+
+  let reserved:Pick<StateCard,'constraints'>|undefined=inForce?.card
+  if(stable){
+    try {
+      reserved={constraints:prepareRules(messages,cut,userLines,prior,job.active?.stableClauses)}
+    } catch(err) {
+      const reason=err instanceof SummaryError?err.reason:'rule-format'
+      job.onSummaryFailure?.(reason)
+      return {problem:'Cannot verify user restrictions ('+reason+').'}
+    }
+  }
+  let plan = job.active?.capacity && job.active.continuity && job.active.cards
+    ? capacityPlan(longest, fixedCardCost(messages,cut,reserved,!!memory)) : undefined
+  if (plan && plan.room < 64) {
+    job.onCapacityPlan?.(plan)
+    job.onSummaryFailure?.('capacity')
+    return without('Insufficient space for a grounded summary after reserving evidence.')
+  }
+  job.onSummarizing?.()
+  const instructions = job.active?.fidelity ? continuityInstructions +
+    '\nCarry forward exact active target identifiers and pending items when other fields change. A reinstated value wins at its latest occurrence.'
+    : job.active?.continuity ? continuityInstructions : cardInstructions
+  let prompt = job.active?.cards ? instructions + '\nTarget ' + longest + ' tokens.' : summaryPrompt(longest, job.language)
+  let input = `<record>\n${record}\n</record>\n\nWrite the summary of this record now.`
+  const budgetPrompt = job.active?.stableBrief ? briefPrompt : stable ? stablePrompt : job.active?.capacityJson ? objectPrompt : capacityPrompt
+  if (plan) prompt = budgetPrompt(plan) + guide
+  let draft: string | undefined
+  let text = ''
+  const decisions = job.active?.cards && job.active.fidelity && job.active.decisions
+    ? decisionEvidence(messages, cut, Math.min(320, Math.floor(size * 0.05 / scale)), job.active.validity, job.active.renewal, job.active.semanticDecisions,
+        job.active.semanticDelivery ? Math.min(128, Math.floor(room * 0.05 / scale)) : 0) : undefined
+  const observed = job.active?.decisionAliases && decisions ? fileEvidence(messages, cut, decisions.history, job.active.signedValues, job.active.distinctOrigins) : undefined
+  let card: StateCard | undefined
+  for (let attempt = 1; ; attempt++) {
+    let validating = false
+    try {
+      if (job.signal.aborted) return {}
+      if (plan) job.onCapacityPlan?.(plan)
+      text = untagged(await job.summarize(prompt, input, plan?.maxOutput)).trim()
+      if (job.signal.aborted) {
+        job.onSummaryFailure?.('cancelled')
+        return {}
+      }
+      validating = true
+      if (!text) throw new SummaryError('empty', 'The model returned no summary.')
+      if (job.active?.cards) {
+        if (draft) text = replaceConstraints(draft, text)
+        if (stable) text = stableDraft(text)
+        else if (plan) text = job.active.capacityJson ? expandObject(text,userLines,messages) : expandCard(text,userLines,messages)
+        else if (attempt === 2) text = resolveLines(text, userLines, messages)
+        card = job.active.continuity ? continuingCard(text, sources, messages, cut, userLines, stable?reserved:prior, memory) : parseCard(text, sources, messages, cut)
+        if (job.active.reconcile && decisions) reconcileFacts(card, decisions.history, job.active.decisionAliases ? messages.slice(0,cut).map(m=>m.role) : undefined,
+          job.active.targetPriority ? observed : undefined)
+        if (job.onEvidenceCost) job.onEvidenceCost(evidenceCost(messages,cut,prior,card,memory))
+        text = untagged(JSON.stringify(card))
+      }
+      if (job.active && estimateTokens(text) > longest) throw new SummaryError('length', 'Summary exceeds its budget.')
+      break
+    } catch (err) {
+      const reason = job.signal.aborted ? 'cancelled' : err instanceof SummaryError ? err.reason :
+        validating && err instanceof SyntaxError ? 'json' : 'service'
+      job.onSummaryFailure?.(reason)
+      if (job.signal.aborted) return {}
+      const retry = attempt === 1 && job.active?.cards && job.active.continuity && job.active.recovery &&
+        repairInstructions(reason, longest, job.active.compactRepair)
+      if (!retry) return without(err instanceof Error ? err.message : String(err))
+      if (plan) {
+        plan = capacityPlan(longest,plan.fixed,true)
+        prompt = budgetPrompt(plan,reason) + guide + (guided && validating ? sourceRetry(err) : '')
+      } else if (validating && reason === 'constraint' && job.active?.fieldRepair) {
+        draft = text
+        const request = constraintRequest(userLines)
+        prompt = request.prompt
+        input = request.input
+      } else prompt = retry
+    }
+  }
   // A model that ran on far past what it was asked for: the summary must not take the room it is to make.
   if (estimateTokens(text) > longest * 2) text = `${cutText(text, charsWithin(text, longest * 2))}\n… [the summary was cut here: it ran too long]`
 
-  const said = saidOf(messages, cut, Math.floor(Math.min(SAID_MAX, size * SAID_SHARE) / scale))
+  const quoteBudget = Math.floor(Math.min(SAID_MAX, size * SAID_SHARE) / scale)
+  const evidence = job.active?.fidelity && card
+  const narrativeBudget = Math.floor(room * 0.12 / scale)
+  const current = evidence && job.active?.currentDecisions ? currentEvidence(messages, cut, narrativeBudget, job.active?.scopedDecisions, job.active?.truthTables) : undefined
+  const said = evidence ? fidelityQuotes(messages, cut, quoteBudget, evidence, current?.skip)
+    : saidOf(messages, cut, quoteBudget, job.active?.continuity ? card : undefined)
   const files = filesOf(messages, cut)
-  const sent = handover(text, said.lines, files)
+  const observations = observed?.map(o=>o.line)
+  const sent = evidence ? fidelityHandover(evidence, said.lines, decisions?.text, job.active?.reconcile, observations, job.active?.targetPriority, job.active?.distinctOrigins,
+    current ? current.text : job.active?.narrative ? narrativeEvidence(messages, cut, narrativeBudget) : undefined) : handover(text, said.lines, card ? { read: [], changed: [] } : files)
   let covers = 0
   // The messages the page shows above the summary: the person's, the model's, and what plugins wrote.
   for (let i = 0; i < cut; i++) if (messages[i].role === 'user' || messages[i].role === 'assistant' || messages[i].role === 'plugin') covers++
   const mark = marked({ after: 0, summary: { text, sent, covers, said: said.quoted, files: files.read.length + files.changed.length } })
+  if (card && mark.summary) {
+    mark.summary.card = card
+    if (memory) mark.summary.memorySources = memory
+  }
+  if (current?.links.length && mark.summary) {
+    mark.summary.currentSources = current.links
+    if (job.active?.scopedDecisions) mark.summary.scopedDecisions = true
+    if (job.active?.actionView) mark.summary.actionView = job.active.actionView
+  }
+  if (decisions && mark.summary) mark.summary.decisionHistory = decisions.history
   messages.splice(cut, 0, mark)
   // What is kept after the summary was written before it: Claude's thinking in it no longer holds.
-  dropThinking(messages, cut + 1)
+  invalidate(messages, cut + 1, !!job.active)
   // What the next request weighs: the instructions and tools, the summary, and the part that was kept.
   mark.after = Math.round(job.base + sendable(messages).reduce((sum, message) => sum + weigh(message), 0))
   return { mark }

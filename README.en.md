@@ -360,6 +360,14 @@ Three meters appear below the composer after the first reply. Once the model has
 
 ### Context compaction
 
+Choose **Preserve decisions** under Settings → General → Compaction mode to keep recognized user decisions, sources and conditions in summaries. Retrying malformed summaries or invalid citations can add model requests. StarBench stores some full tool outputs locally by conversation so the model can read them in pages. Models can still misread exceptions. Check the original request before acting on important decisions such as a release.
+
+The default, **Use launch settings**, uses classic compaction unless the environment overrides it. Choose **Classic compaction** to explicitly disable enhancements. Switching affects subsequent turns and manual compactions and leaves existing summaries intact.
+
+StarBench saves a separate copy of just the mode in `compaction-profile.json` in the user data folder. If r.19 drops the mode while saving settings, upgrading can recover it without reverting changes to automatic compaction, its threshold or its token ceiling. Choosing **Use launch settings** clears this preference.
+
+For supported questions with verifiable sources, Preserve decisions adds a hint to the outgoing request. For example, permission to publish in a phase can differ from permission to skip review. An intervening unverified instruction prevents reuse of an old phase verdict. Hints leave stored messages and tool permissions unchanged.
+
 As a conversation grows, each request carries more history and can eventually exceed the model's context limit. Before that happens, StarBench compacts the conversation in three steps, starting with the least expensive.
 
 1. **Fit tool results to the available space.** Combined tool output in one step can use up to one quarter of the compaction threshold. At the default threshold of 80%, that is 20% of the model's context. Anything over the limit is cut off. A note at the end gives the number of characters omitted. The model can reread portions with `offset` and `limit`. Models with large contexts are unaffected because each result already has a 30,000-character cap. Small-context local models receive much shorter results.

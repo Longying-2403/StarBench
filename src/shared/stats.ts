@@ -520,6 +520,16 @@ export function addCompaction(stats: SessionStats, done: CompactionDone): Sessio
   return next
 }
 
+/** A failed summary can be billed without being a main step or a successful compaction. */
+export function addAttemptCost(stats: SessionStats, cost: StepMeasure): SessionStats {
+  const usage = { ...stats.usage }
+  for (const key of USAGE_KEYS) {
+    const value = cost.usage?.[key]
+    if (value !== undefined) usage[key] = (usage[key] ?? 0) + value
+  }
+  return { ...stats, usage, modelMs: stats.modelMs + Math.max(0, cost.ms) }
+}
+
 /** All the tokens of a conversation: what was sent, read from a cache or not, and what came back. Undefined when no service told any. */
 export function totalTokens(usage: StepUsage): number | undefined {
   const parts = [usage.input, usage.cacheRead, usage.cacheWrite, usage.output].filter((value): value is number => value !== undefined)

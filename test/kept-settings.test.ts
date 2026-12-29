@@ -112,6 +112,50 @@ async function until(holds: () => boolean): Promise<void> {
   while (!holds()) await sleep(20)
 }
 
+test('a legacy save preserves only the chosen profile, including classic and explicit reset', async () => {
+  const p = new Profile()
+  p.write()
+  const file = path.join(p.dir, 'compaction-profile.json')
+  for (const profile of ['verified', 'classic', null] as const) {
+    await (await p.start()).setCompaction({ profile, share: .62 })
+    if (profile) assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), { version: 1, profile })
+    else assert.equal(existsSync(file), false)
+    p.write({ ...p.chosen(), compaction: { auto: false, cap: 8000, share: .72 } })
+    const store = await p.start()
+    assert.deepEqual(await store.compactionSettings(), { auto: false, cap: 8000, share: .72, ...(profile ? { profile } : {}) })
+    await store.setTitles(true)
+    assert.equal((p.read().compaction as { profile?: string }).profile, profile ?? undefined)
+  }
+})
+
+test('a backup cannot override a primary choice, malformed settings or a new profile', async () => {
+  const p = new Profile()
+  const file = path.join(p.dir, 'compaction-profile.json')
+  writeFileSync(file, JSON.stringify({ version: 1, profile: 'verified' }))
+  for (const value of [{}, { ...p.chosen(), compaction: { profile: 'invalid' } }]) {
+    p.write(value)
+    assert.equal((await (await p.start()).compactionSettings()).profile, undefined)
+  }
+  p.write({ ...p.chosen(), compaction: { profile: 'classic' } })
+  assert.equal((await (await p.start()).compactionSettings()).profile, 'classic')
+  p.write()
+  for (const bad of ['', '{', '{"version":2,"profile":"verified"}', '{"version":1,"profile":"other"}']) {
+    writeFileSync(file, bad)
+    assert.equal((await (await p.start()).compactionSettings()).profile, undefined)
+  }
+})
+
+test('a failed primary save does not commit a replacement profile', async t => {
+  const p = new Profile()
+  p.write()
+  const store = await p.start()
+  await store.setCompaction({ profile: 'verified' })
+  p.write()
+  watchWrites(t, 'settings.json', () => { throw new Error('write refused') })
+  await assert.rejects(store.setCompaction({ profile: null }))
+  assert.equal((await (await p.start()).compactionSettings()).profile, 'verified')
+})
+
 test('settings that are held as the app starts are waited for, and nothing of them is lost', onlyWindows, async () => {
   for (const ms of [300, 700, 3000]) {
     const profile = new Profile()
