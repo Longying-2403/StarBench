@@ -6,7 +6,13 @@ StarBench is a desktop AI coding assistant. The `rust` branch explores where Rus
 
 ## GPUI chat interface
 
-In the Windows reader prototype, two windows can show the same simulated response as it streams in. You can scroll back to read code in one window while the other follows the latest text. Performance tests track repeated layout of long code blocks and CPU usage with Windows UI Automation active.
+We built a standalone Windows chat reader with Rust and GPUI. The prototype simulates responses and tool requests locally without connecting to a model or running tools.
+
+- **Streaming responses** — Scroll back and select text across paragraphs, code blocks, and tables as a response streams in. New text won’t pull you to the bottom. Select “Back to latest” to follow the response again.
+- **Two windows** — Keep one window on a section of code while the other follows the latest text. Each window keeps its own font size, selection, and reading position. The first valid decision on a tool request applies to both windows, even after a reconnect.
+- **Keyboard and screen readers** — Use `F6` and `Shift+F6` to jump between headings, `Tab` to move between actions on pending requests, and `Enter` to submit a choice. Screen readers can access offscreen text through Windows UI Automation.
+
+Round 21 used a fixed 2,000-line code sample. With the old cache, scrolling up and back down triggered a second layout pass for 220 lines. With the new cache, **0 lines** needed a second pass in all six runs. With Windows UI Automation active, the reader still averaged 53.55% of one logical CPU core while scrolling, above the 50% target.
 
 ## Bridge · Phone and desktop
 
