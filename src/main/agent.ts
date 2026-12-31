@@ -658,6 +658,11 @@ function hintsOf(talk: Talk): MeterHints {
   return { custom: talk.connection.prompt?.text, skills: talk.opts.systemExtra, memory: talk.opts.memory, toolKind: toolKinds(talk.opts.tools) }
 }
 
+// A plain chat clips old tool results. In a moved conversation one path can mean two files.
+function shortenReads(opts: TurnOptions): boolean {
+  return !opts.plain && !opts.moves?.length
+}
+
 /** The next request, as things stand now. */
 function requestOf(talk: Talk): ModelRequest {
   const { opts } = talk
@@ -669,7 +674,7 @@ function requestOf(talk: Talk): ModelRequest {
   // the app in front of the first message after each move (main/moves.ts), put in before what was
   // compacted is taken away; a plain chat has nothing of the app's.
   const context = historyOf(talk)
-  const kept = sendable(plain ? context : withMoveNotes(context, opts.moves))
+  const kept = sendable(plain ? context : withMoveNotes(context, opts.moves), shortenReads(opts))
   // Asked for once: the instructions say whether tools of connected services are among them.
   const tools = plain ? [] : opts.tools.specs()
   /** Tells the page of something of the reply. The first of it says that the service took the request. */
@@ -770,7 +775,7 @@ function weigher(talk: Talk, parts: ContextParts, weight: { tokens: number; scal
     !plain && message.role === 'assistant' && message.origin?.tokens && message.origin.provider === talk.connection.provider ? Math.max(0, message.origin.tokens - text(message)) : 0
   let visible = 0
   let hidden = 0
-  for (const message of sendable(historyOf(talk))) {
+  for (const message of sendable(historyOf(talk), shortenReads(talk.opts))) {
     visible += text(message)
     hidden += beyond(message)
   }
@@ -797,7 +802,7 @@ type Why = 'full' | 'asked' | 'refused' | 'large'
 function roomMade(talk: Talk, mark: CompactionMark, follows: boolean, cost?: StepMeasure): void {
   const { opts } = talk
   // The answers of this turn that are not sent any more: the model may well ask for those again.
-  talk.repeats?.keepSent(new Set(sendable(keptOf(talk))))
+  talk.repeats?.keepSent(new Set(sendable(keptOf(talk), false)))
   // The next request is not the last one grown: what it weighs says nothing of what was added since.
   if (talk.fit?.last) {
     const { last: _gone, ...kept } = talk.fit
@@ -902,6 +907,7 @@ async function makeRoom(talk: Talk, why: Why, refusal?: unknown): Promise<Compac
   let summarizing = false
   const weights = weigher(talk, parts, weight)
   const result = await compact({
+    shortenReads: shortenReads(opts),
     messages: history,
     base: weights.base,
     scale: weight.scale,

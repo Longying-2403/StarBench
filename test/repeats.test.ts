@@ -305,6 +305,24 @@ async function turn(says: (nth: number) => Said, over: Partial<TurnOptions> | ((
 const errorsOf = (events: AgentEvent[]): string[] => events.flatMap((event) => (event.type === 'error' ? [event.message] : []))
 const answersOf = (messages: StoredMessage[]): string[] => messages.flatMap((message) => (message.role === 'tool' ? [message.content] : []))
 
+test('identical full reads are short on the wire only, and never hide the loop warning or a later edit', async () => {
+  const read = { name: 'read_file', args: { path: 'a.rs' } }
+  const edit = { name: 'edit_file', args: { path: 'a.rs', old_string: 'fn line_1() {}', new_string: 'fn changed() {}' } }
+  const { sent, events, messages } = await turn((n) => n === 4 ? [edit] : n <= 5 ? [read] : 'done')
+  assert.deepEqual(errorsOf(events), [])
+  const answers = answersOf(messages)
+  assert.equal(answers[1], answers[0])
+  assert.deepEqual(events.flatMap((e) => e.type === 'tool_result' ? [e.output] : []), answers)
+  const replies = sent.at(-1)!.messages.filter((m) => m.role === 'tool').map((m) => m.content)
+  assert.equal(replies[0], answers[0])
+  assert.equal(replies[1], '[Same text as the previous full read of this path. Line endings and a final newline are not compared.]')
+  assert.match(replies[2], /\[Repeated: .* 3 times /)
+  assert.match(replies[4], /^1\tfn changed\(\) \{\}/)
+
+  const moved = await turn((n) => n <= 2 ? [read] : 'done', { moves: [{ from: 'A', to: 'B', at: 1 }] })
+  assert.equal(moved.sent.at(-1)!.messages.at(-1)!.content, answers[0])
+})
+
 test('a model that reads the same line for ever is told so, and is stopped after six requests and not fifty', async () => {
   const { sent, messages, events, connection, workspace } = await turn(() => [{ name: 'read_file', args: { path: 'a.rs', offset: 1, limit: 1 } }])
   assert.equal(sent.length, STOPPED_AT)

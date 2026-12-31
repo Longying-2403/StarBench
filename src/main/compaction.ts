@@ -76,6 +76,51 @@ export function lastSummary(stored: readonly StoredMessage[]): number {
   return -1
 }
 
+const SAME_READ = '[Same text as the previous full read of this path. Line endings and a final newline are not compared.]'
+
+// Only compare what the model can see, from line one through EOF. A later request may no
+// longer include the first copy, so never store the short line or make it a dependency.
+function fileReads(messages: readonly StoredMessage[], start: number, chargeLast = false) {
+  const short = new Map<number, ToolResult>()
+  const files = new Map<string, number[]>()
+  const pending = new Map<string, string | undefined>()
+  for (let i = start; i < messages.length; i++) {
+    const m = messages[i]
+    if (m.role === 'compaction') continue
+    if (m.role !== 'tool') {
+      pending.clear()
+      if (m.role === 'assistant') {
+        for (const call of m.tool_calls ?? []) {
+          pending.set(call.id, !pending.has(call.id) && call.name === 'read_file' ? call.arguments : undefined)
+        }
+      }
+      continue
+    }
+    const args = pending.get(m.tool_call_id)
+    pending.delete(m.tool_call_id)
+    if (!args || m.cleared !== undefined || !m.content.startsWith('1\t') || !m.content.endsWith('\n[EOF]')) continue
+    let path: unknown
+    try {
+      path = JSON.parse(args).path
+    } catch {
+      continue
+    }
+    if (typeof path !== 'string' || !path.trim()) continue
+    const reads = files.get(path) ?? []
+    const previous = reads.at(-1)
+    const same = previous !== undefined && (messages[previous] as ToolResult).content === m.content
+    if (same && !m.content.includes('\n[Repeated:') && estimateTokens(m.content) > estimateTokens(SAME_READ)) {
+      // Send the first copy in full. When choosing a suffix to keep, charge the last
+      // copy instead: every suffix containing a read will need at least one full copy.
+      const at = chargeLast ? previous : i
+      short.set(at, { ...(messages[at] as ToolResult), content: SAME_READ })
+    }
+    reads.push(i)
+    files.set(path, reads)
+  }
+  return { short, files }
+}
+
 /**
  * The conversation as it is sent to a model: from the summary in force on, with the summary as
  * the start of the first message, and with a line in the place of every tool result that was
@@ -84,12 +129,13 @@ export function lastSummary(stored: readonly StoredMessage[]): number {
  * a message of its own that tells the model to carry on. What a reply cites is left out: it is
  * for the page alone (shared/cited.ts).
  */
-export function sendable(stored: readonly StoredMessage[]): ChatMessage[] {
+export function sendable(stored: readonly StoredMessage[], shortenReads = true): ChatMessage[] {
   const from = lastSummary(stored)
+  const short = shortenReads ? fileReads(stored, from + 1).short : undefined
   const out: ChatMessage[] = []
   let lead = from >= 0 ? (stored[from] as CompactionMark).summary?.sent : undefined
   for (let i = from + 1; i < stored.length; i++) {
-    const message = stored[i]
+    const message = short?.get(i) ?? stored[i]
     if (message.role === 'compaction') continue
     if (lead !== undefined) {
       const summary = lead
@@ -547,6 +593,8 @@ const clamp = (value: number, least: number, most: number): number => Math.min(m
 
 /** What a compaction is given to work with. */
 export interface CompactJob {
+  /** Off when tool output may be clipped again or the same path may name another workspace. */
+  shortenReads?: boolean
   /** The conversation as it is kept. Changed in place, and only when something is done. */
   messages: StoredMessage[]
   /** What a request weighs without its messages: the instructions and the definitions of the tools, in tokens. */
@@ -600,7 +648,8 @@ export async function compact(job: CompactJob): Promise<CompactResult> {
   const start = at + 1
   const inForce = at >= 0 ? (messages[at] as CompactionMark).summary : undefined
   /** What each message weighs as it is sent, in tokens. */
-  const weights = messages.map(weigh)
+  const reads = job.shortenReads === false ? undefined : fileReads(messages, start, true)
+  const weights = messages.map((message, i) => weigh(reads?.short.get(i) ?? message))
   const weightOf = (from: number, to: number): number => {
     let sum = 0
     for (let i = from; i < to; i++) sum += weights[i]
@@ -630,8 +679,32 @@ export async function compact(job: CompactJob): Promise<CompactResult> {
   // are kept (cut short, in a plain chat) frees less by clearing them, and has said so in `weigh`.
   const given = job.weigh
   const saved = given ? (message: ToolResult, note: string): number => Math.round((given(message) - given({ ...message, cleared: note })) / scale) : undefined
-  const old = clearable(messages, start, recent, saved)
-  const freed = real(old.reduce((sum, entry) => sum + entry.saves, 0))
+  const eligible = clearable(messages, start, recent, saved)
+  let old: Pick<Clearable, 'at' | 'note'>[] = eligible
+  let freed = real(eligible.reduce((sum, entry) => sum + entry.saves, 0))
+  if (reads && old.length && [...reads.files.values()].some((indexes) => indexes.length > 1)) {
+    // Even the last full read may predate a partial read or a read under another path.
+    // When clearing it, also clear earlier copies too short to meet WORTH_CLEARING.
+    const candidates = new Set(old.map((entry) => entry.at))
+    const earlier: typeof old = []
+    for (const indexes of reads.files.values()) {
+      if (indexes.length < 2 || !candidates.has(indexes.at(-1)!)) continue
+      for (const at of indexes.slice(0, -1)) {
+        if (!candidates.has(at)) earlier.push({ at, note: clearedNote((messages[at] as ToolResult).content) })
+      }
+    }
+    if (earlier.length) old = old.concat(earlier).sort((a, b) => a.at - b.at)
+    // Removing the first copy expands the next surviving read. Charge its full size.
+    const trial = messages.slice()
+    for (const { at, note } of old) trial[at] = { ...(trial[at] as ToolResult), cleared: note }
+    const short = fileReads(trial, start).short
+    let savings = 0
+    for (let i = start; i < trial.length; i++) {
+      const m = trial[i]
+      if (m.role === 'tool') savings += weights[i] - weigh(short.get(i) ?? m)
+    }
+    freed = Math.round(savings)
+  }
   const clear = (problem?: string): CompactResult => {
     for (const { at: index, note } of old) (messages[index] as ToolResult).cleared = note
     dropThinking(messages, old[0].at)
@@ -639,7 +712,7 @@ export async function compact(job: CompactJob): Promise<CompactResult> {
     messages.push(mark)
     return { mark, ...(problem ? { problem } : {}) }
   }
-  if (old.length > 0 && used - freed <= job.limit) return clear()
+  if (old.length > 0 && freed > 0 && used - freed <= job.limit) return clear()
   /** What is done when no summary is made: clearing, where that is worth changing the conversation for. */
   const without = (problem?: string): CompactResult => (old.length > 0 && freed >= used * WORTH_ALONE ? clear(problem) : problem ? { problem } : {})
 
@@ -675,7 +748,7 @@ export async function compact(job: CompactJob): Promise<CompactResult> {
   // What is kept after the summary was written before it: Claude's thinking in it no longer holds.
   dropThinking(messages, cut + 1)
   // What the next request weighs: the instructions and tools, the summary, and the part that was kept.
-  mark.after = Math.round(job.base + sendable(messages).reduce((sum, message) => sum + weigh(message), 0))
+  mark.after = Math.round(job.base + sendable(messages, job.shortenReads).reduce((sum, message) => sum + weigh(message), 0))
   return { mark }
 }
 
